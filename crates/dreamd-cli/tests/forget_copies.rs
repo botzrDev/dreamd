@@ -15,7 +15,11 @@
 //! - the rescan after the forget reads the store and finds it clear
 //!   (`verified: complete_in_store`), and the receipt says so;
 //! - a copy an agent wrote into `working/WORKSPACE.md` is reported, left as
-//!   it is, and makes the forget exit 3 with `verified: partial`.
+//!   it is, and makes the forget exit 3 with `verified: partial`;
+//! - an event a dream cycle already moved to the decay archive is forgotten
+//!   there through the real binary: `removed=false`, `cleared: decay_archive`
+//!   in the output and the receipt, and after both forgets neither marker nor
+//!   id is left under `.agent/` outside the provenance ledger (DMD-80).
 //!
 //! Subprocess test in the shape of `search_nodes_id.rs` (test files share no
 //! helpers, so the stdio MCP harness is copied). Every child gets `HOME` set
@@ -34,6 +38,10 @@ use std::time::{Duration, Instant};
 
 const LOG: &str = ".agent/episodic/AGENT_LEARNINGS.jsonl";
 const MARK: &str = "fgtcopiesq4marker";
+/// The marker of the event that decay archives before it is forgotten.
+const ARCHIVED_MARK: &str = "fgtarchivedq7marker";
+/// Its id, written by hand. A ULID from 2016, so the minter never collides.
+const ARCHIVED_ID: &str = "evt_01ARZ3NDEKTSV4RRFFQ69G5FV7";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `cmd` in `project`, with the test's environment rules for dreamd and git.
@@ -532,4 +540,152 @@ fn a_copy_an_agent_wrote_is_reported_and_left_in_place() {
             "match": "text",
         }])
     );
+}
+
+/// One log line, written by hand as an import may: a record 95 days old, past
+/// the 90-day decay gate. Same shape as `decay_pinned_duplicate.rs`.
+fn old_line(id: &str, content: &str) -> String {
+    let timestamp = chrono::Utc::now() - chrono::Duration::days(95);
+    let record = serde_json::json!({
+        "schema_version": "1.0.0",
+        "id": id,
+        "timestamp": timestamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "pain": 7.0,
+        "importance": 7.0,
+        "pinned": false,
+        "skill_action": "ops::archive::old_note",
+        "source_harness": "claude-code",
+        "content": content,
+    });
+    format!("{record}\n")
+}
+
+/// DMD-80 (lcl DRM-179, DRM-168 acceptance item 1): an event that a dream
+/// cycle already moved to the decay archive is forgotten there through the
+/// real binary, next to a live event forgotten the ordinary way.
+#[test]
+fn an_event_in_the_decay_archive_is_forgotten_there() {
+    let project = tempfile::tempdir().expect("project tempdir");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let (project, home) = (project.path(), home.path());
+    let agent = project.join(".agent");
+    let snapshots = agent.join(".dreamd/snapshots");
+
+    git(project, home, &["init", "-q"]);
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"forget_archived\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    let init = run(project, home, &["init"]);
+    assert!(init.status.success(), "dreamd init: {}", describe(&init));
+    commit(project, home, "init");
+
+    // A live marked event through append_node, then a second marked event
+    // 95 days old, appended to the log by hand.
+    let live_id = append(project, home);
+    let mut log = std::fs::read_to_string(project.join(LOG)).unwrap();
+    log.push_str(&old_line(
+        ARCHIVED_ID,
+        &format!("The nightly export used bucket q7-exports ({ARCHIVED_MARK})"),
+    ));
+    std::fs::write(project.join(LOG), &log).unwrap();
+    commit(project, home, "append");
+
+    // The cycle's decay moves the old event to .agent/.dreamd/snapshots/<date>.jsonl.
+    let dream = run(project, home, &["dream", "--no-llm"]);
+    assert!(dream.status.success(), "dream: {}", describe(&dream));
+    commit(project, home, "dream");
+    let live_log = std::fs::read(project.join(LOG)).unwrap();
+    assert!(
+        !holds(&live_log, ARCHIVED_ID),
+        "decay took the old event out of the live log"
+    );
+    assert!(holds(&live_log, &live_id), "the fresh event stays live");
+    let archived_in = files_holding(&snapshots, ARCHIVED_ID);
+    assert_eq!(
+        archived_in.len(),
+        1,
+        "the old event is in one decay archive file: {archived_in:?}"
+    );
+    let archive_name = archived_in[0].file_name().unwrap().to_string_lossy();
+    assert!(
+        archive_name.ends_with(".jsonl"),
+        "archive file is <date>.jsonl: {archive_name}"
+    );
+    assert!(holds(
+        &std::fs::read(&archived_in[0]).unwrap(),
+        ARCHIVED_MARK
+    ));
+
+    // Forget the live event the ordinary way.
+    std::thread::sleep(Duration::from_millis(1100)); // next autosnap ref name
+    let first = run(project, home, &["forget", &live_id]);
+    assert!(first.status.success(), "first forget: {}", describe(&first));
+    let first_out = String::from_utf8_lossy(&first.stdout);
+    assert!(first_out.starts_with("removed=true "), "{first_out}");
+    commit(project, home, "forget live");
+
+    // Forget the archived event, with a receipt.
+    let receipt = home.join("archived-receipt.json");
+    let second = run(
+        project,
+        home,
+        &["forget", ARCHIVED_ID, "--proof", receipt.to_str().unwrap()],
+    );
+    assert!(
+        second.status.success(),
+        "second forget: {}",
+        describe(&second)
+    );
+    let out = String::from_utf8_lossy(&second.stdout);
+    assert!(out.starts_with("removed=false "), "{out}");
+    let cleared = out
+        .lines()
+        .find_map(|l| l.strip_prefix("cleared: "))
+        .unwrap_or_else(|| panic!("no cleared line: {out}"));
+    assert!(
+        cleared.split([' ', ',']).any(|p| p == "decay_archive"),
+        "{out}"
+    );
+    let verified = out
+        .lines()
+        .find_map(|l| l.strip_prefix("verified: "))
+        .unwrap_or_else(|| panic!("no verified line: {out}"));
+    assert!(verified.starts_with("complete_in_store "), "{out}");
+    commit(project, home, "forget archived");
+
+    let text = std::fs::read_to_string(&receipt).unwrap();
+    assert!(!holds(text.as_bytes(), ARCHIVED_MARK), "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["event_id"], ARCHIVED_ID);
+    assert_eq!(v["removed"], false);
+    let receipt_cleared: Vec<&str> = v["cleared"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    assert!(
+        receipt_cleared.contains(&"decay_archive"),
+        "{receipt_cleared:?}"
+    );
+    assert_eq!(v["verification"]["status"], "complete_in_store");
+
+    // After both forgets: no marker anywhere under .agent/, and each id only
+    // in the provenance ledger, which keeps the record that it existed.
+    for mark in [MARK, ARCHIVED_MARK] {
+        assert_eq!(
+            files_holding(&agent, mark),
+            Vec::<PathBuf>::new(),
+            "{mark} left under .agent/"
+        );
+    }
+    for id in [live_id.as_str(), ARCHIVED_ID] {
+        let holders: Vec<PathBuf> = files_holding(&agent, id)
+            .into_iter()
+            .filter(|p| !p.starts_with(agent.join(".dreamd/provenance")))
+            .collect();
+        assert_eq!(holders, Vec::<PathBuf>::new(), "{id} left under .agent/");
+    }
 }
