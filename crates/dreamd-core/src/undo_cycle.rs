@@ -198,8 +198,10 @@ pub struct UndoPlan {
     next_log: Option<Vec<u8>>,
     /// `Some(Some)` writes `LESSONS.md`, `Some(None)` removes it.
     next_lessons: Option<Option<Vec<u8>>>,
-    prior_cluster: Option<String>,
-    next_cluster: Option<String>,
+    /// The lesson clusters before and after the undo, one per section
+    /// (DMD-145).
+    prior_clusters: BTreeSet<String>,
+    next_clusters: BTreeSet<String>,
 }
 
 impl UndoPlan {
@@ -415,12 +417,12 @@ pub fn plan(agent_root: &AgentRoot, rev: &str) -> Result<UndoPlan, UndoError> {
         .filter_map(|&i| p_raw[i].parsed.as_ref().map(|r| r.id.clone()))
         .collect();
 
-    let (prior_cluster, next_cluster) = match &next_lessons {
+    let (prior_clusters, next_clusters) = match &next_lessons {
         Some(next) => (
-            live_lessons.as_deref().and_then(lesson_cluster),
-            next.as_deref().and_then(lesson_cluster),
+            report::lesson_clusters(live_lessons.as_deref()),
+            report::lesson_clusters(next.as_deref()),
         ),
-        None => (None, None),
+        None => (BTreeSet::new(), BTreeSet::new()),
     };
 
     Ok(UndoPlan {
@@ -433,8 +435,8 @@ pub fn plan(agent_root: &AgentRoot, rev: &str) -> Result<UndoPlan, UndoError> {
         changed_since,
         next_log,
         next_lessons,
-        prior_cluster,
-        next_cluster,
+        prior_clusters,
+        next_clusters,
     })
 }
 
@@ -477,8 +479,8 @@ pub fn apply(
             };
 
             let history = report::history_lines(
-                plan.prior_cluster.as_deref(),
-                plan.next_cluster.as_deref(),
+                &plan.prior_clusters,
+                &plan.next_clusters,
                 &BTreeSet::new(),
                 &BTreeSet::new(),
                 at,
@@ -627,12 +629,8 @@ fn forgotten_ids(agent_root: &AgentRoot) -> io::Result<HashSet<String>> {
 /// Unparsable text falls back to every `evt_` token in it.
 fn lesson_ids(bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
-    let mut out: BTreeSet<String> = match lessons::parse_lessons_file(&text) {
-        Ok(file) => file
-            .citations
-            .into_iter()
-            .chain(file.lessons.into_iter().map(|l| l.id))
-            .collect(),
+    let mut out: BTreeSet<String> = match lessons::parse_lessons_doc(&text) {
+        Ok(doc) => doc.cited_ids().into_iter().map(str::to_string).collect(),
         Err(_) => BTreeSet::new(),
     };
     for (i, _) in text.match_indices("evt_") {
@@ -645,13 +643,6 @@ fn lesson_ids(bytes: &[u8]) -> Vec<String> {
         }
     }
     out.into_iter().collect()
-}
-
-fn lesson_cluster(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    lessons::parse_lessons_file(text)
-        .ok()
-        .map(|f| f.cluster_key)
 }
 
 /// Dream cycle commits after `cycle` on HEAD's first-parent line that changed
