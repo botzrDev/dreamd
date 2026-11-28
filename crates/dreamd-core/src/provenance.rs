@@ -42,6 +42,14 @@
 //! read or created, the line is stored without `signature` and a warning is
 //! logged; the commit still lands. [`verify_roots`] checks every signature
 //! and reports an unsigned line after a signed one.
+//!
+//! Removal records (DMD-143): every `dreamd forget` that cleared anything
+//! appends one signed `removal/1.0` line to `provenance/removals.jsonl` with
+//! [`Ledger::record_removal`]: the time, the event id, the ledger root after
+//! the forget and the SHA-256 of the forget receipt. Ids and hashes, never
+//! content. Each stored root covers a prefix of that file too, so a removal
+//! record that is edited or deleted after a root is stored is reported.
+//! [`verify_removals`] lists the records and checks each one.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -74,6 +82,12 @@ pub const ROOT_SCHEMA_VERSION_1_0: &str = "provenance-root/1.0";
 
 /// The stored root history, beside `ledger.jsonl` in `provenance/`.
 pub const ROOTS_FILE_NAME: &str = "roots.jsonl";
+
+/// The removal records, beside `ledger.jsonl` in `provenance/` (DMD-143).
+pub const REMOVALS_FILE_NAME: &str = "removals.jsonl";
+
+/// The `schema_version` of a removal record in [`REMOVALS_FILE_NAME`].
+pub const REMOVAL_SCHEMA_VERSION: &str = "removal/1.0";
 
 /// The edge kinds this writer emits. A redo WAL carries them, so they read
 /// back too.
@@ -203,7 +217,11 @@ impl Ledger {
     }
 
     fn build(path: PathBuf, guard: Option<StoreGuard>, key_path: Option<PathBuf>) -> Self {
-        for file in [path.clone(), path.with_file_name(ROOTS_FILE_NAME)] {
+        for file in [
+            path.clone(),
+            path.with_file_name(ROOTS_FILE_NAME),
+            path.with_file_name(REMOVALS_FILE_NAME),
+        ] {
             if let Err(e) = cut_torn_tail(&file) {
                 tracing::warn!(
                     path = %file.display(),
@@ -305,6 +323,47 @@ impl Ledger {
         self.inner.path.with_file_name(ROOTS_FILE_NAME)
     }
 
+    /// The removal records beside the ledger (DMD-143).
+    pub fn removals_path(&self) -> PathBuf {
+        self.inner.path.with_file_name(REMOVALS_FILE_NAME)
+    }
+
+    /// Append one signed removal record (DMD-143): `event_id` was forgotten
+    /// at `now_sec`, the ledger's root afterwards was `ledger_root`, and the
+    /// forget receipt's bytes hash to `receipt_sha256`. Ids and hashes only,
+    /// never content. Signed like a stored root; unsigned with a warning when
+    /// the key cannot be loaded. Call [`Self::record_root`] after it, so a
+    /// stored root covers the record. Never rewrites a line.
+    pub fn record_removal(
+        &self,
+        now_sec: i64,
+        event_id: &str,
+        ledger_root: &str,
+        receipt_sha256: &str,
+    ) -> Result<(), ProvenanceError> {
+        self.check_store()?;
+        let _held = self.inner.open.lock().expect("ledger mutex poisoned");
+        let mut line = RemovalLine {
+            schema_version: REMOVAL_SCHEMA_VERSION.to_owned(),
+            at: rfc3339(now_sec),
+            event_id: event_id.to_owned(),
+            ledger_root: ledger_root.to_owned(),
+            receipt_sha256: receipt_sha256.to_owned(),
+            signature: None,
+        };
+        line.signature = self.signature_over(&line.signed_bytes(), "removal record");
+        let mut out = serde_json::to_vec(&line)?;
+        out.push(b'\n');
+        let path = self.removals_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
+        file.write_all(&out)?;
+        file.sync_data()?;
+        Ok(())
+    }
+
     /// Store the ledger's current root (DMD-125): append one line to
     /// `roots.jsonl` with the ledger's byte length, line count, SHA-256 of
     /// those bytes and the Merkle root over them. `now_sec` stamps `at`.
@@ -332,15 +391,25 @@ impl Ledger {
         if covered.is_empty() {
             return Ok(());
         }
+        let removals = match fs::read(self.removals_path()) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let removals = &removals[..removals
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1)];
         let line = StoredRootLine {
             schema_version: ROOT_SCHEMA_VERSION.to_owned(),
-            at: chrono::DateTime::from_timestamp(now_sec, 0)
-                .unwrap_or_default()
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            at: rfc3339(now_sec),
             ledger_lines: covered.iter().filter(|b| **b == b'\n').count() as u64,
             ledger_bytes: covered.len() as u64,
             ledger_sha256: to_hex(&Sha256::digest(covered)),
             root: root_of(covered),
+            removals_lines: Some(removals.iter().filter(|b| **b == b'\n').count() as u64),
+            removals_bytes: Some(removals.len() as u64),
+            removals_sha256: Some(to_hex(&Sha256::digest(removals))),
             signature: None,
         };
 
@@ -356,7 +425,10 @@ impl Ledger {
             .find(|l| !l.is_empty())
             .and_then(|l| serde_json::from_slice::<StoredRootLine>(l).ok());
         if last.is_some_and(|l| {
-            l.ledger_bytes == line.ledger_bytes && l.ledger_sha256 == line.ledger_sha256
+            l.ledger_bytes == line.ledger_bytes
+                && l.ledger_sha256 == line.ledger_sha256
+                && (l.removals_sha256 == line.removals_sha256
+                    || (l.removals_sha256.is_none() && removals.is_empty()))
         }) {
             return Ok(());
         }
@@ -373,17 +445,25 @@ impl Ledger {
     /// `line` with its signature, or as it is when there is no key path or
     /// the key cannot be read or created.
     fn sign_root(&self, mut line: StoredRootLine) -> StoredRootLine {
-        let Some(path) = &self.inner.key_path else {
-            return line;
-        };
-        match ProvenanceKey::load_or_create(path) {
-            Ok(key) => line.signature = Some(key.sign(&line.signed_bytes())),
-            Err(e) => tracing::warn!(
-                error = %e,
-                "could not load the provenance key; the stored root is not signed"
-            ),
-        }
+        line.signature = self.signature_over(&line.signed_bytes(), "stored root");
         line
+    }
+
+    /// The provenance key's signature over `bytes`, or `None` (with a
+    /// warning naming `what`) when there is no key path or the key cannot be
+    /// read or created.
+    fn signature_over(&self, bytes: &[u8], what: &str) -> Option<Signature> {
+        let path = self.inner.key_path.as_ref()?;
+        match ProvenanceKey::load_or_create(path) {
+            Ok(key) => Some(key.sign(bytes)),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "could not load the provenance key; the {what} is not signed"
+                );
+                None
+            }
+        }
     }
 
     /// Open the file for append and read every triple it holds, through the
@@ -693,6 +773,16 @@ pub struct StoredRootLine {
     pub ledger_sha256: String,
     /// Merkle root of those bytes, 64 lowercase hex.
     pub root: String,
+    /// Complete lines of `removals.jsonl` covered (DMD-143). Absent on a 1.0
+    /// line and on a 1.1 line stored before removal records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removals_lines: Option<u64>,
+    /// Bytes of `removals.jsonl` covered, from the start of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removals_bytes: Option<u64>,
+    /// SHA-256 of those bytes, 64 lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removals_sha256: Option<String>,
     /// The provenance key's signature over [`Self::signed_bytes`] (DMD-38).
     /// Absent on a 1.0 line, and on a 1.1 line stored without the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -710,6 +800,43 @@ impl StoredRootLine {
         };
         // Strings and integers only: serialization cannot fail.
         serde_json::to_vec(&unsigned).expect("stored root serializes")
+    }
+}
+
+/// One line of `removals.jsonl` (DMD-143). Field order is the key order on
+/// the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemovalLine {
+    /// [`REMOVAL_SCHEMA_VERSION`].
+    pub schema_version: String,
+    /// When the forget ran, RFC 3339 UTC to the second.
+    pub at: String,
+    /// The forgotten event's id. Kept on purpose: the record says what was
+    /// removed. Never the event's content.
+    pub event_id: String,
+    /// The ledger's Merkle root after the forget, 64 lowercase hex. The same
+    /// as the receipt's `root`.
+    pub ledger_root: String,
+    /// SHA-256 of the forget receipt's bytes, trailing newline included, 64
+    /// lowercase hex. The receipt is rendered whether or not `--proof`
+    /// wrote it to a file.
+    pub receipt_sha256: String,
+    /// The provenance key's signature over [`Self::signed_bytes`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
+}
+
+impl RemovalLine {
+    /// The bytes the signature covers: the line's compact JSON without
+    /// `signature` and without the trailing newline.
+    #[must_use]
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        let unsigned = Self {
+            signature: None,
+            ..self.clone()
+        };
+        serde_json::to_vec(&unsigned).expect("removal record serializes")
     }
 }
 
@@ -731,6 +858,12 @@ pub enum RootMismatch {
     /// An unsigned line after a signed one (DMD-38): a root was stored
     /// without the key, or a line was added by hand.
     UnsignedAfterSigned,
+    /// `removals.jsonl` is shorter than the bytes the stored root covers: a
+    /// removal record was deleted, or the file was cut or removed (DMD-143).
+    RemovalsShorter,
+    /// The covered bytes of `removals.jsonl` no longer hash to
+    /// `removals_sha256`: a removal record was edited, removed or inserted.
+    RemovalsChanged,
 }
 
 impl RootMismatch {
@@ -741,6 +874,8 @@ impl RootMismatch {
             Self::RootChanged => "root_changed",
             Self::BadSignature => "bad_signature",
             Self::UnsignedAfterSigned => "unsigned_after_signed",
+            Self::RemovalsShorter => "removals_shorter",
+            Self::RemovalsChanged => "removals_changed",
         }
     }
 }
@@ -813,7 +948,9 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
         match serde_json::from_slice::<StoredRootLine>(raw) {
             Ok(l)
                 if l.schema_version == ROOT_SCHEMA_VERSION
-                    || (l.schema_version == ROOT_SCHEMA_VERSION_1_0 && l.signature.is_none()) =>
+                    || (l.schema_version == ROOT_SCHEMA_VERSION_1_0
+                        && l.signature.is_none()
+                        && l.removals_sha256.is_none()) =>
             {
                 stored.push((line_no, l))
             }
@@ -846,6 +983,32 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
             }
             None if seen_signed => faults.push(fault(RootMismatch::UnsignedAfterSigned)),
             None => {}
+        }
+    }
+
+    // The removal records each line covers (DMD-143).
+    let removals = match fs::read(agent_root.provenance_removals()) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    for (line, entry) in &stored {
+        let fault = |reason| RootFault {
+            line: *line,
+            reason,
+            stored: entry.clone(),
+        };
+        match (entry.removals_bytes, &entry.removals_sha256) {
+            (None, None) => {}
+            (Some(bytes), Some(sha)) => match usize::try_from(bytes) {
+                Ok(end) if end <= removals.len() => {
+                    if to_hex(&Sha256::digest(&removals[..end])) != *sha {
+                        faults.push(fault(RootMismatch::RemovalsChanged));
+                    }
+                }
+                _ => faults.push(fault(RootMismatch::RemovalsShorter)),
+            },
+            _ => faults.push(fault(RootMismatch::RemovalsChanged)),
         }
     }
 
@@ -905,6 +1068,123 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
         faults,
         corrupt_lines,
     })
+}
+
+/// SHA-256 of `bytes`, 64 lowercase hex: the hash a removal record keeps of
+/// its forget receipt (DMD-143).
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    to_hex(&Sha256::digest(bytes))
+}
+
+fn rfc3339(now_sec: i64) -> String {
+    chrono::DateTime::from_timestamp(now_sec, 0)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// One removal record, as [`verify_removals`] read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalEntry {
+    /// 1-based line in `removals.jsonl`.
+    pub line: u64,
+    pub record: RemovalLine,
+}
+
+/// Why [`verify_removals`] flagged a removal record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalFault {
+    /// The record's signature does not verify over it.
+    BadSignature,
+    /// The record has no signature and comes after a signed one.
+    UnsignedAfterSigned,
+    /// No well-formed stored root has the record's `ledger_root`: the
+    /// record does not match the root history.
+    RootMismatch,
+}
+
+impl RemovalFault {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BadSignature => "bad_signature",
+            Self::UnsignedAfterSigned => "unsigned_after_signed",
+            Self::RootMismatch => "removal_root_mismatch",
+        }
+    }
+}
+
+/// Result of [`verify_removals`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemovalsReport {
+    /// Every well-formed record, in file order.
+    pub records: Vec<RemovalEntry>,
+    /// `(line, fault)` for each record flagged, in line order.
+    pub faults: Vec<(u64, RemovalFault)>,
+    /// Lines that are not a removal record. An unterminated final fragment
+    /// (a torn write) is not counted.
+    pub corrupt_lines: Vec<u64>,
+}
+
+impl RemovalsReport {
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.faults.is_empty() && self.corrupt_lines.is_empty()
+    }
+}
+
+/// List the removal records (DMD-143) and check each one: its signature, an
+/// unsigned record after a signed one, and that its `ledger_root` is the
+/// root of some stored line in `roots.jsonl`. Read-only. A missing file is
+/// an empty, clean report. Whether a record was deleted is [`verify_roots`]'
+/// check, since every stored root covers the file.
+pub fn verify_removals(agent_root: &AgentRoot) -> Result<RemovalsReport, ProvenanceError> {
+    let bytes = match fs::read(agent_root.provenance_removals()) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RemovalsReport::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let stored_roots: HashSet<String> = match fs::read(agent_root.provenance_roots()) {
+        Ok(b) => b
+            .split(|c| *c == b'\n')
+            .filter_map(|l| serde_json::from_slice::<StoredRootLine>(l).ok())
+            .map(|l| l.root)
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => HashSet::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let terminated = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let mut report = RemovalsReport::default();
+    let mut seen_signed = false;
+    for (idx, raw) in bytes[..terminated].split(|b| *b == b'\n').enumerate() {
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let line = idx as u64 + 1;
+        let record = match serde_json::from_slice::<RemovalLine>(raw) {
+            Ok(r) if r.schema_version == REMOVAL_SCHEMA_VERSION => r,
+            _ => {
+                report.corrupt_lines.push(line);
+                continue;
+            }
+        };
+        match &record.signature {
+            Some(sig) => {
+                seen_signed = true;
+                if !sig.verifies(&record.signed_bytes()) {
+                    report.faults.push((line, RemovalFault::BadSignature));
+                }
+            }
+            None if seen_signed => report
+                .faults
+                .push((line, RemovalFault::UnsignedAfterSigned)),
+            None => {}
+        }
+        if !stored_roots.contains(&record.ledger_root) {
+            report.faults.push((line, RemovalFault::RootMismatch));
+        }
+        report.records.push(RemovalEntry { line, record });
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -1416,10 +1696,12 @@ mod tests {
         let ledger_bytes = fs::read(root.provenance_ledger()).unwrap();
         let expected = format!(
             "{{\"schema_version\":\"provenance-root/1.1\",\"at\":\"2025-07-03T00:00:00Z\",\
-             \"ledger_lines\":2,\"ledger_bytes\":{},\"ledger_sha256\":\"{}\",\"root\":\"{}\"}}\n",
+             \"ledger_lines\":2,\"ledger_bytes\":{},\"ledger_sha256\":\"{}\",\"root\":\"{}\",\
+             \"removals_lines\":0,\"removals_bytes\":0,\"removals_sha256\":\"{}\"}}\n",
             ledger_bytes.len(),
             hex(&sha256(&ledger_bytes)),
             verify(&root).unwrap().root,
+            hex(&sha256(b"")),
         );
         assert_eq!(
             fs::read_to_string(root.provenance_roots()).unwrap(),
@@ -1613,7 +1895,10 @@ mod tests {
         let sig_at = text
             .find(",\"signature\":{\"alg\":\"ed25519\",\"public_key\":\"")
             .unwrap();
-        assert!(text[..sig_at].ends_with(&format!("\"root\":\"{}\"", verify(&root).unwrap().root)));
+        assert!(text[..sig_at].contains(&format!(
+            "\"root\":\"{}\",\"removals_lines\":0,",
+            verify(&root).unwrap().root
+        )));
         assert!(text.ends_with("\"}}\n"));
         let line = stored_lines(&root).remove(0);
         let sig = line.signature.clone().unwrap();
@@ -1675,6 +1960,9 @@ mod tests {
         // Rewrite the unsigned line as dreamd 1.4 stored it.
         let mut old = stored_lines(&root).remove(0);
         old.schema_version = ROOT_SCHEMA_VERSION_1_0.into();
+        old.removals_lines = None;
+        old.removals_bytes = None;
+        old.removals_sha256 = None;
         fs::write(
             root.provenance_roots(),
             serde_json::to_string(&old).unwrap() + "\n",
@@ -1721,6 +2009,97 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].signature, None);
         assert_eq!(fs::read(&key).unwrap(), b"garbage", "never overwritten");
+    }
+
+    // ---- removal records (DMD-143) ----
+
+    #[test]
+    fn a_removal_record_is_signed_covered_and_listed() {
+        let (_dir, root, ledger) = signed_store();
+        let ledger_root = verify(&root).unwrap().root;
+        ledger
+            .record_removal(1_751_500_900, EVT_A, &ledger_root, &"cd".repeat(32))
+            .unwrap();
+        ledger.record_root(1_751_500_900).unwrap();
+
+        let text = fs::read_to_string(root.provenance_removals()).unwrap();
+        assert!(text.starts_with(&format!(
+            "{{\"schema_version\":\"removal/1.0\",\"at\":\"2025-07-03T00:01:40Z\",\
+             \"event_id\":\"{EVT_A}\",\"ledger_root\":\"{ledger_root}\",\
+             \"receipt_sha256\":\"{}\",\"signature\":{{\"alg\":\"ed25519\"",
+            "cd".repeat(32)
+        )));
+        let lines = stored_lines(&root);
+        assert_eq!(lines.len(), 2, "a second root covers the record");
+        assert_eq!(lines[1].removals_lines, Some(1));
+        assert_eq!(lines[1].removals_bytes, Some(text.len() as u64));
+
+        let removals = verify_removals(&root).unwrap();
+        assert!(removals.is_ok(), "{removals:?}");
+        assert_eq!(removals.records.len(), 1);
+        assert_eq!(removals.records[0].record.event_id, EVT_A);
+        assert!(verify_roots(&root).unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_deleted_removal_record_is_caught_by_the_stored_root() {
+        let (_dir, root, ledger) = signed_store();
+        let ledger_root = verify(&root).unwrap().root;
+        ledger
+            .record_removal(1_751_500_900, EVT_A, &ledger_root, &"cd".repeat(32))
+            .unwrap();
+        ledger.record_root(1_751_500_900).unwrap();
+        fs::write(root.provenance_removals(), b"").unwrap();
+        let report = verify_roots(&root).unwrap();
+        assert_eq!(report.faults.len(), 1, "{report:?}");
+        assert_eq!(report.faults[0].line, 2);
+        assert_eq!(report.faults[0].reason, RootMismatch::RemovalsShorter);
+    }
+
+    #[test]
+    fn an_edited_removal_record_fails_its_signature_and_the_root() {
+        let (_dir, root, ledger) = signed_store();
+        let ledger_root = verify(&root).unwrap().root;
+        ledger
+            .record_removal(1_751_500_900, EVT_A, &ledger_root, &"cd".repeat(32))
+            .unwrap();
+        ledger.record_root(1_751_500_900).unwrap();
+        let path = root.provenance_removals();
+        let edited = fs::read_to_string(&path).unwrap().replace(EVT_A, EVT_B);
+        fs::write(&path, &edited).unwrap();
+
+        let removals = verify_removals(&root).unwrap();
+        assert_eq!(removals.faults, vec![(1, RemovalFault::BadSignature)]);
+        let roots = verify_roots(&root).unwrap();
+        assert_eq!(roots.faults[0].reason, RootMismatch::RemovalsChanged);
+    }
+
+    #[test]
+    fn a_removal_record_whose_root_is_not_stored_is_flagged() {
+        let (_dir, root, ledger) = signed_store();
+        ledger
+            .record_removal(1_751_500_900, EVT_A, &"00".repeat(32), &"cd".repeat(32))
+            .unwrap();
+        let removals = verify_removals(&root).unwrap();
+        assert_eq!(removals.faults, vec![(1, RemovalFault::RootMismatch)]);
+    }
+
+    #[test]
+    fn a_1_1_root_from_before_removal_records_is_not_a_fault() {
+        let (_dir, root, _ledger) = signed_store();
+        let mut line = stored_lines(&root).remove(0);
+        line.removals_lines = None;
+        line.removals_bytes = None;
+        line.removals_sha256 = None;
+        let dir = tempfile::tempdir().unwrap();
+        let key = ProvenanceKey::load_or_create(&dir.path().join("k.json")).unwrap();
+        line.signature = Some(key.sign(&line.signed_bytes()));
+        fs::write(
+            root.provenance_roots(),
+            serde_json::to_string(&line).unwrap() + "\n",
+        )
+        .unwrap();
+        assert!(verify_roots(&root).unwrap().is_ok());
     }
 
     #[test]

@@ -267,3 +267,88 @@ fn doctor_reports_a_deleted_ledger() {
         "{after}"
     );
 }
+
+fn removals_path(env: &Env) -> PathBuf {
+    env.agent().join(".dreamd/provenance/removals.jsonl")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// DMD-143: a forget without `--proof` still leaves a signed removal record,
+/// and `doctor --provenance` lists it.
+#[test]
+fn a_forget_without_proof_leaves_a_removal_record() {
+    let env = store_after_one_cycle();
+    let id = "evt_01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    let out = env.run(&["forget", id]);
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+
+    let text = std::fs::read_to_string(removals_path(&env)).expect("a removal record");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let record: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+    assert_eq!(record["schema_version"], "removal/1.0");
+    assert_eq!(record["event_id"], id);
+    assert_eq!(record["signature"]["alg"], "ed25519");
+    assert_eq!(record["receipt_sha256"].as_str().unwrap().len(), 64);
+    // Ids and hashes only, never the event's content.
+    assert!(!text.contains("needless_borrow"), "{text}");
+
+    // The last stored root covers the record.
+    let roots = std::fs::read_to_string(roots_path(&env)).unwrap();
+    let last: serde_json::Value = serde_json::from_str(roots.lines().last().unwrap()).unwrap();
+    assert_eq!(last["removals_lines"], 1);
+    assert_eq!(last["removals_bytes"], text.len() as u64);
+
+    let (_, provenance) = doctor_provenance(&env);
+    assert!(
+        provenance.contains("provenance: removal removals_line=1 at="),
+        "{provenance}"
+    );
+    assert!(
+        provenance.contains(&format!(" event={id} key=")),
+        "{provenance}"
+    );
+    assert!(
+        provenance.contains("provenance: removals=1\n"),
+        "{provenance}"
+    );
+    assert!(
+        !provenance.contains("removal_root_mismatch"),
+        "{provenance}"
+    );
+    assert!(!provenance.contains("stored_root_mismatch"), "{provenance}");
+    assert!(!provenance.contains("bad_signature"), "{provenance}");
+}
+
+/// DMD-143: with `--proof`, the record holds the hash of the receipt file;
+/// deleting the record afterwards is caught by the stored root.
+#[test]
+fn a_removal_record_hashes_the_receipt_and_its_deletion_is_caught() {
+    let env = store_after_one_cycle();
+    let id = "evt_01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    let receipt = env.project().join("receipt.json");
+    let out = env.run(&["forget", "--proof", receipt.to_str().unwrap(), id]);
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+
+    let text = std::fs::read_to_string(removals_path(&env)).unwrap();
+    let record: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+    let receipt_bytes = std::fs::read(&receipt).unwrap();
+    assert_eq!(record["receipt_sha256"], sha256_hex(&receipt_bytes));
+    let receipt_json: serde_json::Value = serde_json::from_slice(&receipt_bytes).unwrap();
+    assert_eq!(record["ledger_root"], receipt_json["root"]);
+
+    std::fs::write(removals_path(&env), b"").unwrap();
+    let (code, after) = doctor_provenance(&env);
+    assert_eq!(code, Some(1), "{after}");
+    assert!(after.contains("reason=removals_shorter"), "{after}");
+    assert!(
+        after.contains("[WARNING: a removal record was edited, deleted or does not match"),
+        "{after}"
+    );
+}
