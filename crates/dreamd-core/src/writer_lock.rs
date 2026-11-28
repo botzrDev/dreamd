@@ -288,6 +288,9 @@ struct Inner {
     ledger: Ledger,
     /// Set when this acquire quarantined an unreadable WAL. Repair only.
     quarantined: Option<PathBuf>,
+    /// Set when this acquire moved an unparseable `state.json` aside. Repair
+    /// only (DMD-88).
+    quarantined_state: Option<PathBuf>,
 }
 
 impl Drop for Inner {
@@ -314,6 +317,10 @@ impl WriterLock {
     /// [`WalError::Json`], keeps the lock and quarantines the WAL instead of
     /// returning the error. Every other kind still refuses. [`WalError::Io`]
     /// and [`WalError::Provenance`] refuse for repair too.
+    ///
+    /// [`WriterKind::Repair`] also moves an unparseable `state.json` aside and
+    /// writes a fresh one ([`quarantined_state`](Self::quarantined_state)).
+    /// Every other kind refuses with [`WalError::State`] (DMD-88).
     ///
     /// Creates `.agent/.dreamd/` and the lockfile when they are absent, but
     /// never `.agent/` itself. Never creates, truncates or deletes the Tantivy
@@ -343,6 +350,20 @@ impl WriterLock {
         )?;
         let ledger = Ledger::open_guarded(root.provenance_ledger(), guard.clone());
 
+        // DMD-88: an unparseable state.json refuses every other writer, with
+        // a message that names it. Repair is the one that resets it.
+        let quarantined_state = if kind == WriterKind::Repair {
+            crate::daemon_state::quarantine_unparseable(root).map_err(WalError::from)?
+        } else {
+            None
+        };
+        if let Some(sidecar) = &quarantined_state {
+            tracing::warn!(
+                sidecar = %sidecar.display(),
+                "state.json did not parse; moved it aside and wrote a fresh one"
+            );
+        }
+
         if !root.wal_path().exists() && wal::read_last_cycle_status(root)? == "in_progress" {
             update_daemon_state(root, |s| s.last_dream_cycle_status = "failed".to_string())
                 .map_err(WalError::from)?;
@@ -370,6 +391,7 @@ impl WriterLock {
                 guard,
                 ledger,
                 quarantined,
+                quarantined_state,
             }),
         })
     }
@@ -398,6 +420,12 @@ impl WriterLock {
     /// The sidecar this acquire moved an unreadable WAL to, if it did.
     pub fn quarantined_wal(&self) -> Option<&Path> {
         self.inner.quarantined.as_deref()
+    }
+
+    /// The sidecar this acquire moved an unparseable `state.json` to, if it
+    /// did (DMD-88).
+    pub fn quarantined_state(&self) -> Option<&Path> {
+        self.inner.quarantined_state.as_deref()
     }
 }
 
@@ -517,6 +545,40 @@ mod tests {
 
     fn status(root: &AgentRoot) -> String {
         read_daemon_state(root).unwrap().last_dream_cycle_status
+    }
+
+    /// DMD-88 (T131-05): a corrupt state.json with no WAL refuses a writer
+    /// with a message that names state.json, and repair resets it instead of
+    /// refusing with the same error.
+    #[test]
+    fn repair_resets_an_unparseable_state_json_that_refuses_other_writers() {
+        let (root, _g) = store("wl-state-corrupt");
+        fs::create_dir_all(root.dreamd_dir()).unwrap();
+        fs::write(root.state_json(), b"{1: 2}").unwrap();
+        assert!(!root.wal_path().exists());
+
+        let msg = WriterLock::acquire(&root, WriterKind::Watch)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("state.json is not valid"), "{msg}");
+        assert!(msg.contains("dreamd doctor --repair"), "{msg}");
+        assert!(
+            !msg.contains("WAL"),
+            "the error must not blame a WAL: {msg}"
+        );
+
+        let lock = WriterLock::acquire(&root, WriterKind::Repair).unwrap();
+        let sidecar = lock
+            .quarantined_state()
+            .expect("repair moves it aside")
+            .to_path_buf();
+        assert_eq!(fs::read(&sidecar).unwrap(), b"{1: 2}");
+        assert!(lock.quarantined_wal().is_none());
+        drop(lock);
+        assert_eq!(status(&root), "idle");
+
+        let again = WriterLock::acquire(&root, WriterKind::Watch).unwrap();
+        assert!(again.quarantined_state().is_none());
     }
 
     #[test]

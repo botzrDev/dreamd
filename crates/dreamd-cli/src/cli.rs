@@ -904,14 +904,20 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             return code;
         }
     };
-    // DRM-103: the store's own config, not the working directory's.
-    let config = match load_config(agent_root.project_root()) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("dreamd: error — {e}");
-            return ExitCode::from(1);
-        }
-    };
+    // Unlocked handles, deliberately: see the note above `flags` below.
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
+    // DRM-103: the store's own config, not the working directory's. DMD-88: a
+    // config that does not load is one line, and the other checks still run.
+    let (config, config_ok) =
+        match commands::doctor::config_or_default(load_config(agent_root.project_root()), &mut out)
+        {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                eprintln!("dreamd: error — {e}");
+                return ExitCode::from(1);
+            }
+        };
     let skip = dreamd_core::autobiography::read_last_skip(&agent_root);
     // Socket via the shared resolver ($DREAMD_SOCK else the daemon-home
     // socket), same as the status arm — never a hardcoded path.
@@ -932,8 +938,6 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
     // updater's commit, and `dreamd doctor --repair` never exits
     // (AILAB-575 / AILAB-561). Each `writeln!` below locks and releases on its
     // own, so no lock is ever held across `TantivyIndexHandle::open`.
-    let mut out = crate::pipe::stdout();
-    let mut err = crate::pipe::stderr();
     let flags = commands::doctor::DoctorFlags {
         repair: args.repair,
         allow_empty_log: args.allow_empty_log,
@@ -964,7 +968,8 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             }
             None => Ok(ok),
         }
-    });
+    })
+    .map(|ok| ok && config_ok);
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),

@@ -177,15 +177,11 @@ pub enum WalError {
     /// begun, committed or rolled forward.
     #[error("{0}")]
     StoreReplaced(#[from] StoreReplaced),
-}
-
-impl From<DaemonStateError> for WalError {
-    fn from(e: DaemonStateError) -> Self {
-        match e {
-            DaemonStateError::Io(e) => WalError::Io(e),
-            DaemonStateError::Json(e) => WalError::Json(e),
-        }
-    }
+    /// Reading or writing `state.json` failed. Kept apart from
+    /// [`WalError::Json`] so the message names `state.json`, not the WAL, and
+    /// repair never quarantines a WAL for it (DMD-88).
+    #[error("{0}")]
+    State(#[from] DaemonStateError),
 }
 
 /// Set state.json to `in_progress` and open an empty stage at

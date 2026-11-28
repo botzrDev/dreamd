@@ -526,8 +526,22 @@ fn doctor_dream_and_mcp_read_the_projects_config_from_a_subfolder() {
                 describe(&from_p),
                 describe(&from_src)
             );
-            let stderr = String::from_utf8_lossy(&from_p.stderr);
-            let mut src_stderr = String::from_utf8_lossy(&from_src.stderr).into_owned();
+            // DMD-88: doctor reports a config that does not load as its
+            // `config:` line on stdout and runs its other checks, so that
+            // line is what names the file. `dream` and `mcp` say it on stderr.
+            let said = |out: &std::process::Output| -> String {
+                if (case, args[0]) == ("malformed", "doctor") {
+                    String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .filter(|l| l.starts_with("config: "))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    String::from_utf8_lossy(&out.stderr).into_owned()
+                }
+            };
+            let stderr = said(&from_p);
+            let mut src_stderr = said(&from_src);
             if case == "malformed" {
                 // Amendment 2: figment names a file source relative to the
                 // cwd when that is shorter, so from P/src the parse error
