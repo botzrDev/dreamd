@@ -110,7 +110,7 @@ dreamd is built for that response:
 | See what drove an answer | `dreamd blame <query>` lists the stored memories behind a recall, with ids, timestamps, `skill_action`, content, layer and score. `dreamd recall --explain` prints the salience factors for each hit |
 | Know where a lesson came from | Every lesson in `LESSONS.md` cites the episodic events it was promoted from, and the provenance ledger records which event fed which lesson and index entry |
 | Check the record is consistent | `dreamd doctor --provenance` recomputes the ledger's Merkle root and lists orphan, missing and corrupt edges. Read-only |
-| Remove a bad memory | `dreamd forget <event-id>` removes the event, the lesson state built from it, and the copies dreamd keeps (decay archive, autosnaps and memory branches, search index). It does not rewrite git history: it lists the commits that still hold the event and prints the command to rewrite them. `--dry-run` shows what would change; After it removes, it reads every file under `.agent/` again and reports any that still hold the event's id or text, and exits 3 if one does. `--proof <path>` writes a `forget-receipt/1.1` file that lists what was cleared, what remains and what the rescan found |
+| Remove a bad memory | `dreamd forget <event-id>` removes the event and the lesson state built from it. `--dry-run` shows what would change; `--proof <path>` writes a `forget-receipt/1.0` file. In 1.4.1, copies can remain in the decay archive, autosnaps and memory branches, and the search index's segment files. Target for 1.4.5 (on `main`, not in a tagged release yet): `forget` also clears those copies, lists the git commits that still hold the event with the command to rewrite them (it never rewrites history itself), then reads every file under `.agent/` again, reports any that still hold the event's id or text, and exits 3 if one does. Its `--proof` file becomes `forget-receipt/1.1`, listing what was cleared, what remains and what the rescan found |
 | Review what agents learned | `.agent/` is committed with your code: commit it once after `setup`, which prints the command, and each dream cycle commits its output as `dreamd: cycle YYYY-MM-DD`. Review new lessons with `git diff` or in a pull request, and undo a cycle with `git revert` |
 | Read everything yourself | Plain JSONL and Markdown. `cat`, `grep` and `git log` work on every byte |
 
@@ -179,7 +179,7 @@ The MCP surface is two tools (`search_nodes`, `append_node`). Everything else is
 | `dreamd score` | Top memories by salience alone, no query |
 | `dreamd salience-drift` | Salience distribution, top clusters, and drift against the snapshot from seven days earlier. See [docs/observability.md](./docs/observability.md) |
 | `dreamd dream --dry` | Print the `LESSONS.md` the next cycle would write, without writing |
-| `dreamd forget <event-id>` | Remove one episodic event, the lesson state built from it, and the copies dreamd keeps under `.agent/`. Prints what it cleared and where copies remain, then rescans `.agent/` and prints `verified: complete_in_store` or `verified: partial` (exit 3) with every file that still holds the event; git history keeps the event until you rewrite it. `--dry-run` writes nothing; `--proof <path>` writes a `forget-receipt/1.1` file (a receipt, not a signed proof). Refuses while the daemon is running |
+| `dreamd forget <event-id>` | Remove one episodic event and the lesson state built from it. `--dry-run` writes nothing; `--proof <path>` writes a `forget-receipt/1.0` file (a receipt, not a signed proof). Refuses while the daemon is running. Target for 1.4.5 (on `main`, not released): it also clears the copies dreamd keeps under `.agent/`, prints what it cleared and where copies remain, then rescans `.agent/` and prints `verified: complete_in_store` or `verified: partial` (exit 3) with every file that still holds the event; git history keeps the event until you rewrite it. The receipt becomes `forget-receipt/1.1`, still unsigned |
 | `dreamd doctor --provenance` | Recompute the provenance ledger's Merkle root and list orphan edges, missing edges and corrupt lines. Read-only. See [docs/provenance.md](./docs/provenance.md) |
 | `dreamd memory branch\|checkout\|branches\|delete\|diff\|bisect` | Deprecated in 1.2.0, removed in 2.0. `.agent/` is plain files, so use git. See [docs/branching-guide.md](./docs/branching-guide.md) |
 
@@ -195,9 +195,9 @@ Agents talk to dreamd over MCP. On Linux and macOS the MCP server proxies to a s
 
 Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
-- **Trust labels.** A label on every memory saying where it came from and how far to trust it, joined along provenance edges, so a lesson from an untrusted source can't drive a privileged action. Needs its own spec first.
-- **Signed provenance.** Signed forget receipts and membership proofs, as specified in [docs/provenance.md](./docs/provenance.md).
-- **Proof of learning.** Publish the WasTrue benchmark results (does memory update a fact that later changed?) and measure whether learned lessons actually improve task success over time.
+- **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. A lesson below the trust threshold is held for review, not promoted. Needs its own spec first.
+- **Signed provenance (target: 2.0).** Signed forget receipts and membership proofs, as specified in [docs/provenance.md](./docs/provenance.md).
+- **Measured learning.** Publish the WasTrue benchmark results (does memory update a fact that later changed?) and measure whether learned lessons actually improve task success over time.
 - **Vector recall.** Hybrid lexical and vector scoring, as derived state over the natural-language record.
 - **Robots and edge devices.** dreamd is one local binary with no cloud dependency, which is the shape an offline robot needs. No robot integration ships today.
 
@@ -252,6 +252,7 @@ More: [docs/troubleshooting.md](./docs/troubleshooting.md).
 | Reference implementation (daemon, HTTP API, dream cycle, Tantivy recall) | Shipped |
 | MCP server (`dreamd mcp` + `npx dreamd-mcp` shim) | Shipped on npm |
 | Provenance ledger, `forget`, `blame` | Shipped (unsigned) |
+| `forget` clears dreamd's own copies and rescans `.agent/`; stored ledger root | On `main`, target 1.4.5 |
 | Trust labels, signed proofs | Not shipped |
 | CI / cross-platform matrix | Lint, test, build, binary-size gate, DCO (Windows jobs are informational) |
 
