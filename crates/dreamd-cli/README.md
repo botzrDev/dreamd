@@ -1,6 +1,6 @@
 # dreamd
 
-Every memory, traced. Every removal, on record. Local-first memory for AI coding agents. Every memory is a line in a file in the repo. Lessons cite the events they came from. When a memory is wrong, you can trace it to its source and take it out of the live record and search, with a receipt. Earlier git commits keep a copy until you rewrite them.
+Every memory, traced. Every removal, on record. Local-first memory for AI coding agents. Every memory is a line in a file in the repo. Lessons cite the events they came from. When a memory is wrong, you can trace it to its source and take it out of the live record and search, with a receipt that lists what it left behind. It does not remove every copy: earlier git commits keep one until you rewrite them.
 
 ```bash
 cargo install dreamd --version ^1.3
