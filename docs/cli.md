@@ -23,6 +23,8 @@ On the npm path the shim does not put `dreamd` on `PATH`. Use `npx -y dreamd-mcp
 | `score` | Top memories by salience, no query | [below](#score) |
 | `salience-drift` | Salience histogram and 7-day drift | [observability.md](./observability.md) |
 | `report` | Repeat failures per cluster, 28 days before and after its lesson, against promoted clusters that got none. Changes nothing in the store; `--json`, `--share` | [report.md](./report.md) |
+| `proof` | Write a membership proof for one event under the newest signed stored root. Changes nothing in the store | [provenance.md](./provenance.md#dreamd-proof-event_id) |
+| `verify` | Check proofs, forget receipts and a copied store's provenance files offline; `--store`, `--key` | [provenance.md](./provenance.md#dreamd-verify) |
 | `memory` | Branch, checkout, diff, bisect. Deprecated; removed in 2.0 | [branching-guide.md](./branching-guide.md) |
 | `forget` | Remove one event | [provenance.md](./provenance.md), [GUIDE.md](../GUIDE.md) §8 |
 | `archive` | `--force-unpin` so decay can prune | [operator-handbook.md](./operator-handbook.md) |

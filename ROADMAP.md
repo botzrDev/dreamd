@@ -165,8 +165,11 @@ The next release, 1.4.5, is on `main` and not tagged yet.
   partners to shape.
 - **Cross-repo memory consolidation and governance**: delivered self-hosted
   (never multi-tenant SaaS); the first features in the paid, self-hosted tier.
-- **Proofs an auditor can check (target: 2.0).** Membership proofs and a
-  verifier program, as specified in [`docs/provenance.md`](docs/provenance.md).
+- **Proofs an auditor can check (target: 2.0).** `dreamd proof` (membership
+  proofs under a signed stored root) and `dreamd verify` (offline checks of
+  proofs, receipts and a copied store) are on `main`, not in a tagged release
+  ([`docs/provenance.md`](docs/provenance.md)). Still to come: an audit export
+  bundle, a standalone verifier crate and a WASM build.
 - **Trust labels with an opt-in review (target: 2.0).** A label on every memory
   saying where it came from and how far to trust it. A team that switches on
   the opt-in review holds a lesson below the trust threshold for review instead

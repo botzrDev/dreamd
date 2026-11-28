@@ -133,13 +133,14 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 - Each dream cycle and `forget` store the provenance ledger's root, so `doctor --provenance` catches a hand edit of the ledger.
 - Stored roots and forget receipts are signed with a per-user key in `~/.agent/provenance_key.json`, and `doctor --provenance` flags a stored root whose signature is missing or does not verify. A signature shows who wrote a record, not that it is true: the key holder can rewrite and sign again.
 - `dreamd report` counts repeat failures per cluster before and after its lesson ([docs/report.md](./docs/report.md)).
+- `dreamd proof <id>` writes a membership proof under a signed stored root, and `dreamd verify` checks proofs, forget receipts and a copy of the provenance files offline, with `--key` to require your key ([docs/provenance.md](./docs/provenance.md)).
 
 **Later:**
 
 - **Recall with its source (target: 1.6).** Recall a 90-day-old detail together with the event it came from.
 - **Outcome trace (target: 1.7).** Name the lessons behind a failed task.
 - **Public benchmark.** Public recall scores for several memory systems, with predictions registered before any run, and the WasTrue results (does memory update a fact that later changed?). Then measure whether learned lessons improve task success over time.
-- **Proofs an auditor can check (target: 2.0).** Membership proofs and a verifier program, as specified in [docs/provenance.md](./docs/provenance.md). Signed roots and receipts are on `main` (above); no release signs anything yet.
+- **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` are on `main` (above); no release ships them yet. Still to come: one audit bundle to hand over, a standalone verifier and a WASM build.
 - **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. A lesson below the trust threshold is held for review, not promoted. Needs its own spec first.
 - **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.

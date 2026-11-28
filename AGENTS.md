@@ -249,8 +249,12 @@ signed, with the user's key in `~/.agent/provenance_key.json` (DMD-38).
 Every forget that cleared anything also appends a signed removal record to
 `provenance/removals.jsonl` (DMD-143), ids and hashes only. Ledger edge lines
 are not signed; the signed root covers them. A signature
-shows who wrote a record, not that it is true. There is no membership proof
-or verifier command yet. Do not call the ledger or the receipt "secure".
+shows who wrote a record, not that it is true. `dreamd proof <id>` writes a
+membership proof under a signed stored root, and `dreamd verify` checks
+proofs, receipts and a copied store offline (DMD-128). A proof shows an id
+was traced under a root that key signed, not that the event is gone or that
+the key holder was honest. There is no standalone verifier crate or WASM
+build. Do not call the ledger, the receipt or a proof "secure".
 
 ---
 
