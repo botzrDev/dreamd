@@ -14,7 +14,7 @@
 
 ### Every memory, traced. Every removal, on record.
 
-dreamd is the self-hosted record of what your AI coding agents learn. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo, and every memory in it shows where it came from.
+dreamd is the audit and trust layer for what your AI coding agents learn. It is self-hosted, so the record stays on your machines. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo, and every memory in it shows where it came from.
 
 - **Trace it.** `dreamd blame <query>` shows the stored memories behind an answer. Every lesson cites the events it came from.
 - **Remove it.** `dreamd forget <event-id>` takes a memory and the lesson state built from it out of the live record and search, and writes a receipt. Earlier git commits keep a copy until you rewrite them.
@@ -109,7 +109,7 @@ To undo a whole dream cycle, stop the daemon and commit or stash any pending `.a
 
 **What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)). `source_harness` is asserted by the caller, not verified. The provenance ledger and the forget receipt are unsigned, and there are no trust labels yet. dreamd makes bad memory traceable and removable; it does not make it impossible.
 
-**Benchmarks.** **WasTrue** tests whether a memory system updates a fact that later changes; the harness here is a scaffold and no results are published yet ([scripts/benchmark/README.md](./scripts/benchmark/README.md)). The **coding recall oracle**, `python3 scripts/benchmark/coding_oracle.py`, prints `dreamd_only=12 both=0 stuffing_only=0 neither=0 n=12`: after one `dreamd dream --no-llm`, k=32 recall packed to the same token budget found all 12 episodes that context stuffing missed. It is a small in-repo check, not a general benchmark.
+**Benchmarks.** **WasTrue** tests whether a memory system updates a fact that later changes; the harness here is a scaffold and no results are published yet ([scripts/benchmark/README.md](./scripts/benchmark/README.md)). The **coding recall oracle** is a 12-episode in-repo check, not a general benchmark and not a study result. `python3 scripts/benchmark/coding_oracle.py` prints `dreamd_only=12 both=0 stuffing_only=0 neither=0 n=12`: after one `dreamd dream --no-llm`, k=32 recall packed to the same token budget found the 12 episodes that context stuffing missed.
 
 ---
 
@@ -126,10 +126,13 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
 **Later:**
 
+- **Recall with its source (target: 1.6).** Recall a 90-day-old detail together with the event it came from.
+- **Outcome trace (target: 1.7).** Name the lessons behind a failed task.
+- **Public benchmark.** Public recall scores for several memory systems, with predictions registered before any run, and the WasTrue results (does memory update a fact that later changed?). Then measure whether learned lessons improve task success over time.
 - **Proofs an auditor can check (target: 2.0).** Membership proofs and a verifier program, as specified in [docs/provenance.md](./docs/provenance.md). Signed roots and receipts are on `main` (above); no release signs anything yet.
 - **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. A lesson below the trust threshold is held for review, not promoted. Needs its own spec first.
+- **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
-- **Measured learning.** Publish the WasTrue benchmark results (does memory update a fact that later changed?) and measure whether learned lessons improve task success over time.
 - **Vector recall.** Hybrid lexical and vector scoring, as derived state over the natural-language record.
 - **Robots and edge devices.** The same traced memory for agents that run offline. dreamd is one local binary with no cloud dependency, which is the shape an offline robot needs. No robot integration ships today.
 
@@ -151,10 +154,10 @@ stdio is the default transport. `dreamd mcp --bind 127.0.0.1:<port>` is an opt-i
 ### Cargo
 
 ```bash
-cargo install dreamd --version ^1.3
+cargo install dreamd --version ^1.4
 ```
 
-That requirement skips the `0.0.0` name reservation on crates.io. `1.3.1` is the first version that installs the binary. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
+That requirement installs the newest 1.4 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
 
 ---
 
@@ -288,23 +291,15 @@ dreamd is open source under Apache-2.0 and built by a small team. A star on the 
 
 ### Sponsors
 
-Company sponsors ($250 a month) are listed by logo and Backers ($25 a month) by name on [GitHub Sponsors](https://github.com/sponsors/botzrDev).
-
-**Company**
-
-None yet.
+Sponsors are listed here as they join: companies by logo and backers by name. Tiers are on [GitHub Sponsors](https://github.com/sponsors/botzrDev).
 
 <!-- Company: <a href="URL"><img src="docs/assets/sponsors/NAME.png" alt="NAME" height="48"></a> -->
-
-**Backers**
-
-None yet.
 
 <!-- Backers: [Name](https://github.com/USERNAME), comma-separated -->
 
 ## Contributing
 
-dreamd is built by the core team and does not take outside pull requests. Bugs, questions and ideas go to [Discussions](https://github.com/botzrDev/dreamd/discussions); see [CONTRIBUTING.md](./CONTRIBUTING.md) for where each belongs and for building from source. By participating you agree to the [Code of Conduct](./CODE_OF_CONDUCT.md). Security reports: [SECURITY.md](./SECURITY.md), never a public thread.
+Bugs, questions and ideas are welcome in [Discussions](https://github.com/botzrDev/dreamd/discussions), and the core team turns them into changes, so outside pull requests are not merged; see [CONTRIBUTING.md](./CONTRIBUTING.md) for where each belongs and for building from source. By participating you agree to the [Code of Conduct](./CODE_OF_CONDUCT.md). Security reports: [SECURITY.md](./SECURITY.md), never a public thread.
 
 ## License
 
