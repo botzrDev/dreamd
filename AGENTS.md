@@ -246,7 +246,9 @@ Still out of scope, and not to be described as shipped:
 
 `dreamd forget --proof` writes a signed receipt, and each stored root is
 signed, with the user's key in `~/.agent/provenance_key.json` (DMD-38).
-Ledger edge lines are not signed; the signed root covers them. A signature
+Every forget that cleared anything also appends a signed removal record to
+`provenance/removals.jsonl` (DMD-143), ids and hashes only. Ledger edge lines
+are not signed; the signed root covers them. A signature
 shows who wrote a record, not that it is true. There is no membership proof
 or verifier command yet. Do not call the ledger or the receipt "secure".
 
