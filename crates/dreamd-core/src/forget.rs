@@ -278,6 +278,9 @@ pub fn cascade(
                     .read(&agent_root.lessons_md())
                     .map_err(ForgetError::Lessons)?;
                 let (plan, effect) = plan::plan_forget(&raw, prior.as_deref(), id, now_sec)?;
+                // DMD-127: a lesson this forget unlinks gets an `ended` line.
+                crate::report::stage_history(stage, &plan, now_sec, CycleKind::Forget)
+                    .map_err(WalError::Io)?;
                 stage
                     .apply_plan(&plan, &dream_cycle::cycle_date_from_now_sec(now_sec))
                     .map_err(WalError::Io)?;

@@ -492,6 +492,8 @@ pub fn run_deterministic_dream_cycle(
                 now_sec,
                 LessonBodySource::Deterministic,
             )?;
+            crate::report::stage_history(stage, &plan, now_sec, CycleKind::Dream)
+                .map_err(WalError::Io)?;
             stage
                 .apply_plan(&plan, &crate::dream_cycle::cycle_date_from_now_sec(now_sec))
                 .map_err(WalError::Io)?;

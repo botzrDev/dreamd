@@ -67,6 +67,9 @@ gitignored. The recurrence sidecar is not in that folder. dreamd uses
       personal/PREFERENCES.md
   provenance/
     ledger.jsonl             # Append-only. One compact JSON edge per line.
+  report/
+    lessons.jsonl            # Append-only lesson history (`lesson-history/1.0`). See docs/report.md.
+    salt                     # 32 random bytes, written by the first `dreamd report --share`.
 ```
 
 Only `config.toml` and `state.json` exist after `init`; the rest appear the
