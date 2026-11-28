@@ -125,8 +125,22 @@ pub const CONFIG_TEMPLATE: &str = "\
 
 /// User-config path on this platform (Linux/macOS XDG, Windows Roaming).
 /// `None` if the platform has no resolvable config dir.
+///
+/// In this crate's unit tests it is always `None` (DMD-72, lcl DRM-159):
+/// the tests that append through the router or the in-process store load a
+/// config on every append, and must not read the user-level `config.toml` of
+/// whoever runs `cargo test`. A developer whose own config turns redaction
+/// off would otherwise see them fail. Tests that need a user file pass it to
+/// [`load_config_from`]. Release builds and the binary's integration tests
+/// are not compiled with `cfg(test)`, so they resolve the path as before.
+#[cfg(not(test))]
 fn user_config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("dreamd").join("config.toml"))
+}
+
+#[cfg(test)]
+fn user_config_path() -> Option<PathBuf> {
+    None
 }
 
 /// Load layered config for a project. User path is resolved from
@@ -167,6 +181,17 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn unit_tests_never_read_the_runners_user_config() {
+        // DMD-72: `load_config` in a unit test sees no user-level file, so a
+        // project with no config of its own gets the defaults, whatever the
+        // runner's `$XDG_CONFIG_HOME/dreamd/config.toml` says.
+        assert_eq!(user_config_path(), None);
+        let tmp = tempdir().unwrap();
+        let cfg = load_config(tmp.path()).unwrap();
+        assert!(cfg.redaction, "default redaction, not the runner's");
+    }
 
     #[test]
     fn precedence_project_overrides_user_overrides_default() {
