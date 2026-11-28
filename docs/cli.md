@@ -68,13 +68,13 @@ Like `init`, it refuses with exit 2 when the project root's `.agent/` would be t
 
 | Flag | Effect |
 |---|---|
-| `-y`, `--yes` | Accept defaults. Required when stdin is not a tty. |
+| `-y`, `--yes` | Accept defaults. Required when stdin is not a tty, except with `--dry-run`. |
 | `--harness claude\|cursor\|both\|none` | Which MCP config to write. Default `both`: `.mcp.json` and `.cursor/mcp.json`. |
-| `--no-write-mcp` | Scaffold only. Same store as `dreamd init`. |
+| `--no-write-mcp` | Write no MCP config (`.mcp.json`, `.cursor/mcp.json`). The habit files for `--harness` (the dreamd block in `CLAUDE.md` or `AGENTS.md`, the Cursor rule) are still written. For the store and `.gitignore` only, like `dreamd init`, use `--harness none`. |
 | `--force` | Replace an existing `mcpServers.dreamd` entry that does not run `npx -y dreamd-mcp`. |
-| `--start-watch` | Start the daemon in the background after scaffolding. |
+| `--start-watch` | Start the daemon in the background after scaffolding. When this run starts it, the card's Undo lines name `dreamd uninstall --keep-caches`, which stops it and removes the registry entry, before the line that deletes `.agent/`. |
 | `--no-start-watch` | Print the `dreamd watch` command instead (the default). |
-| `--dry-run` | Print the planned actions and write nothing. |
+| `--dry-run` | Print the planned actions and write nothing. It asks no questions, so it needs no `--yes` and no tty. |
 
 ## reset workspace
 

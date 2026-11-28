@@ -625,7 +625,8 @@ pub enum VectorsCommand {
 /// the user did not already type as flags.
 #[derive(Args, Debug)]
 pub struct SetupArgs {
-    /// Accept defaults without prompting. Required when stdin is not a tty.
+    /// Accept defaults without prompting. Required when stdin is not a tty,
+    /// except with `--dry-run`.
     #[arg(short = 'y', long)]
     pub yes: bool,
     /// Harness(es) to wire up: `claude` writes .mcp.json, `cursor` writes
