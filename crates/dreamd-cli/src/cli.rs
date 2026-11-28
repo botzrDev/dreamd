@@ -72,6 +72,17 @@ impl DreamArgs {
     }
 }
 
+/// Arguments for the `dreamd undo-cycle` subcommand (DMD-159).
+#[derive(Args, Debug)]
+pub struct UndoCycleArgs {
+    /// The dream cycle's commit (`git log --oneline --grep '^dreamd: cycle'`).
+    #[arg(value_name = "COMMIT")]
+    pub commit: String,
+    /// Print what would change, without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 /// Arguments for the `dreamd forget` subcommand (BZR-151).
 #[derive(Args, Debug)]
 pub struct ForgetArgs {
@@ -90,6 +101,33 @@ pub struct ForgetArgs {
     /// memory content. It is a signed record, not a membership proof.
     #[arg(long, value_name = "PATH", conflicts_with = "dry_run")]
     pub proof: Option<PathBuf>,
+}
+
+/// Args for `dreamd proof` (DMD-128).
+#[derive(Args)]
+pub struct ProofArgs {
+    /// The event id to prove (`evt_` + 26 Crockford base32 characters).
+    #[arg(value_name = "EVENT_ID")]
+    pub id: String,
+    /// Write the proof to PATH instead of stdout, and print a summary line.
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+}
+
+/// Args for `dreamd verify` (DMD-128).
+#[derive(Args)]
+pub struct VerifyArgs {
+    /// Proof and forget receipt files to check.
+    #[arg(value_name = "FILE")]
+    pub files: Vec<PathBuf>,
+    /// A copy of a store's provenance files: a project, its .agent/ folder,
+    /// or a folder holding ledger.jsonl, roots.jsonl and removals.jsonl.
+    #[arg(long, value_name = "DIR")]
+    pub store: Option<PathBuf>,
+    /// A public key to trust, 64 lowercase hex. Repeat for more. Without
+    /// one, any valid signature passes and the key ids are printed.
+    #[arg(long = "key", value_name = "HEX")]
+    pub keys: Vec<String>,
 }
 
 /// Arguments for the `dreamd watch` subcommand.
@@ -194,6 +232,15 @@ pub enum Command {
     Memory(MemoryArgs),
     /// Migrate episodic schema versions. The only path is 1.0.0 to 1.0.0, a no-op.
     Migrate(MigrateArgs),
+    /// Write a membership proof: one event id is a leaf under a signed stored root.
+    ///
+    /// Uses the newest root in provenance/roots.jsonl that still matches the
+    /// ledger, and copies that signed line into the proof. Prints the
+    /// provenance-proof/1.0 line, or writes it to --out. Reads the store and
+    /// changes nothing. `dreamd verify` checks the file. The proof shows the
+    /// id was traced under that root, signed by your key; it holds no memory
+    /// content and does not show the event is still in the live log.
+    Proof(ProofArgs),
     /// Search stored memories by query, ranked by BM25 × salience (markdown table).
     Recall(RecallArgs),
     /// List the top-N stored memories by salience, without a search query.
@@ -231,8 +278,34 @@ pub enum Command {
     ///
     /// The systemd unit, LaunchAgent, or scheduled task stays installed; removing it is `dreamd service uninstall`.
     Uninstall(UninstallArgs),
+    /// Undo one dream cycle: put back the LESSONS.md, pins and archived
+    /// events it changed, and keep every event appended before or after it.
+    ///
+    /// COMMIT is the cycle's `dreamd: cycle <date>` commit. Works with
+    /// uncommitted appends and after a `dreamd forget`, without `git
+    /// revert`: an event `dreamd forget` removed is never brought back. It
+    /// stops before changing anything, and says what to do, when a later
+    /// cycle or a hand edit changed LESSONS.md, or when the lessons it would
+    /// put back cite a forgotten event.
+    ///
+    /// The undo is one atomic write. It appends a record (ids only) to
+    /// `.agent/.dreamd/provenance/undos.jsonl`, refreshes the search index,
+    /// and commits the memory files as `dreamd: undo cycle <date>` with an
+    /// `undoes:` trailer when git allows a cycle's commit. Stop a live
+    /// `dreamd watch` first; the command refuses while the daemon is running.
+    UndoCycle(UndoCycleArgs),
     /// Stop local dreamd servers, keep the cached binaries of this version and of an installed service, and remove the others.
     Update(UpdateArgs),
+    /// Check proofs, forget receipts and a copied store's provenance files, offline.
+    ///
+    /// Each FILE is a proof from `dreamd proof` or a receipt from
+    /// `dreamd forget --proof`; the type is read from its schema_version.
+    /// --store checks ledger.jsonl, roots.jsonl and removals.jsonl against
+    /// each other and ties each FILE to them. --key names a public key to
+    /// trust; a signature by another key is a fault. Needs no project, no
+    /// daemon and no key file. Exits 0 when nothing is flagged, 1 on any
+    /// fault, 2 on a usage error.
+    Verify(VerifyArgs),
     /// Run the daemon in the foreground until it gets SIGINT or SIGTERM.
     Watch(WatchArgs),
     /// Deprecated, removed in 2.0. Download the optional embedding model. Recall is unchanged.
@@ -625,7 +698,8 @@ pub enum VectorsCommand {
 /// the user did not already type as flags.
 #[derive(Args, Debug)]
 pub struct SetupArgs {
-    /// Accept defaults without prompting. Required when stdin is not a tty.
+    /// Accept defaults without prompting. Required when stdin is not a tty,
+    /// except with `--dry-run`.
     #[arg(short = 'y', long)]
     pub yes: bool,
     /// Harness(es) to wire up: `claude` writes .mcp.json, `cursor` writes
@@ -904,14 +978,20 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             return code;
         }
     };
-    // DRM-103: the store's own config, not the working directory's.
-    let config = match load_config(agent_root.project_root()) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("dreamd: error — {e}");
-            return ExitCode::from(1);
-        }
-    };
+    // Unlocked handles, deliberately: see the note above `flags` below.
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
+    // DRM-103: the store's own config, not the working directory's. DMD-88: a
+    // config that does not load is one line, and the other checks still run.
+    let (config, config_ok) =
+        match commands::doctor::config_or_default(load_config(agent_root.project_root()), &mut out)
+        {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                eprintln!("dreamd: error — {e}");
+                return ExitCode::from(1);
+            }
+        };
     let skip = dreamd_core::autobiography::read_last_skip(&agent_root);
     // Socket via the shared resolver ($DREAMD_SOCK else the daemon-home
     // socket), same as the status arm — never a hardcoded path.
@@ -932,8 +1012,6 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
     // updater's commit, and `dreamd doctor --repair` never exits
     // (AILAB-575 / AILAB-561). Each `writeln!` below locks and releases on its
     // own, so no lock is ever held across `TantivyIndexHandle::open`.
-    let mut out = crate::pipe::stdout();
-    let mut err = crate::pipe::stderr();
     let flags = commands::doctor::DoctorFlags {
         repair: args.repair,
         allow_empty_log: args.allow_empty_log,
@@ -964,10 +1042,46 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
             }
             None => Ok(ok),
         }
-    });
+    })
+    .map(|ok| ok && config_ok);
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_undo_cycle(args: UndoCycleArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    #[cfg(unix)]
+    let socket = dreamd_core::client::resolve_daemon_socket();
+    #[cfg(not(unix))]
+    let socket: Option<PathBuf> =
+        home_dir().map(|h| dreamd_core::layout::DaemonHome::new(h.join(".agent")).server_json());
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    // Unlocked handles, as `run_forget`: the index refresh logs to stderr.
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
+    match commands::undo_cycle::run(
+        &cwd,
+        socket.as_deref(),
+        &args.commit,
+        args.dry_run,
+        now_sec,
+        &mut out,
+        &mut err,
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(commands::undo_cycle::UndoCliError::NotFound) => ExitCode::from(2),
         Err(e) => {
             eprintln!("dreamd: error — {e}");
             ExitCode::from(1)
@@ -1324,6 +1438,41 @@ fn run_report(args: ReportArgs) -> ExitCode {
     let mut out = crate::pipe::stdout();
     match commands::report::run(&cwd, &settings, format, chrono::Utc::now(), &mut out) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_proof(args: ProofArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = std::io::stdout();
+    match commands::proof::run(&cwd, &args.id, args.out.as_deref(), &mut out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            match e {
+                commands::proof::ProofCliError::NotFound
+                | commands::proof::ProofCliError::BadId(_) => ExitCode::from(2),
+                _ => ExitCode::from(1),
+            }
+        }
+    }
+}
+
+fn run_verify(args: VerifyArgs) -> ExitCode {
+    let mut out = std::io::stdout();
+    match commands::verify::run(&args.files, args.store.as_deref(), &args.keys, &mut out) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e @ commands::verify::VerifyError::Usage(_)) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(2)
+        }
         Err(e) => {
             eprintln!("dreamd: error — {e}");
             ExitCode::from(1)
@@ -2013,6 +2162,7 @@ pub fn run() -> ExitCode {
         Command::Mcp(args) => run_mcp(args),
         Command::Memory(args) => run_memory(args.command),
         Command::Migrate(args) => run_migrate(args),
+        Command::Proof(args) => run_proof(args),
         Command::Recall(args) => run_recall(args),
         Command::Score(args) => run_score(args),
         Command::Report(args) => run_report(args),
@@ -2031,7 +2181,9 @@ pub fn run() -> ExitCode {
             run_setup(args, setup_interactive(matches.subcommand_matches("setup")))
         }
         Command::Status => run_status(),
+        Command::Verify(args) => run_verify(args),
         Command::Uninstall(args) => run_uninstall(args),
+        Command::UndoCycle(args) => run_undo_cycle(args),
         Command::Update(args) => run_update(args),
         Command::Watch(args) => run_watch(args),
         Command::Vectors(args) => match args.command {

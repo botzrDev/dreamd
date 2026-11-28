@@ -178,6 +178,22 @@ jobs:
         working-directory: packages/dreamd-mcp
         run: node --test
 
+  # ── Proof vectors against RFC 9162 (DMD-128) ────────────────────────────────
+  # `proof::tests::committed_vectors_match` (in `test`) pins the Rust tree and
+  # audit paths to crates/dreamd-core/tests/vectors/proof-vectors.json. This
+  # job recomputes that file with an independent Python implementation of the
+  # RFC 9162 MTH, PATH and inclusion check, so the two must agree.
+  proof-vectors:
+    name: Proof vectors (RFC 9162)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the vectors with the RFC 9162 definitions
+        run: python3 -I scripts/check-proof-vectors.py crates/dreamd-core/tests/vectors/proof-vectors.json
+
   # ── Binary size gate (NFR-2: stripped release < 24 MB) ───────────────────────
   size-gate:
     name: Binary size gate

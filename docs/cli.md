@@ -15,7 +15,7 @@ On the npm path the shim does not put `dreamd` on `PATH`. Use `npx -y dreamd-mcp
 | `watch` | Foreground daemon until SIGINT/SIGTERM | [http-api.md](./http-api.md), [install.md](./install.md) |
 | `mcp` | MCP server, stdio by default | [mcp-transports.md](./mcp-transports.md) |
 | `dream` | Dream cycle | [GUIDE.md](../GUIDE.md) §4, [architecture.md](./architecture.md) |
-| `doctor` | Health checks; `--repair` rebuilds the index and moves aside a dream-cycle WAL that cannot be parsed, and refuses while the episodic log is missing or holds no record and the index holds events (`--allow-empty-log` rebuilds anyway); `--provenance` checks the ledger. A `service_binary: missing` line, with the fix commands, means an installed `dreamd service` names a binary that is gone, and fails the run | [provenance.md](./provenance.md), [troubleshooting.md](./troubleshooting.md) |
+| `doctor` | Health checks; `--repair` rebuilds the index and moves aside a dream-cycle WAL that cannot be parsed, and refuses while the episodic log is missing or holds no record and the index holds events (`--allow-empty-log` rebuilds anyway); `--provenance` checks the ledger. A `service_binary: missing` line, with the fix commands, means an installed `dreamd service` names a binary that is gone, and fails the run. A `state_json: not valid` line means `.agent/.dreamd/state.json` does not parse; `--repair` moves it aside and writes a fresh one. A config that does not load is one `config:` line, and the other checks run with the default settings | [provenance.md](./provenance.md), [troubleshooting.md](./troubleshooting.md) |
 | `status` | Daemon liveness, project, last cycle, whether git has a commit of the episodic log, log tail | [below](#status) |
 | `service` | OS supervisor for `watch` | [install.md](./install.md) |
 | `recall` | Ranked search | [observability.md](./observability.md) |
@@ -23,6 +23,8 @@ On the npm path the shim does not put `dreamd` on `PATH`. Use `npx -y dreamd-mcp
 | `score` | Top memories by salience, no query | [below](#score) |
 | `salience-drift` | Salience histogram and 7-day drift | [observability.md](./observability.md) |
 | `report` | Repeat failures per cluster, 28 days before and after its lesson, against promoted clusters that got none. Changes nothing in the store; `--json`, `--share` | [report.md](./report.md) |
+| `proof` | Write a membership proof for one event under the newest signed stored root. Changes nothing in the store | [provenance.md](./provenance.md#dreamd-proof-event_id) |
+| `verify` | Check proofs, forget receipts and a copied store's provenance files offline; `--store`, `--key` | [provenance.md](./provenance.md#dreamd-verify) |
 | `memory` | Branch, checkout, diff, bisect. Deprecated; removed in 2.0 | [branching-guide.md](./branching-guide.md) |
 | `forget` | Remove one event | [provenance.md](./provenance.md), [GUIDE.md](../GUIDE.md) §8 |
 | `archive` | `--force-unpin` so decay can prune | [operator-handbook.md](./operator-handbook.md) |
@@ -68,13 +70,13 @@ Like `init`, it refuses with exit 2 when the project root's `.agent/` would be t
 
 | Flag | Effect |
 |---|---|
-| `-y`, `--yes` | Accept defaults. Required when stdin is not a tty. |
+| `-y`, `--yes` | Accept defaults. Required when stdin is not a tty, except with `--dry-run`. |
 | `--harness claude\|cursor\|both\|none` | Which MCP config to write. Default `both`: `.mcp.json` and `.cursor/mcp.json`. |
-| `--no-write-mcp` | Scaffold only. Same store as `dreamd init`. |
+| `--no-write-mcp` | Write no MCP config (`.mcp.json`, `.cursor/mcp.json`). The habit files for `--harness` (the dreamd block in `CLAUDE.md` or `AGENTS.md`, the Cursor rule) are still written. For the store and `.gitignore` only, like `dreamd init`, use `--harness none`. |
 | `--force` | Replace an existing `mcpServers.dreamd` entry that does not run `npx -y dreamd-mcp`. |
-| `--start-watch` | Start the daemon in the background after scaffolding. |
+| `--start-watch` | Start the daemon in the background after scaffolding. When this run starts it, the card's Undo lines name `dreamd uninstall --keep-caches`, which stops it and removes the registry entry, before the line that deletes `.agent/`. |
 | `--no-start-watch` | Print the `dreamd watch` command instead (the default). |
-| `--dry-run` | Print the planned actions and write nothing. |
+| `--dry-run` | Print the planned actions and write nothing. It asks no questions, so it needs no `--yes` and no tty. |
 
 ## reset workspace
 

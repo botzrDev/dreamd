@@ -259,16 +259,16 @@ pub fn run(
     let mut harness = req.harness;
     let mut start_watch = req.start_watch;
 
-    if !req.yes {
+    // `--dry-run` prints the plan for the flags as given and writes nothing,
+    // so it asks no questions and needs neither a TTY nor `--yes` (DMD-89).
+    if !req.yes && !req.dry_run {
         if !std::io::stdin().is_terminal() {
             // Same line as `dreamd reset` — refusing beats writing files off a
             // pipe with answers nobody gave.
             writeln!(err, "error: {}", super::confirm::ConfirmError::NotATty)?;
             return Err(SetupError::NotATty);
         }
-        // `--dry-run` prints the plan for the flags as given. Asking questions
-        // to then write nothing is noise.
-        if !req.dry_run {
+        {
             let stdin = std::io::stdin();
             let mut input = stdin.lock();
             // The prompts go to stderr (as `dreamd reset` does), so the header
@@ -365,7 +365,7 @@ pub fn run(
                 None => None,
             }
         };
-        let daemon_live = start_watch_and_probe(req, &project_root, err)?;
+        let daemon = start_watch_and_probe(req, &project_root, err)?;
         report_doctor(req.cwd, req.launcher, out)?;
         let home = DaemonHome::new(req.daemon_home);
         // Once per daemon home. A second project, and a rerun of this one,
@@ -384,7 +384,8 @@ pub fn run(
             habits: &habits,
             harness: req.harness,
             project_root: &project_root,
-            daemon_live,
+            daemon_live: daemon.live,
+            started_daemon: daemon.started,
             lesson: lesson.as_ref(),
             launcher: req.launcher,
             ask_star,
@@ -736,6 +737,16 @@ fn watch_spawn_failed_line(launcher: Launcher, e: &std::io::Error) -> String {
     )
 }
 
+/// What [`start_watch_and_probe`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DaemonState {
+    /// A daemon accepted a connection.
+    live: bool,
+    /// This run spawned `dreamd watch`. True even when the probe has not seen
+    /// it bind yet: the process exists, so Undo has to name stopping it.
+    started: bool,
+}
+
 /// Start the daemon when asked, then report whether one is actually listening.
 ///
 /// The card reports the probe, not the request: a spawn that failed, a daemon
@@ -746,26 +757,31 @@ fn start_watch_and_probe(
     req: &SetupRequest<'_>,
     project_root: &Path,
     err: &mut dyn Write,
-) -> std::io::Result<bool> {
+) -> std::io::Result<DaemonState> {
+    let not_started = |live| DaemonState {
+        live,
+        started: false,
+    };
     if !req.start_watch {
         // No spawn: a daemon may already be up from an earlier session, so ask
         // once rather than assuming it is down.
-        return Ok(daemon_is_live(req.daemon_home));
+        return Ok(not_started(daemon_is_live(req.daemon_home)));
     }
 
     if daemon_is_live(req.daemon_home) {
         // A daemon is already up. A second `dreamd watch` would lose to it
         // (on Unix, `bind_api_socket` fails with `AlreadyBound`) and exit 1
         // into fully nulled stdio — a guaranteed-doomed process nobody would
-        // ever see. Report the daemon that is actually up instead.
-        return Ok(true);
+        // ever see. Report the daemon that is actually up instead. This run
+        // did not start it, so Undo leaves it alone.
+        return Ok(not_started(true));
     }
 
     if let Err(e) = spawn_watch(project_root) {
         // Advisory only. The scaffold and the MCP wiring already succeeded, and
         // the card will honestly say `not running`.
         writeln!(err, "{}", watch_spawn_failed_line(req.launcher, &e))?;
-        return Ok(daemon_is_live(req.daemon_home));
+        return Ok(not_started(daemon_is_live(req.daemon_home)));
     }
 
     // The child has to bind before it is live; poll instead of guessing a
@@ -773,10 +789,16 @@ fn start_watch_and_probe(
     for _ in 0..WATCH_PROBE_ATTEMPTS {
         std::thread::sleep(WATCH_PROBE_INTERVAL);
         if daemon_is_live(req.daemon_home) {
-            return Ok(true);
+            return Ok(DaemonState {
+                live: true,
+                started: true,
+            });
         }
     }
-    Ok(false)
+    Ok(DaemonState {
+        live: false,
+        started: true,
+    })
 }
 
 /// Advisory `doctor` pass: one verdict line, never an exit code, never a
@@ -914,6 +936,9 @@ struct Card<'a> {
     /// The root a `--harness none` MCP block names (LP-INSTALL-09).
     project_root: &'a Path,
     daemon_live: bool,
+    /// This run spawned `dreamd watch` (DMD-89). Undo then names the command
+    /// that stops it, before the line that deletes the store it serves.
+    started_daemon: bool,
     lesson: Option<&'a RecordedLesson>,
     launcher: Launcher,
     /// Print the one star line under the source line. The caller sets this
@@ -922,6 +947,35 @@ struct Card<'a> {
     /// The command that commits the store, while git has no commit of the
     /// episodic log (DRM-100). The caller reads git; the card does not.
     commit: Option<&'a str>,
+}
+
+/// The Undo line for the registry entry, and for the daemon when this run
+/// started one (DMD-89). It sits before the line that deletes `.agent/`, so a
+/// reader who follows the lines in order never leaves a daemon serving a
+/// deleted store.
+///
+/// On Unix, `uninstall --keep-caches` stops the `dreamd mcp` and `dreamd
+/// watch` processes of this `$HOME`, removes the socket and the registry entry,
+/// and leaves the caches. It does not stop processes on Windows, so there the
+/// line names stopping the daemon by hand.
+fn undo_registry_line(launcher: Launcher, started_daemon: bool) -> String {
+    if !started_daemon {
+        return format!(
+            "Run `{}` to remove the registry entry.",
+            launcher.command("init --uninstall-project")
+        );
+    }
+    if cfg!(unix) {
+        format!(
+            "Run `{}` to stop the daemon setup started and remove the registry entry.",
+            launcher.command("uninstall --keep-caches")
+        )
+    } else {
+        format!(
+            "Stop the `dreamd watch` setup started (Task Manager), then run `{}` to remove the registry entry.",
+            launcher.command("init --uninstall-project")
+        )
+    }
 }
 
 fn write_undo_line(out: &mut dyn Write, line: &str) -> std::io::Result<()> {
@@ -1082,13 +1136,7 @@ fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<(
             &format!("Remove the {gitignore_entry} line from .gitignore."),
         )?;
     }
-    write_undo_line(
-        out,
-        &format!(
-            "Run `{}` to remove the registry entry.",
-            card.launcher.command("init --uninstall-project")
-        ),
-    )?;
+    write_undo_line(out, &undo_registry_line(card.launcher, card.started_daemon))?;
     if scaffolded {
         // D2: only a store this run created is named for deletion. A rerun
         // must never suggest deleting the memory that was already there.
@@ -1097,7 +1145,7 @@ fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<(
     if !card.wired.is_empty() {
         write_undo_line(
             out,
-            "Re-run with --no-write-mcp to skip config writes entirely.",
+            "Re-run with --no-write-mcp to skip the MCP config writes.",
         )?;
     }
     // npx users never pass through GitHub; this is the one place the CLI
@@ -1981,6 +2029,7 @@ mod tests {
             harness,
             project_root: Path::new(CARD_ROOT),
             daemon_live,
+            started_daemon: false,
             lesson: None,
             launcher,
             ask_star,
@@ -2052,7 +2101,7 @@ mod tests {
                 "        Remove the /.agent/.dreamd/ line from .gitignore.\n",
                 "        Run `dreamd init --uninstall-project` to remove the registry entry.\n",
                 "        Delete .agent/ last: it holds this project's memory.\n",
-                "        Re-run with --no-write-mcp to skip config writes entirely.\n",
+                "        Re-run with --no-write-mcp to skip the MCP config writes.\n",
                 "\n",
                 "  Source, docs, issues: https://github.com/botzrDev/dreamd\n",
             ),
@@ -2143,7 +2192,7 @@ mod tests {
                 "        Remove the /.agent/.dreamd/ line from .gitignore.\n",
                 "        Run `npx -y dreamd-mcp init --uninstall-project` to remove the registry entry.\n",
                 "        Delete .agent/ last: it holds this project's memory.\n",
-                "        Re-run with --no-write-mcp to skip config writes entirely.\n",
+                "        Re-run with --no-write-mcp to skip the MCP config writes.\n",
                 "\n",
                 "  Source, docs, issues: https://github.com/botzrDev/dreamd\n",
             ),
@@ -2441,6 +2490,7 @@ mod tests {
             harness: Harness::Claude,
             project_root: Path::new(CARD_ROOT),
             daemon_live: false,
+            started_daemon: false,
             lesson: None,
             launcher: Launcher::Binary,
             ask_star: false,
@@ -2461,6 +2511,83 @@ mod tests {
         assert!(rendered.contains(&block), "{rendered}");
     }
 
+    /// DMD-89 (T131-04): when this run started the daemon, Undo names the
+    /// command that stops it, in the launcher's form, before the line that
+    /// deletes the store it serves. A run that started nothing keeps the
+    /// registry-only line.
+    #[test]
+    fn undo_stops_the_daemon_this_run_started_before_deleting_the_store() {
+        let card_for = |launcher, started_daemon| {
+            render(&Card {
+                init: InitOutcome::Scaffolded,
+                wired: &[".mcp.json"],
+                habits: &[HABIT_CLAUDE],
+                harness: Harness::Claude,
+                project_root: Path::new(CARD_ROOT),
+                daemon_live: true,
+                started_daemon,
+                lesson: None,
+                launcher,
+                ask_star: false,
+                commit: None,
+            })
+        };
+        let undo_lines = |rendered: &str| -> Vec<String> {
+            rendered
+                .lines()
+                .skip_while(|l| *l != "  Undo:")
+                .skip(1)
+                .take_while(|l| !l.is_empty())
+                .map(|l| l.trim().to_string())
+                .collect()
+        };
+
+        // Off Unix, `uninstall` stops no process, so the line names stopping
+        // the daemon by hand; the order rule is the same.
+        let stop_marker = |command: &'static str| if cfg!(unix) { command } else { "Task Manager" };
+        for (launcher, command) in [
+            (Launcher::Binary, "dreamd uninstall --keep-caches"),
+            (Launcher::Npx, "npx -y dreamd-mcp uninstall --keep-caches"),
+        ] {
+            let lines = undo_lines(&card_for(launcher, true));
+            let marker = stop_marker(command);
+            let stop = lines
+                .iter()
+                .position(|l| l.contains(marker))
+                .unwrap_or_else(|| panic!("Undo must name `{marker}`; got: {lines:?}"));
+            let delete = lines
+                .iter()
+                .position(|l| l.starts_with("Delete .agent/"))
+                .expect("a first run names deleting .agent/");
+            assert!(
+                stop < delete,
+                "stop the daemon before deleting the store: {lines:?}"
+            );
+            if cfg!(unix) {
+                assert_eq!(
+                    lines[stop],
+                    format!("Run `{command}` to stop the daemon setup started and remove the registry entry.")
+                );
+                assert!(
+                    !lines.iter().any(|l| l.contains("init --uninstall-project")),
+                    "the stop line already removes the registry entry: {lines:?}"
+                );
+            }
+        }
+
+        let lines = undo_lines(&card_for(Launcher::Binary, false));
+        assert!(
+            lines.contains(
+                &"Run `dreamd init --uninstall-project` to remove the registry entry.".to_string()
+            ),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("uninstall --keep-caches")),
+            "a daemon this run did not start is left alone: {lines:?}"
+        );
+    }
+
     #[test]
     fn card_with_a_lesson_names_the_sentence_and_the_id() {
         let lesson = RecordedLesson {
@@ -2474,6 +2601,7 @@ mod tests {
             harness: Harness::Claude,
             project_root: Path::new(CARD_ROOT),
             daemon_live: false,
+            started_daemon: false,
             lesson: Some(&lesson),
             launcher: Launcher::Binary,
             ask_star: false,
@@ -2677,7 +2805,7 @@ mod tests {
                 "        Remove the /.agent/.dreamd/ line from .gitignore.",
                 "        Run `dreamd init --uninstall-project` to remove the registry entry.",
                 "        Delete .agent/ last: it holds this project's memory.",
-                "        Re-run with --no-write-mcp to skip config writes entirely.",
+                "        Re-run with --no-write-mcp to skip the MCP config writes.",
             ]);
             assert_eq!(undo, want, "{case}: {rendered}");
             let noted = format!(
@@ -2838,6 +2966,7 @@ mod tests {
             harness: Harness::None,
             project_root: Path::new(CARD_ROOT),
             daemon_live: false,
+            started_daemon: false,
             lesson: None,
             launcher: Launcher::Binary,
             ask_star,

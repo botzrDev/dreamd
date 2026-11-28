@@ -34,19 +34,12 @@ impl IdMinter {
     /// [`MAX_SEED_SKEW`] past `now`. A ULID's first character is `0`–`7`;
     /// `Ulid::from_string` wraps a larger one instead of rejecting it.
     pub fn observe<'a>(&mut self, ids: impl IntoIterator<Item = &'a EventId>, now: SystemTime) {
-        let cap_ms = unix_ms(now).saturating_add(MAX_SEED_SKEW.as_millis() as u64);
         let mut ahead = 0usize;
         for id in ids {
-            let Some(suffix) = id.as_str().strip_prefix("evt_") else {
+            let Some(ulid) = id_ulid(id) else {
                 continue;
             };
-            if !matches!(suffix.as_bytes().first(), Some(b'0'..=b'7')) {
-                continue;
-            }
-            let Ok(ulid) = Ulid::from_string(suffix) else {
-                continue;
-            };
-            if ulid.timestamp_ms() > cap_ms {
+            if is_ulid_ahead(ulid, now) {
                 ahead += 1;
                 continue;
             }
@@ -75,6 +68,28 @@ impl IdMinter {
     }
 }
 
+/// The ULID in an `evt_<ULID>` id, or `None` for any other id. A ULID's
+/// first character is `0`–`7`; `Ulid::from_string` wraps a larger one instead
+/// of rejecting it.
+fn id_ulid(id: &EventId) -> Option<Ulid> {
+    let suffix = id.as_str().strip_prefix("evt_")?;
+    if !matches!(suffix.as_bytes().first(), Some(b'0'..=b'7')) {
+        return None;
+    }
+    Ulid::from_string(suffix).ok()
+}
+
+fn is_ulid_ahead(ulid: Ulid, now: SystemTime) -> bool {
+    ulid.timestamp_ms() > unix_ms(now).saturating_add(MAX_SEED_SKEW.as_millis() as u64)
+}
+
+/// Whether `id` is an `evt_<ULID>` stamped more than [`MAX_SEED_SKEW`] past
+/// `now`. Such an id does not seed the minter, so ids minted until the clock
+/// reaches it sort below it. `dreamd doctor` reports these (DMD-88).
+pub fn is_ahead_of_clock(id: &EventId, now: SystemTime) -> bool {
+    id_ulid(id).is_some_and(|ulid| is_ulid_ahead(ulid, now))
+}
+
 fn unix_ms(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -97,6 +112,30 @@ mod tests {
 
     fn evt(ulid: Ulid) -> EventId {
         EventId::parse(&format!("evt_{ulid}")).unwrap()
+    }
+
+    /// DMD-88: the rule doctor reports is the rule the minter seeds by.
+    #[test]
+    fn is_ahead_of_clock_matches_the_seed_rule() {
+        let now_ms = unix_ms(t());
+        let skew = MAX_SEED_SKEW.as_millis() as u64;
+        let at = |ms: u64| evt(Ulid::from_parts(ms, 7));
+        assert!(!is_ahead_of_clock(&at(now_ms), t()));
+        assert!(!is_ahead_of_clock(&at(now_ms + skew), t()));
+        assert!(is_ahead_of_clock(&at(now_ms + skew + 1), t()));
+        // A first character past `7` is no ULID: never reported.
+        assert!(!is_ahead_of_clock(
+            &EventId::parse("evt_ZZZZZZZZZZZZZZZZZZZZZZZZZZ").unwrap(),
+            t()
+        ));
+
+        let ahead = at(now_ms + skew + 1);
+        let minter = IdMinter::seeded([&ahead], t());
+        assert_eq!(
+            minter.last,
+            Ulid::nil(),
+            "an id ahead of the clock does not seed"
+        );
     }
 
     #[test]

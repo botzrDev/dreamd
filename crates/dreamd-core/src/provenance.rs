@@ -21,9 +21,9 @@
 //! edge, and keeps them in memory (BZR-1243).
 //!
 //! The learn path never opens the ledger. The reserved vector kind in the
-//! format has no variant here: the format forbids writing it. This module has no
-//! signature and no key. `dreamd forget --proof` writes a forget receipt
-//! (BZR-151) and does not write the signed membership proof.
+//! format has no variant here: the format forbids writing it. `dreamd forget
+//! --proof` writes a forget receipt (BZR-151); the membership proof is
+//! [`crate::proof`] (DMD-128).
 //!
 //! [`verify`] (BZR-148) is read-only: it recomputes the Merkle root from the
 //! good lines and reports orphans, missing edges, and corrupt lines. It does
@@ -82,6 +82,9 @@ pub const ROOT_SCHEMA_VERSION_1_0: &str = "provenance-root/1.0";
 
 /// The stored root history, beside `ledger.jsonl` in `provenance/`.
 pub const ROOTS_FILE_NAME: &str = "roots.jsonl";
+
+/// The ledger's file name under `provenance/`.
+pub const LEDGER_FILE_NAME: &str = "ledger.jsonl";
 
 /// The removal records, beside `ledger.jsonl` in `provenance/` (DMD-143).
 pub const REMOVALS_FILE_NAME: &str = "removals.jsonl";
@@ -630,7 +633,7 @@ fn merkle_root<'a>(leaves: impl Iterator<Item = &'a str>) -> [u8; 32] {
     level[0]
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -677,7 +680,7 @@ fn root_over(good: &[(u64, VerifyLine)]) -> String {
 }
 
 /// The hex Merkle root of ledger bytes, as [`verify`] computes it.
-fn root_of(bytes: &[u8]) -> String {
+pub(crate) fn root_of(bytes: &[u8]) -> String {
     root_over(&parse(bytes).good)
 }
 
@@ -917,27 +920,61 @@ impl RootsReport {
     }
 }
 
-/// Compare every stored root with the ledger as it is now (DMD-125).
-/// Read-only. A missing `roots.jsonl` is an empty, clean report.
-///
-/// Each stored line must still describe a prefix of the ledger: the ledger
-/// must be at least `ledger_bytes` long, and those bytes must hash to
-/// `ledger_sha256`. Edges appended after a stored root are not faults. The
-/// Merkle root is recomputed for the longest stored prefix that matches, and
-/// for any stored line covering those same bytes. One pass over the ledger.
-pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceError> {
-    let history = match fs::read(agent_root.provenance_roots()) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let ledger = match fs::read(agent_root.provenance_ledger()) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+/// The three provenance files, wherever they are. [`ProvenanceFiles::of`]
+/// is a project's own; [`ProvenanceFiles::in_dir`] is a folder holding
+/// copies, as an auditor gets them (DMD-128).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvenanceFiles {
+    pub ledger: PathBuf,
+    pub roots: PathBuf,
+    pub removals: PathBuf,
+}
 
-    let mut stored: Vec<(u64, StoredRootLine)> = Vec::new();
+impl ProvenanceFiles {
+    /// The files under `<project>/.agent/.dreamd/provenance/`.
+    #[must_use]
+    pub fn of(agent_root: &AgentRoot) -> Self {
+        Self {
+            ledger: agent_root.provenance_ledger(),
+            roots: agent_root.provenance_roots(),
+            removals: agent_root.provenance_removals(),
+        }
+    }
+
+    /// `ledger.jsonl`, `roots.jsonl` and `removals.jsonl` in `dir`.
+    #[must_use]
+    pub fn in_dir(dir: &Path) -> Self {
+        Self {
+            ledger: dir.join(LEDGER_FILE_NAME),
+            roots: dir.join(ROOTS_FILE_NAME),
+            removals: dir.join(REMOVALS_FILE_NAME),
+        }
+    }
+}
+
+/// The file's bytes, or none when it does not exist.
+pub(crate) fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(b) => Ok(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Is `line` a stored root this version reads: a 1.1 line, or a 1.0 line
+/// with neither a signature nor removal keys?
+pub(crate) fn is_readable_root(line: &StoredRootLine) -> bool {
+    line.schema_version == ROOT_SCHEMA_VERSION
+        || (line.schema_version == ROOT_SCHEMA_VERSION_1_0
+            && line.signature.is_none()
+            && line.removals_sha256.is_none())
+}
+
+/// The well-formed lines of `roots.jsonl` with their 1-based line numbers,
+/// and the numbers of the lines that are not stored roots. An unterminated
+/// final fragment is a torn write and is neither.
+pub fn parse_stored_roots(history: &[u8]) -> (Vec<(u64, StoredRootLine)>, Vec<u64>) {
+    let mut stored = Vec::new();
     let mut corrupt_lines = Vec::new();
     let terminated = history
         .iter()
@@ -949,17 +986,38 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
         }
         let line_no = idx as u64 + 1;
         match serde_json::from_slice::<StoredRootLine>(raw) {
-            Ok(l)
-                if l.schema_version == ROOT_SCHEMA_VERSION
-                    || (l.schema_version == ROOT_SCHEMA_VERSION_1_0
-                        && l.signature.is_none()
-                        && l.removals_sha256.is_none()) =>
-            {
-                stored.push((line_no, l))
-            }
+            Ok(l) if is_readable_root(&l) => stored.push((line_no, l)),
             _ => corrupt_lines.push(line_no),
         }
     }
+    (stored, corrupt_lines)
+}
+
+/// The Merkle leaves of ledger bytes: the unique `from` of every good line,
+/// byte-sorted, as the root is computed over them.
+pub(crate) fn leaves_of(bytes: &[u8]) -> Vec<String> {
+    let leaves: BTreeSet<String> = parse(bytes).good.into_iter().map(|(_, l)| l.from).collect();
+    leaves.into_iter().collect()
+}
+
+/// Compare every stored root with the ledger as it is now (DMD-125).
+/// Read-only. A missing `roots.jsonl` is an empty, clean report.
+///
+/// Each stored line must still describe a prefix of the ledger: the ledger
+/// must be at least `ledger_bytes` long, and those bytes must hash to
+/// `ledger_sha256`. Edges appended after a stored root are not faults. The
+/// Merkle root is recomputed for the longest stored prefix that matches, and
+/// for any stored line covering those same bytes. One pass over the ledger.
+pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceError> {
+    verify_roots_in(&ProvenanceFiles::of(agent_root))
+}
+
+/// [`verify_roots`] over the files at `files`, which need not be inside a
+/// project: `dreamd verify --store` reads a copied provenance folder.
+pub fn verify_roots_in(files: &ProvenanceFiles) -> Result<RootsReport, ProvenanceError> {
+    let history = read_or_empty(&files.roots)?;
+    let ledger = read_or_empty(&files.ledger)?;
+    let (stored, corrupt_lines) = parse_stored_roots(&history);
 
     // Signatures (DMD-38), in file order.
     let mut faults: Vec<RootFault> = Vec::new();
@@ -990,11 +1048,7 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
     }
 
     // The removal records each line covers (DMD-143).
-    let removals = match fs::read(agent_root.provenance_removals()) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let removals = read_or_empty(&files.removals)?;
     for (line, entry) in &stored {
         let fault = |reason| RootFault {
             line: *line,
@@ -1141,12 +1195,17 @@ impl RemovalsReport {
 /// an empty, clean report. Whether a record was deleted is [`verify_roots`]'
 /// check, since every stored root covers the file.
 pub fn verify_removals(agent_root: &AgentRoot) -> Result<RemovalsReport, ProvenanceError> {
-    let bytes = match fs::read(agent_root.provenance_removals()) {
+    verify_removals_in(&ProvenanceFiles::of(agent_root))
+}
+
+/// [`verify_removals`] over the files at `files`.
+pub fn verify_removals_in(files: &ProvenanceFiles) -> Result<RemovalsReport, ProvenanceError> {
+    let bytes = match fs::read(&files.removals) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RemovalsReport::default()),
         Err(e) => return Err(e.into()),
     };
-    let stored_roots: HashSet<String> = match fs::read(agent_root.provenance_roots()) {
+    let stored_roots: HashSet<String> = match fs::read(&files.roots) {
         Ok(b) => b
             .split(|c| *c == b'\n')
             .filter_map(|l| serde_json::from_slice::<StoredRootLine>(l).ok())

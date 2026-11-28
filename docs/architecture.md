@@ -633,7 +633,10 @@ in every process that takes the project writer lock (`run_watch`, the daemon's
 lazy per-project open, in-process `dreamd mcp`, and the CLI writers), before
 any store access, with the lock's provenance ledger already open. Just before
 it, `acquire` resets a `state.json` left at `in_progress` with no WAL to
-`failed`: the lock was free, so no cycle can be running. Inside the lock
+`failed`: the lock was free, so no cycle can be running. A `state.json` that
+does not parse refuses the lock with `WalError::State`, which names the file,
+not the WAL; a `Repair` acquire first moves it to `state.json.corrupt-<date>`
+and writes a fresh one (DMD-88). Inside the lock
 holder, a concurrent trigger is refused rather than queued. The daemon's guard
 is the coordinator's open cycle plus `state.json`, both checked inside
 `PrepareCycle`, so two triggers cannot both pass: the second gets

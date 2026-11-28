@@ -8,7 +8,7 @@ Usage: setup [OPTIONS]
 
 Options:
   -y, --yes
-          Accept defaults without prompting. Required when stdin is not a tty
+          Accept defaults without prompting. Required when stdin is not a tty, except with `--dry-run`
 
       --harness <HARNESS>
           Harness(es) to wire up: `claude` writes .mcp.json, `cursor` writes .cursor/mcp.json, `both` writes both, `none` writes neither

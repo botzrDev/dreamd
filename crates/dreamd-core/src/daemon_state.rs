@@ -27,11 +27,14 @@ pub const STATE_SCHEMA_VERSION: &str = "1.0";
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonStateError {
     /// Reading or writing `state.json` failed.
-    #[error("state.json I/O: {0}")]
+    #[error(".agent/.dreamd/state.json I/O: {0}")]
     Io(#[from] std::io::Error),
     /// `state.json` is not valid JSON for [`DaemonState`], or the new state
-    /// failed to serialize.
-    #[error("state.json parse: {0}")]
+    /// failed to serialize. The message names the file and the fix, because
+    /// every writer that takes the lock reads it (DMD-88).
+    #[error(
+        ".agent/.dreamd/state.json is not valid: {0}. Run `dreamd doctor --repair` to move it aside and reset it"
+    )]
     Json(#[from] serde_json::Error),
 }
 
@@ -129,6 +132,39 @@ pub fn update_daemon_state(
     Ok(())
 }
 
+/// Move an unparseable `state.json` aside and write a fresh one (DMD-88). The
+/// caller holds the project writer lock.
+///
+/// A missing or valid file is left as it is and returns `Ok(None)`. Otherwise
+/// the file is renamed, keeping its bytes, to `state.json.corrupt-YYYY-MM-DD`
+/// (UTC, then `-2`, `-3`, … when that name exists), a default state is
+/// written, and the sidecar's path is returned. A default state reads as no
+/// cycle in progress, no autobiography skip and no baseline; the next cycle
+/// writes them again.
+pub fn quarantine_unparseable(
+    agent_root: &AgentRoot,
+) -> Result<Option<std::path::PathBuf>, DaemonStateError> {
+    let path = agent_root.state_json();
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if serde_json::from_slice::<DaemonState>(&bytes).is_ok() {
+        return Ok(None);
+    }
+    let date = chrono::Utc::now().format("%Y-%m-%d");
+    let mut dest = path.with_file_name(format!("state.json.corrupt-{date}"));
+    let mut n = 2u32;
+    while dest.exists() {
+        dest = path.with_file_name(format!("state.json.corrupt-{date}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(&path, &dest)?;
+    update_daemon_state(agent_root, |_| {})?;
+    Ok(Some(dest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +241,56 @@ mod tests {
             raw.get("last_autobiography_skip").is_none(),
             "clearing the marker must OMIT the key, not write JSON null: {raw}",
         );
+    }
+
+    /// DMD-88 (T131-05): the error names the file and the fix, never the WAL.
+    #[test]
+    fn unparseable_state_json_error_names_the_file() {
+        let (root, _g) = setup_root("state-unparseable-message");
+        fs::write(root.state_json(), b"{1: 2}").unwrap();
+        let msg = read_daemon_state(&root).unwrap_err().to_string();
+        assert!(
+            msg.contains(".agent/.dreamd/state.json is not valid"),
+            "{msg}"
+        );
+        assert!(msg.contains("dreamd doctor --repair"), "{msg}");
+        assert!(!msg.contains("WAL"), "{msg}");
+    }
+
+    #[test]
+    fn quarantine_moves_an_unparseable_state_aside_and_resets_it() {
+        let (root, _g) = setup_root("state-quarantine");
+        let path = root.state_json();
+        fs::write(&path, b"{1: 2}").unwrap();
+
+        let sidecar = quarantine_unparseable(&root)
+            .unwrap()
+            .expect("an unparseable file is moved aside");
+        assert_eq!(
+            fs::read(&sidecar).unwrap(),
+            b"{1: 2}",
+            "the sidecar keeps the bytes"
+        );
+        assert!(sidecar
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("state.json.corrupt-"));
+        assert_eq!(
+            read_daemon_state(&root).unwrap().last_dream_cycle_status,
+            "idle"
+        );
+
+        // A second corrupt file gets the next name; a valid or missing one is left alone.
+        fs::write(&path, b"nope").unwrap();
+        let second = quarantine_unparseable(&root).unwrap().unwrap();
+        assert_ne!(second, sidecar);
+        let before = fs::read(&path).unwrap();
+        assert_eq!(quarantine_unparseable(&root).unwrap(), None);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(quarantine_unparseable(&root).unwrap(), None);
+        assert!(!path.exists(), "a missing file is not created");
     }
 
     #[test]

@@ -66,10 +66,10 @@ use crate::daemon_state::{update_daemon_state, DaemonStateError};
 use crate::layout::AgentRoot;
 
 const COMMITTER_NAME: &str = "dreamd";
-const COMMITTER_EMAIL: &str = "noreply@dreamd.dev";
+pub(crate) const COMMITTER_EMAIL: &str = "noreply@dreamd.dev";
 
-const LESSONS_PATH: &str = ".agent/semantic/LESSONS.md";
-const LOG_PATH: &str = ".agent/episodic/AGENT_LEARNINGS.jsonl";
+pub(crate) const LESSONS_PATH: &str = ".agent/semantic/LESSONS.md";
+pub(crate) const LOG_PATH: &str = ".agent/episodic/AGENT_LEARNINGS.jsonl";
 
 /// The two files a cycle checks and commits, relative to the project root.
 ///
@@ -291,7 +291,9 @@ pub(crate) fn open_repo(project_root: &Path) -> Result<Option<RepoView>, Autobio
 }
 
 /// HEAD's commit; `None` on an unborn branch.
-fn head_commit(repo: &Repository) -> Result<Option<git2::Commit<'_>>, AutobiographyError> {
+pub(crate) fn head_commit(
+    repo: &Repository,
+) -> Result<Option<git2::Commit<'_>>, AutobiographyError> {
     match repo.head() {
         Ok(head) => Ok(Some(head.peel_to_commit()?)),
         Err(e) if matches!(e.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => Ok(None),
@@ -659,6 +661,19 @@ pub fn commit_cycle(
     cycle_date: &str,
     start: &StartCheck,
 ) -> Result<AutobiographyOutcome, AutobiographyError> {
+    commit_tracked(agent_root, start, || {
+        commit_message(cycle_date, &lesson_citations(agent_root))
+    })
+}
+
+/// [`commit_cycle`]'s gates and tree, with the message `message` builds once
+/// the commit is going to be made. `dreamd undo-cycle` commits through here
+/// (DMD-159), so an undo is held, skipped and built exactly as a cycle is.
+pub fn commit_tracked(
+    agent_root: &AgentRoot,
+    start: &StartCheck,
+    message: impl FnOnce() -> String,
+) -> Result<AutobiographyOutcome, AutobiographyError> {
     // 1. Discover repo.
     let Some(view) = open_repo(agent_root.project_root())? else {
         write_skip_marker(
@@ -731,7 +746,7 @@ pub fn commit_cycle(
     // 5. Commit on top of HEAD (no parent on an unborn branch).
     let tree = repo.find_tree(tree_id)?;
     let sig = Signature::now(COMMITTER_NAME, COMMITTER_EMAIL)?;
-    let msg = commit_message(cycle_date, &lesson_citations(agent_root));
+    let msg = message();
     let parents: Vec<&git2::Commit<'_>> = head.iter().collect();
     let oid = repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &parents)?;
     repo_index.write()?;

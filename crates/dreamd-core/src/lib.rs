@@ -39,6 +39,7 @@ pub mod migrate;
 pub mod observability;
 pub mod plan;
 pub mod privacy;
+pub mod proof;
 pub mod provenance;
 pub mod recurrence;
 pub mod redaction;
@@ -50,6 +51,7 @@ pub mod signing;
 pub use salience::{salience_with_context, RecurrenceContext};
 #[cfg(test)]
 mod test_support;
+pub mod undo_cycle;
 pub mod verify;
 pub mod wal;
 pub mod writer_lock;

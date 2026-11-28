@@ -142,6 +142,8 @@ dreamd doctor --repair
 systemctl --user start dreamd.service
 ```
 
+A `.agent/.dreamd/state.json` that does not parse stops every writer the same way, with `.agent/.dreamd/state.json is not valid: … Run \`dreamd doctor --repair\` to move it aside and reset it`. `dreamd doctor` prints `state_json: not valid (…)` and exits 1. With the daemon stopped, `dreamd doctor --repair` moves the file to `state.json.corrupt-YYYY-MM-DD` (then `-2`, `-3`, …), keeping its bytes, and writes a fresh one, under the writer lock. A fresh state records no cycle in progress, no autobiography skip and no baseline; the next cycle records them again. No hand edit is needed.
+
 Recovery keys off the WAL file (`.agent/.dreamd/dream_in_progress.wal`). It runs whenever a process takes the project writer lock: `dreamd watch` at start, an in-process `dreamd mcp`, and the CLI writers (`dreamd dream` without a daemon or with `--no-commit`, `forget`, `archive --force-unpin`, `memory checkout`, `bisect`, `doctor --repair`). Taking the lock also resets a `state.json` left at `in_progress` with no WAL to `failed`. An interrupted cycle therefore needs no hand edit: the next writer recovers it and then runs. While a cycle is live, a second one is refused: HTTP 409 through the daemon, or the writer-lock refusal (`project writer lock is held by pid N (kind)`, exit 1) from the CLI.
 
 **Prevention:** Don't run overlapping dream cycles (HTTP 409 guards concurrent cycles). Use one daemon writer per machine.
@@ -400,6 +402,12 @@ To fix a line by hand, stop dreamd's writer for the project first (`dreamd watch
 **What the reader does:** Recall floors the record's age at 0, so it scores as if it had just been written until the clock reaches its timestamp. Until then it counts in the dream cycle's 7- and 30-day recurrence windows, and decay does not archive it until 90 days after that timestamp.
 
 **Fix:** Set `timestamp` to when the learning happened, in RFC 3339 UTC (for example `2026-10-31T09:30:00Z`), then rebuild the index as above. Doctor flags a timestamp more than 24 hours ahead of this machine's clock; if it flags every recent line, check the clock first.
+
+### `future_id: N line(s) …`
+
+**What the reader does:** Nothing different for that record. The id minter seeds new ids from the log, but skips an id stamped more than 24 hours ahead of the clock (so one bad id cannot push every new id that far ahead). So until the clock reaches that id, new ids sort below it, and an order by id puts the record after everything written since.
+
+**Fix:** An id like this is almost always written by hand. `dreamd forget <id>` removes the record (stop `dreamd watch` first), and adding the learning again with `append_node` or `POST /api/v1/learn` gives it a new id; do not write an id by hand. If doctor flags every recent line, check the clock first.
 
 ### `stored_secrets: N record(s) …`
 
