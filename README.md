@@ -119,13 +119,14 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
 **Next release (1.4.5, on `main` now, not tagged yet):**
 
-- `forget` also clears the copies dreamd keeps under `.agent/` (decay archive, autosnaps and memory branches, index segments), then reads every file under `.agent/` again and prints `verified: complete_in_store`, or `verified: partial` with each file that still holds the event (exit 3). It lists the git commits that still hold the event with a command you can run to rewrite them; dreamd never rewrites history itself. The receipt becomes `forget-receipt/1.1`, listing what was cleared and what remains, still unsigned.
+- `forget` also clears the copies dreamd keeps under `.agent/` (decay archive, autosnaps and memory branches, index segments), then reads every file under `.agent/` again and prints `verified: complete_in_store`, or `verified: partial` with each file that still holds the event (exit 3). It lists the git commits that still hold the event with a command you can run to rewrite them; dreamd never rewrites history itself. The receipt becomes `forget-receipt/1.2`, listing what was cleared and what remains, signed with your provenance key.
 - Each dream cycle and `forget` store the provenance ledger's root, so `doctor --provenance` catches a hand edit of the ledger.
+- Stored roots and forget receipts are signed with a per-user key in `~/.agent/provenance_key.json`, and `doctor --provenance` flags a stored root whose signature is missing or does not verify. A signature shows who wrote a record, not that it is true: the key holder can rewrite and sign again.
 - `dreamd report` counts repeat failures per cluster before and after its lesson ([docs/report.md](./docs/report.md)).
 
 **Later:**
 
-- **Signed records (target: 2.0).** Signed ledger roots, forget receipts and membership proofs that an auditor can check, as specified in [docs/provenance.md](./docs/provenance.md). Today nothing is signed.
+- **Proofs an auditor can check (target: 2.0).** Membership proofs and a verifier program, as specified in [docs/provenance.md](./docs/provenance.md). Signed roots and receipts are on `main` (above); no release signs anything yet.
 - **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. A lesson below the trust threshold is held for review, not promoted. Needs its own spec first.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
 - **Measured learning.** Publish the WasTrue benchmark results (does memory update a fact that later changed?) and measure whether learned lessons improve task success over time.

@@ -10,7 +10,7 @@
 //! Asserts:
 //! - `--dry-run` changes no byte under `.agent/` and no git ref;
 //! - after the forget, no file under `.agent/.dreamd/` holds the marker;
-//! - the receipt (`forget-receipt/1.1`) lists the git commits that still
+//! - the receipt (`forget-receipt/1.2`) lists the git commits that still
 //!   hold the event under `remaining`, and holds no content;
 //! - the rescan after the forget reads the store and finds it clear
 //!   (`verified: complete_in_store`), and the receipt says so;
@@ -400,13 +400,19 @@ fn forget_clears_dreamds_copies_and_reports_the_git_commits() {
     assert!(refs.contains(&"keep".to_string()), "{refs:?}");
     assert!(refs.iter().any(|r| r.starts_with("snap-")), "{refs:?}");
 
-    // The receipt: 1.1, the git commits under `remaining`, the rescan, no
+    // The receipt: 1.2, signed, the git commits under `remaining`, the rescan, no
     // content.
     let text = std::fs::read_to_string(&receipt).unwrap();
     assert!(!holds(text.as_bytes(), MARK), "{text}");
     assert!(!text.contains("6543"), "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["schema_version"], "forget-receipt/1.1");
+    assert_eq!(v["schema_version"], "forget-receipt/1.2");
+    // Signed with the key in the test's home, never one in the store (DMD-38).
+    let key: Value =
+        serde_json::from_slice(&std::fs::read(home.join(".agent/provenance_key.json")).unwrap())
+            .unwrap();
+    assert_eq!(v["signature"]["alg"], "ed25519");
+    assert_eq!(v["signature"]["public_key"], key["public_key"]);
     assert_eq!(v["verification"]["status"], "complete_in_store");
     assert_eq!(v["verification"]["text"], "checked");
     assert_eq!(v["verification"]["still_present"], serde_json::json!([]));

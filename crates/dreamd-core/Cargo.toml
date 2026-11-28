@@ -158,6 +158,13 @@ async-trait = "0.1"
 # docs/branching.md). RustCrypto, MIT OR Apache-2.0. Hex is `{:02x}` over the
 # digest; no `hex` crate.
 sha2 = "0.10"
+# DMD-38: Ed25519 signatures on stored roots and forget receipts
+# (docs/provenance.md, "Signatures"). BSD-3-Clause. No default features: the
+# seed comes from `getrandom`, so `rand_core` is not linked.
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+# DMD-38: the 32-byte provenance key seed. Pinned to 0.2, as dreamd-cli is
+# (0.2.17 in Cargo.lock), so no second copy is added.
+getrandom = "0.2"
 # BZR-188 — optional embedder seam (`vectors` module). Behind the `vectors`
 # feature only; the default release binary must not link it (NFR-2).
 # Apache-2.0.

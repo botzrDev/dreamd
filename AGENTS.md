@@ -244,7 +244,11 @@ Still out of scope, and not to be described as shipped:
 - an automatic dream cycle. `dream_cycle_mode = "auto"` makes `watch` fail;
   cycles run when invoked.
 
-`dreamd forget --proof` writes a receipt. Nothing in the ledger is signed.
+`dreamd forget --proof` writes a signed receipt, and each stored root is
+signed, with the user's key in `~/.agent/provenance_key.json` (DMD-38).
+Ledger edge lines are not signed; the signed root covers them. A signature
+shows who wrote a record, not that it is true. There is no membership proof
+or verifier command yet. Do not call the ledger or the receipt "secure".
 
 ---
 
