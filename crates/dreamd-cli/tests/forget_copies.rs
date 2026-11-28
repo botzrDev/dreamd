@@ -412,7 +412,12 @@ fn forget_clears_dreamds_copies_and_reports_the_git_commits() {
     // content.
     let text = std::fs::read_to_string(&receipt).unwrap();
     assert!(!holds(text.as_bytes(), MARK), "{text}");
-    assert!(!text.contains("6543"), "{text}");
+    // The content's words, not its bare port number: the receipt holds hex
+    // (git commit ids, the root, the signature and its key), a few hundred
+    // random hex characters, so "6543" turns up in it about once in a few
+    // hundred runs (DMD-124).
+    assert!(!text.contains("port 6543"), "{text}");
+    assert!(!text.contains("Postgres"), "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["schema_version"], "forget-receipt/1.2");
     // Signed with the key in the test's home, never one in the store (DMD-38).
