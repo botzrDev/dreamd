@@ -19,8 +19,9 @@
 //! What this does not do:
 //!
 //! - it does not read git history (see [`crate::copies::git_history`]),
-//!   clones, remotes, MCP client transcripts, model providers, backups, the
-//!   daemon home, or freed disk blocks. [`NOT_CHECKED`] names them, and the
+//!   dream cycle commit messages, clones, remotes, MCP client transcripts,
+//!   model providers, backups, the daemon home, debug stderr, or freed disk
+//!   blocks. [`NOT_CHECKED`] names them, and the
 //!   receipt lists them every time;
 //! - it does not find a paraphrase. A model-written lesson is unlinked by the
 //!   forget when its cluster held the event, but text an agent reworded into
@@ -57,11 +58,13 @@ pub const MIN_TEXT_BYTES: usize = 16;
 /// Places the rescan does not read, in the order the receipt lists them.
 pub const NOT_CHECKED: &[&str] = &[
     "git_history_contents",
+    "git_commit_messages",
     "git_reflogs_and_unreachable_objects",
     "git_remotes_and_clones",
     "mcp_client_transcripts",
     "llm_providers",
     "daemon_home",
+    "debug_stderr",
     "backups_and_sync",
     "freed_disk_blocks",
 ];
