@@ -26,6 +26,7 @@ Commands:
   setup           Set up dreamd in this project: scaffold .agent/, wire the harness MCP config, and print the next steps
   status          Print daemon liveness, resolved project, last dream cycle, and recent log
   uninstall       Stop local dreamd servers, unregister this project, and clear caches
+  undo-cycle      Undo one dream cycle: put back the LESSONS.md, pins and archived events it changed, and keep every event appended before or after it
   update          Stop local dreamd servers, keep the cached binaries of this version and of an installed service, and remove the others
   verify          Check proofs, forget receipts and a copied store's provenance files, offline
   watch           Run the daemon in the foreground until it gets SIGINT or SIGTERM

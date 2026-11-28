@@ -168,6 +168,11 @@ fn snapshot_uninstall_help() {
 }
 
 #[test]
+fn snapshot_undo_cycle_help() {
+    assert_snapshot!("undo_cycle_help", subcommand_help("undo-cycle"));
+}
+
+#[test]
 fn snapshot_update_help() {
     assert_snapshot!("update_help", subcommand_help("update"));
 }

@@ -11,13 +11,14 @@
 - `dream_doctor_discover.rs` — `dreamd dream` and `dreamd doctor` find the store by walking up from a subdirectory, and exit 2 when there is none (WEG-281).
 - `doctor_repair.rs` — `dreamd doctor` orphaned-socket detection and `--repair` (AILAB-223), with a kill timeout that guards the stdio-lock deadlock.
 - `reset_workspace.rs` — `dreamd reset workspace` (WEG-15).
+- `undo_cycle.rs` — `dreamd undo-cycle` (DMD-159): undo with events appended after the cycle, after a `dreamd forget`, the refusal when a later cycle rewrote LESSONS.md, and the refusal of a commit that is not a cycle.
 - `uninstall.rs` — `dreamd init --uninstall-project` registry removal and idempotency.
 - `uninstall_cmd.rs` — `dreamd uninstall` / `dreamd update` (AILAB-226), in-process with a fake process stopper.
 - `update_cmd.rs` — `dreamd update` restart contract (AILAB-552), in-process with a fake process stopper.
 - `cross_home_stop.rs` — `dreamd update` stops only processes under the same `$HOME` (AILAB-584).
 - `mcp_stdin_eof.rs` — `dreamd mcp` exits promptly when the client closes stdin.
 - `mcp_coexistence.rs` — `dreamd mcp` next to Anthropic's reference memory server (AILAB-221).
-- `cli_help.rs` — WEG-20 (DR-803) **in-process** snapshot tests for every published CLI surface: `--help` for the top level, for every subcommand (`archive`, `blame`, `doctor`, `dream`, `forget`, `init`, `mcp`, `memory`, `migrate`, `recall`, `reset`, `salience-drift`, `score`, `service`, `setup`, `status`, `uninstall`, `update`, `vectors`, `version`, `watch`), and for the nested `reset workspace`, `memory branch|checkout|branches|delete|diff|bisect`, `memory bisect start|good|bad|run`, and `service install|start|restart|status|uninstall`; plus the `--version` and `version` format contract from WEG-18. One `.snap` file per surface, 40 in total.
+- `cli_help.rs` — WEG-20 (DR-803) **in-process** snapshot tests for every published CLI surface: `--help` for the top level, for every subcommand (`archive`, `blame`, `doctor`, `dream`, `forget`, `init`, `mcp`, `memory`, `migrate`, `recall`, `reset`, `salience-drift`, `score`, `service`, `setup`, `status`, `uninstall`, `undo-cycle`, `update`, `vectors`, `version`, `watch`), and for the nested `reset workspace`, `memory branch|checkout|branches|delete|diff|bisect`, `memory bisect start|good|bad|run`, and `service install|start|restart|status|uninstall`; plus the `--version` and `version` format contract from WEG-18. One `.snap` file per surface, 40 in total.
 
 ## Snapshot workflow (`cli_help.rs`)
 
