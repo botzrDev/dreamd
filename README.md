@@ -14,13 +14,23 @@
 
 ### Every memory, traced. Every removal, on record.
 
-dreamd is the audit and trust layer for what your AI coding agents learn. It is self-hosted, so the record stays on your machines. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo, and every memory in it shows where it came from.
+dreamd is the self-hosted record of what your AI agents learn. It runs on your hardware, works across every vendor's agents, and shows where each memory came from.
+
+Want to shape what comes next? Talk to us about a design partnership in [Discussions](https://github.com/botzrDev/dreamd/discussions).
+
+**The problem.** Coding agents now write their own memories. When one picks up a bad lesson, most teams can't tell where it came from or whether it's really gone.
+
+**What dreamd does today.** dreamd records the source of every memory your agents write and logs every removal, all on your own machines. The core is open source under Apache-2.0. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo:
 
 - **Trace it.** `dreamd blame <query>` shows the stored memories behind an answer. Every lesson cites the events it came from.
 - **Remove it.** `dreamd forget <event-id>` takes a memory and the lesson state built from it out of the live record and search, and writes a receipt. Earlier git commits keep a copy until you rewrite them.
 - **Review it.** Memory is plain JSONL and Markdown, committed with your code, so you review what agents learned in a pull request and undo it with `git revert`.
 
-Self-hosted, single binary, Apache-2.0, no telemetry. Built for teams running several coding agents on one codebase, and for organizations that keep agent memory on their own machines.
+**What's next.** Signed records your auditors can check, and a managed plan where we keep your dreamd servers healthy while your data never leaves the building. Neither has shipped yet; see [What's next](#whats-next).
+
+**Who it's for.** Teams running several coding agents, and organizations that won't send agent memory to someone else's cloud.
+
+Self-hosted, single binary, Apache-2.0, no telemetry.
 
 ```bash
 npx -y dreamd-mcp setup   # scaffold .agent/ and wire your harness
@@ -134,7 +144,6 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 - **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
 - **Vector recall.** Hybrid lexical and vector scoring, as derived state over the natural-language record.
-- **Robots and edge devices.** The same traced memory for agents that run offline. dreamd is one local binary with no cloud dependency, which is the shape an offline robot needs. No robot integration ships today.
 
 ---
 
@@ -278,6 +287,14 @@ Full notes: [CHANGELOG.md](./CHANGELOG.md).
 | [docs/salience.md](./docs/salience.md) | Salience formula deep-dive |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Engineering decisions |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Dev setup and RFC process |
+
+---
+
+## About dreamd
+
+**Mission.** dreamd makes what AI agents learn accountable. We build the self-hosted record of every memory an agent writes, so the people who run agents can see where each lesson came from and know when a bad one was removed.
+
+**Vision.** Agents will run the world's systems, and every one of them should answer to a record its owner controls. We start with coding teams and the regulated organizations that keep their data in their own buildings, and grow into the trust layer for what agents do: open at the core, running on the customer's own hardware, owned by no model maker.
 
 ---
 
