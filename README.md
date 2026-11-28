@@ -12,9 +12,11 @@
 
 [![dreamd MCP server](https://mcprush.com/badge/dreamd-mcp/card.svg)](https://mcprush.com/to/dreamd-mcp?ref=badge)
 
-**Local-first shared memory across coding agents, in files you can audit.** Claude Code, Cursor, and Cline read and write one `.agent/` folder in your repo. When a memory goes bad, trace it to its source, see what it fed, and remove it.
+**Every memory, traced. Every removal, on record.**
 
-Every memory is a line in a file. Every lesson cites the events it came from, and each dream cycle commits its lessons to git. When an agent acts on something wrong, you can find the memory that caused it, see which lessons it fed, and take it out, with a receipt.
+dreamd is the self-hosted record of what your AI coding agents learn. It runs on your own machine, works across agents from different vendors (Claude Code, Cursor, Cline and other MCP-aware harnesses share one `.agent/` folder in your repo), and shows where each memory came from.
+
+Every memory is a line in a file. Every lesson cites the events it came from, and each dream cycle commits its lessons to git. When an agent acts on something wrong, you can find the memory behind it, see which lessons it fed, and take it out of the live record and search, with a receipt. Earlier git commits keep a copy until you rewrite them.
 
 ```bash
 npx -y dreamd-mcp setup   # scaffold .agent/ and wire your harness
@@ -26,6 +28,8 @@ npx -y dreamd-mcp         # MCP server (stdio): what the harness spawns
 Recorded live on dreamd 1.2.0, sped up 1.5x: `blame` finds the event behind a bad answer, `forget` removes it with a receipt, and the same query comes back without it. Tape: [docs/assets/blame-forget.tape](docs/assets/blame-forget.tape).
 
 Self-hosted, single binary, Apache-2.0. Other MCP-aware harnesses use the same two tools.
+
+Built for teams running several coding agents on one codebase, and for organizations that keep agent memory on their own machines.
 
 No telemetry: dreamd sends no usage data anywhere. Your memory stays on your machine, with one exception: when `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set (or a key is in `secrets.toml`), `dreamd dream` sends the episodes behind a new lesson to that provider to write it, and `--no-llm` turns this off. The only other network call is the `npx` launcher downloading the dreamd binary from GitHub releases.
 
@@ -195,11 +199,12 @@ Agents talk to dreamd over MCP. On Linux and macOS the MCP server proxies to a s
 
 Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
-- **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. A lesson below the trust threshold is held for review, not promoted. Needs its own spec first.
-- **Signed provenance (target: 2.0).** Signed forget receipts and membership proofs, as specified in [docs/provenance.md](./docs/provenance.md).
+- **Signed records (target: 2.0).** Signed ledger roots, forget receipts and membership proofs that an auditor can check, as specified in [docs/provenance.md](./docs/provenance.md). Today nothing is signed.
+- **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. An opt-in review a team switches on holds a lesson below the trust threshold instead of promoting it. Needs its own spec first.
+- **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
 - **Measured learning.** Publish the WasTrue benchmark results (does memory update a fact that later changed?) and measure whether learned lessons actually improve task success over time.
 - **Vector recall.** Hybrid lexical and vector scoring, as derived state over the natural-language record.
-- **Robots and edge devices.** dreamd is one local binary with no cloud dependency, which is the shape an offline robot needs. No robot integration ships today.
+- **Robots and edge devices.** The same traced memory for agents that run offline. dreamd is one local binary with no cloud dependency, which is the shape an offline robot needs. No robot integration ships today.
 
 ### Release history
 
@@ -236,7 +241,7 @@ Full notes: [CHANGELOG.md](./CHANGELOG.md).
 
 **Windows?** `dreamd watch` serves the HTTP API on loopback TCP with a bearer token from `auth.json`. Learn, the dream cycle and the Tantivy index run there. The directory flush follows the Unix call order and is not a power-loss proof. There is no prebuilt npm binary for Windows. Details: [docs/windows.md](./docs/windows.md).
 
-**Is everything free forever?** The Apache-2.0 core is open, and a single repo stays free. Premium, self-hosted features may come later. There is no hosted SaaS.
+**Is everything free forever?** The Apache-2.0 core is open, and a single repo stays free. Premium, self-hosted features and a managed self-hosting plan may come later ([Roadmap](#roadmap)). There is no hosted SaaS: memory stays on your machines.
 
 More: [docs/troubleshooting.md](./docs/troubleshooting.md).
 
