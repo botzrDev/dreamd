@@ -419,6 +419,14 @@ impl DaemonHome {
         self.home.join("auth.json")
     }
 
+    /// `~/.agent/provenance_key.json`: the user's Ed25519 provenance signing
+    /// key (DMD-38), mode `0600`. Never inside a project store, so the key
+    /// never reaches a project's git history, a branch object or a copy of
+    /// the store. It is not the bearer token in [`Self::auth_json`].
+    pub fn provenance_key(&self) -> PathBuf {
+        self.home.join("provenance_key.json")
+    }
+
     /// `~/.agent/server.json` — the loopback TCP address the Windows daemon
     /// publishes so clients can find it (AILAB-192).
     ///

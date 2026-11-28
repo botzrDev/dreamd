@@ -37,12 +37,12 @@ git diff .agent/
 | Cite | Every lesson in `.agent/semantic/LESSONS.md` cites the episodic events it was promoted from. The provenance ledger records which event fed which lesson and index entry |
 | `blame <query>` | Lists the stored memories behind a recall. `--explain` adds the salience factors for each hit; `--json` prints one array |
 | `doctor --provenance` | Recomputes the ledger's Merkle root and lists orphan, missing and corrupt edges. Read-only |
-| `forget <event-id>` | Removes the event, the lesson state that names it, and the copies dreamd keeps under `.agent/`. Prints what it cleared and where copies remain, then rescans `.agent/` and lists any file that still holds the event (exit 3); git history keeps the event until you rewrite it. `--dry-run` writes nothing; `--proof <path>` writes a `forget-receipt/1.1` file |
+| `forget <event-id>` | Removes the event, the lesson state that names it, and the copies dreamd keeps under `.agent/`. Prints what it cleared and where copies remain, then rescans `.agent/` and lists any file that still holds the event (exit 3); git history keeps the event until you rewrite it. `--dry-run` writes nothing; `--proof <path>` writes a signed `forget-receipt/1.2` file |
 | `git revert` | Each learning cycle commits its output as `dreamd: cycle YYYY-MM-DD`. Revert that commit with the daemon stopped, then run `npx -y dreamd-mcp doctor --repair` to rebuild the recall index |
 
 After a `forget`, `doctor --provenance` reports the removed event's old ledger edges as orphans and exits 1. That is expected: the ledger is append-only, so it keeps the record that the event once existed.
 
-**What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](https://github.com/botzrDev/dreamd/blob/main/SECURITY.md)). `source_harness` is asserted by the caller, not verified. The provenance ledger and the forget receipt are unsigned. dreamd makes bad memory traceable and removable; it does not make it impossible.
+**What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](https://github.com/botzrDev/dreamd/blob/main/SECURITY.md)). `source_harness` is asserted by the caller, not verified. Stored ledger roots and the forget receipt are signed with a per-user key; a signature shows who wrote a record, not that it is true. dreamd makes bad memory traceable and removable; it does not make it impossible.
 
 ## How agents learn
 

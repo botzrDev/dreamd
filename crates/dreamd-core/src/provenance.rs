@@ -34,7 +34,14 @@
 //! `provenance/roots.jsonl`: the ledger's byte length, line count, SHA-256 of
 //! those bytes, and the Merkle root over them. [`verify_roots`] checks each
 //! stored line against the ledger as it is now, so a hand edit of any line a
-//! stored root covers is reported. Nothing signs the roots yet (DMD-38).
+//! stored root covers is reported.
+//!
+//! Signed roots (DMD-38): a root line is `provenance-root/1.1`, the 1.0 keys
+//! then a `signature` ([`crate::signing::Signature`]) by the user's
+//! provenance key in `~/.agent/provenance_key.json`. When the key cannot be
+//! read or created, the line is stored without `signature` and a warning is
+//! logged; the commit still lands. [`verify_roots`] checks every signature
+//! and reports an unsigned line after a signed one.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -50,14 +57,20 @@ use crate::episodic::{self, EpisodicError};
 use crate::index::RecurrenceSidecar;
 use crate::layout::AgentRoot;
 use crate::lessons::{self, LessonsFile};
+use crate::signing::{self, ProvenanceKey, Signature};
 use crate::writer_lock::{StoreGuard, StoreReplaced};
 
 /// The ledger's `schema_version` token. It is not the episodic record token
 /// and not the daemon state token.
 pub const PROVENANCE_SCHEMA_VERSION: &str = "provenance/1.0";
 
-/// The `schema_version` of a stored root line in [`ROOTS_FILE_NAME`].
-pub const ROOT_SCHEMA_VERSION: &str = "provenance-root/1.0";
+/// The `schema_version` of a stored root line in [`ROOTS_FILE_NAME`] that
+/// this writer appends: the 1.0 keys, then an optional `signature` (DMD-38).
+pub const ROOT_SCHEMA_VERSION: &str = "provenance-root/1.1";
+
+/// The unsigned stored root line that dreamd before DMD-38 appended. Still
+/// read and checked; never written.
+pub const ROOT_SCHEMA_VERSION_1_0: &str = "provenance-root/1.0";
 
 /// The stored root history, beside `ledger.jsonl` in `provenance/`.
 pub const ROOTS_FILE_NAME: &str = "roots.jsonl";
@@ -135,6 +148,10 @@ struct LedgerInner {
     open: Mutex<Option<Open>>,
     /// The writer lock's guard (DRM-51). `None` only for a test ledger.
     guard: Option<StoreGuard>,
+    /// Where the provenance signing key lives (DMD-38). `None` for a test
+    /// ledger without a key and for a process with no home directory: its
+    /// stored roots carry no signature.
+    key_path: Option<PathBuf>,
 }
 
 /// The appender's fd and every triple the file holds.
@@ -162,7 +179,13 @@ impl Ledger {
     /// A ledger with no writer lock guard, for tests.
     #[cfg(test)]
     pub(crate) fn open(path: PathBuf) -> Self {
-        Self::build(path, None)
+        Self::build(path, None, None)
+    }
+
+    /// A test ledger that signs its stored roots with the key at `key_path`.
+    #[cfg(test)]
+    pub(crate) fn open_signed(path: PathBuf, key_path: PathBuf) -> Self {
+        Self::build(path, None, Some(key_path))
     }
 
     /// Cut a torn final line, then return an appender that has not opened the
@@ -172,11 +195,14 @@ impl Ledger {
     /// A missing file is left missing. Any other failure, such as
     /// `provenance/` being a regular file, is a `warn!`: the appender is still
     /// returned, and its first append reports the error.
+    ///
+    /// Stored roots are signed with the key at
+    /// [`signing::default_key_path`], `~/.agent/provenance_key.json`.
     pub(crate) fn open_guarded(path: PathBuf, guard: StoreGuard) -> Self {
-        Self::build(path, Some(guard))
+        Self::build(path, Some(guard), signing::default_key_path())
     }
 
-    fn build(path: PathBuf, guard: Option<StoreGuard>) -> Self {
+    fn build(path: PathBuf, guard: Option<StoreGuard>, key_path: Option<PathBuf>) -> Self {
         for file in [path.clone(), path.with_file_name(ROOTS_FILE_NAME)] {
             if let Err(e) = cut_torn_tail(&file) {
                 tracing::warn!(
@@ -191,6 +217,7 @@ impl Ledger {
                 path,
                 open: Mutex::new(None),
                 guard,
+                key_path,
             }),
         }
     }
@@ -288,6 +315,11 @@ impl Ledger {
     /// or empty, or when the last stored line already covers the same bytes,
     /// so a retried roll-forward stores one line. Never rewrites a stored
     /// line.
+    ///
+    /// The line is signed with the provenance key (DMD-38), which is created
+    /// on first use. If the key cannot be read or created, the line is stored
+    /// without a signature and a warning is logged: a cycle or forget never
+    /// fails over the key.
     pub fn record_root(&self, now_sec: i64) -> Result<(), ProvenanceError> {
         self.check_store()?;
         let _held = self.inner.open.lock().expect("ledger mutex poisoned");
@@ -309,6 +341,7 @@ impl Ledger {
             ledger_bytes: covered.len() as u64,
             ledger_sha256: to_hex(&Sha256::digest(covered)),
             root: root_of(covered),
+            signature: None,
         };
 
         let roots = self.roots_path();
@@ -328,12 +361,29 @@ impl Ledger {
             return Ok(());
         }
 
+        let line = self.sign_root(line);
         let mut out = serde_json::to_vec(&line)?;
         out.push(b'\n');
         let mut file = OpenOptions::new().append(true).create(true).open(&roots)?;
         file.write_all(&out)?;
         file.sync_data()?;
         Ok(())
+    }
+
+    /// `line` with its signature, or as it is when there is no key path or
+    /// the key cannot be read or created.
+    fn sign_root(&self, mut line: StoredRootLine) -> StoredRootLine {
+        let Some(path) = &self.inner.key_path else {
+            return line;
+        };
+        match ProvenanceKey::load_or_create(path) {
+            Ok(key) => line.signature = Some(key.sign(&line.signed_bytes())),
+            Err(e) => tracing::warn!(
+                error = %e,
+                "could not load the provenance key; the stored root is not signed"
+            ),
+        }
+        line
     }
 
     /// Open the file for append and read every triple it holds, through the
@@ -628,8 +678,10 @@ pub fn verify(agent_root: &AgentRoot) -> Result<ProvenanceReport, ProvenanceErro
 
 /// One line of `roots.jsonl`. Field order is the key order on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StoredRootLine {
-    /// [`ROOT_SCHEMA_VERSION`].
+    /// [`ROOT_SCHEMA_VERSION`], or [`ROOT_SCHEMA_VERSION_1_0`] on a line an
+    /// older dreamd stored.
     pub schema_version: String,
     /// When the root was stored, RFC 3339 UTC.
     pub at: String,
@@ -641,6 +693,24 @@ pub struct StoredRootLine {
     pub ledger_sha256: String,
     /// Merkle root of those bytes, 64 lowercase hex.
     pub root: String,
+    /// The provenance key's signature over [`Self::signed_bytes`] (DMD-38).
+    /// Absent on a 1.0 line, and on a 1.1 line stored without the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
+}
+
+impl StoredRootLine {
+    /// The bytes the signature covers: the line's compact JSON without the
+    /// `signature` key and without the trailing newline.
+    #[must_use]
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        let unsigned = Self {
+            signature: None,
+            ..self.clone()
+        };
+        // Strings and integers only: serialization cannot fail.
+        serde_json::to_vec(&unsigned).expect("stored root serializes")
+    }
 }
 
 /// Why a stored root no longer matches the ledger.
@@ -655,6 +725,12 @@ pub enum RootMismatch {
     /// The covered bytes match, but their Merkle root is not the stored one:
     /// the stored line itself was edited.
     RootChanged,
+    /// The line's signature does not verify over the line (DMD-38): the
+    /// line was edited after it was signed, or the signature is not valid.
+    BadSignature,
+    /// An unsigned line after a signed one (DMD-38): a root was stored
+    /// without the key, or a line was added by hand.
+    UnsignedAfterSigned,
 }
 
 impl RootMismatch {
@@ -663,6 +739,8 @@ impl RootMismatch {
             Self::LedgerShorter => "ledger_shorter",
             Self::BytesChanged => "bytes_changed",
             Self::RootChanged => "root_changed",
+            Self::BadSignature => "bad_signature",
+            Self::UnsignedAfterSigned => "unsigned_after_signed",
         }
     }
 }
@@ -681,6 +759,11 @@ pub struct RootFault {
 pub struct RootsReport {
     /// Well-formed stored root lines.
     pub stored: u64,
+    /// Of those, the lines that carry a signature, valid or not.
+    pub signed: u64,
+    /// [`signing::key_id`] of each public key that signed a line, in the
+    /// order first seen.
+    pub key_ids: Vec<String>,
     /// The last well-formed stored line, if any.
     pub last: Option<StoredRootLine>,
     pub faults: Vec<RootFault>,
@@ -728,8 +811,41 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
         }
         let line_no = idx as u64 + 1;
         match serde_json::from_slice::<StoredRootLine>(raw) {
-            Ok(l) if l.schema_version == ROOT_SCHEMA_VERSION => stored.push((line_no, l)),
+            Ok(l)
+                if l.schema_version == ROOT_SCHEMA_VERSION
+                    || (l.schema_version == ROOT_SCHEMA_VERSION_1_0 && l.signature.is_none()) =>
+            {
+                stored.push((line_no, l))
+            }
             _ => corrupt_lines.push(line_no),
+        }
+    }
+
+    // Signatures (DMD-38), in file order.
+    let mut faults: Vec<RootFault> = Vec::new();
+    let mut signed = 0u64;
+    let mut key_ids: Vec<String> = Vec::new();
+    let mut seen_signed = false;
+    for (line, entry) in &stored {
+        let fault = |reason| RootFault {
+            line: *line,
+            reason,
+            stored: entry.clone(),
+        };
+        match &entry.signature {
+            Some(sig) => {
+                signed += 1;
+                seen_signed = true;
+                let id = sig.key_id();
+                if !key_ids.contains(&id) {
+                    key_ids.push(id);
+                }
+                if !sig.verifies(&entry.signed_bytes()) {
+                    faults.push(fault(RootMismatch::BadSignature));
+                }
+            }
+            None if seen_signed => faults.push(fault(RootMismatch::UnsignedAfterSigned)),
+            None => {}
         }
     }
 
@@ -738,7 +854,6 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
     order.sort_by_key(|&i| (stored[i].1.ledger_bytes, i));
     let mut hasher = Sha256::new();
     let mut hashed = 0usize;
-    let mut faults: Vec<RootFault> = Vec::new();
     let mut matched: Vec<usize> = Vec::new();
     for i in order {
         let (line, entry) = &stored[i];
@@ -784,6 +899,8 @@ pub fn verify_roots(agent_root: &AgentRoot) -> Result<RootsReport, ProvenanceErr
 
     Ok(RootsReport {
         stored: stored.len() as u64,
+        signed,
+        key_ids,
         last: stored.last().map(|(_, l)| l.clone()),
         faults,
         corrupt_lines,
@@ -1298,7 +1415,7 @@ mod tests {
         let (_dir, root, _ledger) = store_with_one_root();
         let ledger_bytes = fs::read(root.provenance_ledger()).unwrap();
         let expected = format!(
-            "{{\"schema_version\":\"provenance-root/1.0\",\"at\":\"2025-07-03T00:00:00Z\",\
+            "{{\"schema_version\":\"provenance-root/1.1\",\"at\":\"2025-07-03T00:00:00Z\",\
              \"ledger_lines\":2,\"ledger_bytes\":{},\"ledger_sha256\":\"{}\",\"root\":\"{}\"}}\n",
             ledger_bytes.len(),
             hex(&sha256(&ledger_bytes)),
@@ -1467,6 +1584,142 @@ mod tests {
         assert_eq!(report.corrupt_lines, vec![1]);
         assert!(report.faults.is_empty(), "{report:?}");
         assert_eq!(report.stored, 1);
+    }
+
+    // ---- signed roots (DMD-38) ----
+
+    /// A store with a signing ledger: two edges, one signed root.
+    fn signed_store() -> (tempfile::TempDir, AgentRoot, Ledger) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path().join("project"));
+        fs::create_dir_all(root.agent_dir()).unwrap();
+        let ledger = Ledger::open_signed(
+            root.provenance_ledger(),
+            dir.path().join("home/.agent/provenance_key.json"),
+        );
+        ledger
+            .append(&[(Kind::IndexDoc, EVT_A.into(), EVT_A.into())])
+            .unwrap();
+        ledger.record_root(1_751_500_800).unwrap();
+        (dir, root, ledger)
+    }
+
+    #[test]
+    fn a_signed_root_line_is_1_1_with_a_signature_last() {
+        let (dir, root, _ledger) = signed_store();
+        let text = fs::read_to_string(root.provenance_roots()).unwrap();
+        assert!(text.starts_with("{\"schema_version\":\"provenance-root/1.1\""));
+        let sig_at = text
+            .find(",\"signature\":{\"alg\":\"ed25519\",\"public_key\":\"")
+            .unwrap();
+        assert!(text[..sig_at].ends_with(&format!("\"root\":\"{}\"", verify(&root).unwrap().root)));
+        assert!(text.ends_with("\"}}\n"));
+        let line = stored_lines(&root).remove(0);
+        let sig = line.signature.clone().unwrap();
+        assert!(sig.verifies(&line.signed_bytes()));
+        // The key was created in the daemon home, not in the project store.
+        assert!(dir.path().join("home/.agent/provenance_key.json").exists());
+        assert!(!root.agent_dir().join("provenance_key.json").exists());
+
+        let report = verify_roots(&root).unwrap();
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(report.signed, 1);
+        assert_eq!(report.key_ids, vec![sig.key_id()]);
+    }
+
+    #[test]
+    fn a_signed_root_edited_and_rehashed_fails_its_signature() {
+        let (_dir, root, ledger) = signed_store();
+        ledger
+            .append(&[(Kind::IndexDoc, EVT_B.into(), EVT_B.into())])
+            .unwrap();
+        // Rewrite the ledger and recompute the stored line's hashes and root,
+        // as someone without the key would. The signature no longer matches.
+        let path = root.provenance_ledger();
+        let edited = fs::read_to_string(&path).unwrap().replacen(EVT_A, EVT_B, 2);
+        fs::write(&path, &edited).unwrap();
+        let mut line = stored_lines(&root).remove(0);
+        let covered = &edited.as_bytes()[..line.ledger_bytes as usize];
+        line.ledger_sha256 = hex(&sha256(covered));
+        line.root = root_of(covered);
+        fs::write(
+            root.provenance_roots(),
+            serde_json::to_string(&line).unwrap() + "\n",
+        )
+        .unwrap();
+        let report = verify_roots(&root).unwrap();
+        assert_eq!(report.faults.len(), 1, "{report:?}");
+        assert_eq!(report.faults[0].reason, RootMismatch::BadSignature);
+    }
+
+    #[test]
+    fn an_unsigned_line_after_a_signed_one_is_a_fault() {
+        let (_dir, root, _signed) = signed_store();
+        let unsigned = Ledger::open(root.provenance_ledger());
+        unsigned
+            .append(&[(Kind::IndexDoc, EVT_B.into(), EVT_B.into())])
+            .unwrap();
+        unsigned.record_root(1_751_500_900).unwrap();
+        let report = verify_roots(&root).unwrap();
+        assert_eq!(report.stored, 2);
+        assert_eq!(report.signed, 1);
+        assert_eq!(report.faults.len(), 1, "{report:?}");
+        assert_eq!(report.faults[0].line, 2);
+        assert_eq!(report.faults[0].reason, RootMismatch::UnsignedAfterSigned);
+    }
+
+    #[test]
+    fn old_unsigned_1_0_lines_before_signed_ones_are_not_faults() {
+        let (_dir, root, _ledger) = store_with_one_root();
+        // Rewrite the unsigned line as dreamd 1.4 stored it.
+        let mut old = stored_lines(&root).remove(0);
+        old.schema_version = ROOT_SCHEMA_VERSION_1_0.into();
+        fs::write(
+            root.provenance_roots(),
+            serde_json::to_string(&old).unwrap() + "\n",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let signed = Ledger::open_signed(root.provenance_ledger(), dir.path().join("key.json"));
+        signed
+            .append(&[(Kind::IndexDoc, EVT_B.into(), EVT_B.into())])
+            .unwrap();
+        signed.record_root(1_751_500_900).unwrap();
+        let report = verify_roots(&root).unwrap();
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!((report.stored, report.signed), (2, 1));
+    }
+
+    #[test]
+    fn a_1_0_line_with_a_signature_or_an_unknown_key_is_corrupt() {
+        let (_dir, root, _ledger) = signed_store();
+        let mut line = stored_lines(&root).remove(0);
+        line.schema_version = ROOT_SCHEMA_VERSION_1_0.into();
+        let mut body = serde_json::to_string(&line).unwrap() + "\n";
+        body.push_str(
+            "{\"schema_version\":\"provenance-root/1.1\",\"at\":\"x\",\"ledger_lines\":0,\
+             \"ledger_bytes\":0,\"ledger_sha256\":\"\",\"root\":\"\",\"extra\":1}\n",
+        );
+        fs::write(root.provenance_roots(), body).unwrap();
+        let report = verify_roots(&root).unwrap();
+        assert_eq!(report.corrupt_lines, vec![1, 2]);
+    }
+
+    #[test]
+    fn a_bad_key_file_stores_the_root_unsigned_and_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path().join("project"));
+        let key = dir.path().join("key.json");
+        fs::write(&key, b"garbage").unwrap();
+        let ledger = Ledger::open_signed(root.provenance_ledger(), key.clone());
+        ledger
+            .append(&[(Kind::IndexDoc, EVT_A.into(), EVT_A.into())])
+            .unwrap();
+        ledger.record_root(1_751_500_800).unwrap();
+        let lines = stored_lines(&root);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].signature, None);
+        assert_eq!(fs::read(&key).unwrap(), b"garbage", "never overwritten");
     }
 
     #[test]

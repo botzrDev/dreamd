@@ -82,11 +82,12 @@ pub struct ForgetArgs {
     /// refs that would change, without writing anything.
     #[arg(long)]
     pub dry_run: bool,
-    /// Write a forget-receipt/1.1 JSON file to PATH after a removal: the event
+    /// Write a forget-receipt/1.2 JSON file to PATH after a removal: the event
     /// id, lesson effect, ledger root and orphan edges, `cleared` and
-    /// `remaining` (where copies are still kept, git history included), and
-    /// `verification` (what the rescan of .agent/ found). It holds no memory
-    /// content. Unsigned; not a proof.
+    /// `remaining` (where copies are still kept, git history included),
+    /// `verification` (what the rescan of .agent/ found), and a `signature`
+    /// by your provenance key in ~/.agent/provenance_key.json. It holds no
+    /// memory content. It is a signed record, not a membership proof.
     #[arg(long, value_name = "PATH", conflicts_with = "dry_run")]
     pub proof: Option<PathBuf>,
 }

@@ -59,6 +59,7 @@ use dreamd_core::index::{
 use dreamd_core::ingress::LearnIngress;
 use dreamd_core::layout::AgentRoot;
 use dreamd_core::llm;
+use dreamd_core::provenance::RootMismatch;
 use dreamd_core::registry::Registry;
 use dreamd_protocol::{AgentLearning, RECORD_SCHEMA_VERSION};
 
@@ -1062,21 +1063,51 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
             writeln!(out, "provenance: corrupt line={line}")?;
         }
         for fault in &roots.faults {
-            writeln!(
-                out,
-                "provenance: stored_root_mismatch roots_line={} reason={} at={} \
-                 ledger_lines={} root={}",
-                fault.line,
-                fault.reason.as_str(),
-                fault.stored.at,
-                fault.stored.ledger_lines,
-                fault.stored.root
-            )?;
+            match fault.reason {
+                RootMismatch::BadSignature => writeln!(
+                    out,
+                    "provenance: bad_signature roots_line={} at={} key={}",
+                    fault.line,
+                    fault.stored.at,
+                    fault
+                        .stored
+                        .signature
+                        .as_ref()
+                        .map_or_else(String::new, |s| s.key_id())
+                )?,
+                RootMismatch::UnsignedAfterSigned => writeln!(
+                    out,
+                    "provenance: unsigned_after_signed roots_line={} at={}",
+                    fault.line, fault.stored.at
+                )?,
+                _ => writeln!(
+                    out,
+                    "provenance: stored_root_mismatch roots_line={} reason={} at={} \
+                     ledger_lines={} root={}",
+                    fault.line,
+                    fault.reason.as_str(),
+                    fault.stored.at,
+                    fault.stored.ledger_lines,
+                    fault.stored.root
+                )?,
+            }
         }
         for line in &roots.corrupt_lines {
             writeln!(out, "provenance: corrupt_stored_root roots_line={line}")?;
         }
-        let warning = if root_faults > 0 {
+        let signature_faults = roots
+            .faults
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.reason,
+                    RootMismatch::BadSignature | RootMismatch::UnsignedAfterSigned
+                )
+            })
+            .count();
+        let warning = if signature_faults > 0 {
+            "a stored root's signature is missing or does not verify; it may have been edited"
+        } else if root_faults > 0 {
             "the ledger changed after a stored root; it may have been edited"
         } else {
             "ledger disagrees with the live memory files"
@@ -1094,6 +1125,19 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
             out,
             "provenance: stored_roots=0  (no dream cycle or forget has stored a root yet)"
         )?,
+    }
+    if roots.stored > 0 {
+        let keys = if roots.key_ids.is_empty() {
+            "none".to_owned()
+        } else {
+            roots.key_ids.join(",")
+        };
+        writeln!(
+            out,
+            "provenance: signed_roots={} unsigned_roots={} keys={keys}",
+            roots.signed,
+            roots.stored - roots.signed
+        )?;
     }
     if report.skipped_unknown_kind > 0 {
         writeln!(

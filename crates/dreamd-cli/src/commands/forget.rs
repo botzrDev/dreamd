@@ -34,11 +34,12 @@
 //! [`dreamd_core::verify::NOT_CHECKED`] are outside that check and listed on
 //! a `not_checked:` line.
 //!
-//! **Receipt:** `--proof <path>` writes a `forget-receipt/1.1` file
+//! **Receipt:** `--proof <path>` writes a `forget-receipt/1.2` file
 //! ([`dreamd_core::forget::render_receipt`]), which lists what was cleared,
-//! where copies remain, and what the rescan found. It is unsigned, and it is
-//! not the signed membership proof in `docs/provenance.md`; this tree has no
-//! provenance key.
+//! where copies remain, and what the rescan found. It is signed with the
+//! user's provenance key, `~/.agent/provenance_key.json` (DMD-38); if the key
+//! cannot be read or created it is written unsigned, with a warning. It is
+//! not the membership proof in `docs/provenance.md`.
 
 use std::io::Write;
 use std::path::Path;
@@ -439,7 +440,8 @@ fn touched_paths(root: &AgentRoot, report: &ForgetReport, index_present: bool) -
     paths
 }
 
-/// Recompute the ledger root and write the `forget-receipt/1.1` file.
+/// Recompute the ledger root and write the `forget-receipt/1.2` file, signed
+/// with the provenance key when it can be loaded or created (DMD-38).
 fn write_receipt(
     root: &AgentRoot,
     event_id: &EventId,
@@ -450,7 +452,21 @@ fn write_receipt(
 ) -> Result<(), ForgetCliError> {
     let provenance = dreamd_core::provenance::verify(root)
         .map_err(|e| ForgetCliError::Io(std::io::Error::other(e.to_string())))?;
-    let text = forget::render_receipt(event_id, report, outcome, verification, &provenance);
+    let key = match dreamd_core::signing::ProvenanceKey::load_or_create_default() {
+        Ok(key) => Some(key),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not load the provenance key; the receipt is not signed");
+            None
+        }
+    };
+    let text = forget::render_receipt(
+        event_id,
+        report,
+        outcome,
+        verification,
+        &provenance,
+        key.as_ref(),
+    );
     dreamd_core::io::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
@@ -679,9 +695,18 @@ mod tests {
         assert!(ledger.contains(line.trim_end()), "{ledger}");
 
         let text = fs::read_to_string(&proof).unwrap();
-        assert!(!text.contains("\"signature\""), "{text}");
+        // Signed with the key in this process's home (DMD-38).
+        if dreamd_core::layout::home_dir().is_some() {
+            assert!(
+                matches!(
+                    dreamd_core::signing::check_object(text.as_bytes()),
+                    dreamd_core::signing::Check::Valid { .. }
+                ),
+                "{text}"
+            );
+        }
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["schema_version"], "forget-receipt/1.1");
+        assert_eq!(v["schema_version"], "forget-receipt/1.2");
         assert_eq!(
             v["cleared"],
             serde_json::json!(["live_log", "recurrence_sidecar"])
