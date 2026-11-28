@@ -14,7 +14,7 @@
 
 ### Every memory, traced. Every removal, on record.
 
-dreamd is the audit and trust layer for what your AI agents learn. It is self-hosted, so the record stays on your hardware, it works across every vendor's agents, and it shows where each memory came from.
+dreamd is the audit and trust layer for what your AI agents learn. It is self-hosted, so the record stays on your hardware, it works with any MCP-aware agent on any model, and it shows where each memory came from.
 
 Want to shape what comes next? Talk to us about a design partnership in [Discussions](https://github.com/botzrDev/dreamd/discussions).
 
@@ -28,7 +28,7 @@ Want to shape what comes next? Talk to us about a design partnership in [Discuss
 
 **What's next.** Signed records your auditors can check, and a managed plan where we keep your dreamd servers healthy while your data never leaves the building. Neither has shipped yet; see [What's next](#whats-next).
 
-**Who it's for.** Teams running several coding agents, and organizations that won't send agent memory to someone else's cloud.
+**Who it's for.** First, coding teams of about ten or more developers running several coding agents. Next, teams that run agents for other people and won't send that memory to someone else's cloud.
 
 Self-hosted, single binary, Apache-2.0, no telemetry.
 
