@@ -2772,6 +2772,73 @@ mod tests {
         );
     }
 
+    /// DMD-145: every section of a several-cluster LESSONS.md is indexed, each
+    /// lesson under its own cluster key, and the pass record names the section
+    /// that skipped a lesson.
+    #[test]
+    fn semantic_pass_indexes_every_section() {
+        let dir = unique_tmpdir("sem-sections");
+        let _g = DirGuard(dir.clone());
+        let agent_root = AgentRoot::new(&dir);
+        let eh = make_event_id('0');
+        let fmt = make_event_id('1');
+        prime_jsonl(
+            &dir,
+            &[
+                sample_learning(eh.clone(), "rust::eh", "unwrap panicked"),
+                sample_learning(fmt.clone(), "go::fmt", "gofmt was not run"),
+            ],
+        );
+        let section =
+            |key: &str, lessons: Vec<crate::lessons::Lesson>| crate::lessons::LessonsFile {
+                last_updated: DateTime::parse_from_rfc3339("2026-05-20T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc),
+                prompt_version: "dream-cycle/v1.1@2026-05-13".to_string(),
+                cluster_key: key.to_string(),
+                citations: Vec::new(),
+                lessons,
+            };
+        std::fs::create_dir_all(agent_root.semantic_dir()).unwrap();
+        crate::lessons::write_lessons_doc(
+            &agent_root.lessons_md(),
+            &crate::lessons::LessonsDoc {
+                sections: vec![
+                    section(
+                        "rust::eh",
+                        vec![lesson(eh.as_str(), "prefer ? over unwrap")],
+                    ),
+                    section("go::fmt", vec![lesson(fmt.as_str(), "run gofmt on save")]),
+                    section(
+                        "py::io",
+                        vec![lesson(make_event_id('9').as_str(), "not in the log")],
+                    ),
+                ],
+            },
+        )
+        .unwrap();
+        let (index, mut writer, fields) = ram_writer();
+
+        let outcome = index_semantic_lessons(&mut writer, &fields, &agent_root).expect("pass ok");
+        assert_eq!(
+            outcome,
+            SemanticPassOutcome {
+                indexed: 2,
+                skipped: 1,
+                touched: true,
+            }
+        );
+        assert_eq!(
+            count_layer(&index, &mut writer, &fields, Layer::Semantic),
+            2
+        );
+        let record = read_semantic_pass_record(&agent_root)
+            .expect("record reads")
+            .expect("record written");
+        assert_eq!(record.cluster_key, "py::io");
+        assert_eq!(record.indexed, 2);
+    }
+
     #[test]
     fn semantic_pass_is_untouched_when_lessons_md_is_malformed() {
         let dir = unique_tmpdir("sem-malformed");

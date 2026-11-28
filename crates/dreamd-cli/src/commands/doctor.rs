@@ -971,8 +971,10 @@ fn check_cluster_health(
 /// Doctor never stages or commits a cycle's plan (a plan can unlink
 /// `semantic/LESSONS.md`) and never writes the sidecar (`run_cluster_engine`
 /// writes `semantic/recurrence_counts.json`). Selection therefore goes through
-/// [`consolidation::preview_select_lesson`], the read-only `--dry` seam: a
-/// health check must not mutate the store it is auditing.
+/// [`consolidation::preview_select_lessons`], the read-only `--dry` seam: a
+/// health check must not mutate the store it is auditing. With
+/// `lesson_clusters` above 1 (DMD-145) the figure is the sum over every lesson
+/// the next cycle would compose, the sum `cost_cap_usd` caps.
 ///
 /// The estimate is purely local: [`llm::estimate_prompt_cost`] tokenizes with
 /// the bundled `cl100k_base` table. No genai client is constructed and no
@@ -992,7 +994,11 @@ fn report_next_cycle_cost(
         Config::default()
     });
 
-    let selected = match consolidation::preview_select_lesson(agent_root, now_sec) {
+    let selected = match consolidation::preview_select_lessons(
+        agent_root,
+        now_sec,
+        config.lesson_cluster_limit(),
+    ) {
         Ok(selected) => selected,
         Err(e) => {
             // Informational: an unreadable episodic log is already reported by
@@ -1007,33 +1013,60 @@ fn report_next_cycle_cost(
         }
     };
 
-    let Some(selected) = selected else {
+    if selected.is_empty() {
         writeln!(
             out,
             "cluster_health: next_cycle_est_usd=0.00 (no promotion)"
         )?;
         return Ok(());
-    };
+    }
 
-    let prompt = llm::build_lesson_prompt(&selected.cluster_key, &selected.events);
     let model = config.model.as_str();
     let cap_usd = config.cost_cap_usd;
+    // One prompt per lesson; the cap holds over their sum. Any unpriced
+    // prompt makes the whole figure unknown.
+    let total = selected
+        .iter()
+        .map(|s| {
+            let prompt = llm::build_lesson_prompt(&s.cluster_key, &s.events);
+            llm::estimate_prompt_cost(model, &prompt)
+        })
+        .try_fold(
+            llm::CostEstimate {
+                input_tokens: 0,
+                estimated_usd: 0.0,
+            },
+            |acc, est| {
+                est.map(|e| llm::CostEstimate {
+                    input_tokens: acc.input_tokens.saturating_add(e.input_tokens),
+                    estimated_usd: acc.estimated_usd + e.estimated_usd,
+                })
+            },
+        );
+    // Named only when there is more than one, so the one-lesson line keeps
+    // its shape.
+    let lessons = match selected.len() {
+        1 => String::new(),
+        n => format!(" lessons={n}"),
+    };
 
-    match llm::estimate_prompt_cost(model, &prompt) {
+    match total {
         Some(est) => {
             let usd = est.estimated_usd;
             let tokens = est.input_tokens;
             // Over cap keeps the line shape but swaps the parenthetical:
             // repeating `(within cap)` next to an abort warning would be false.
-            let verdict = if llm::exceeds_cap(&est, cap_usd) {
-                "(over cap) [WARNING: would abort LLM]"
-            } else {
-                "(within cap)"
+            // With several lessons the cycle still calls the model for the
+            // ones that fit, so it skips the rest rather than aborting.
+            let verdict = match (llm::exceeds_cap(&est, cap_usd), selected.len()) {
+                (true, 1) => "(over cap) [WARNING: would abort LLM]",
+                (true, _) => "(over cap) [WARNING: would skip the LLM for some lessons]",
+                (false, _) => "(within cap)",
             };
             writeln!(
                 out,
                 "cluster_health: next_cycle_est_usd={usd:.4} cap_usd={cap_usd:.2} \
-                 model={model} tokens={tokens} {verdict}"
+                 model={model} tokens={tokens}{lessons} {verdict}"
             )?;
         }
         // An unknown model has no price row, so there is no USD figure and no
@@ -1045,7 +1078,7 @@ fn report_next_cycle_cost(
         None => writeln!(
             out,
             "cluster_health: next_cycle_est_usd=unknown cap_usd={cap_usd:.2} model={model} \
-             tokens=unknown (unknown model — not in the price table) [WARNING: would abort LLM]"
+             tokens=unknown{lessons} (unknown model — not in the price table) [WARNING: would abort LLM]"
         )?,
     }
 

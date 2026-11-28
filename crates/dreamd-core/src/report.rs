@@ -110,25 +110,25 @@ impl HistoryLine {
     }
 }
 
-/// The lines one commit appends: `ended` for the prior lesson cluster and
-/// `started` for the next when they differ, then `promoted` for each key in
-/// `next_promoted` and not in `prior_promoted`, in key order. Pure.
+/// The lines one commit appends: `ended` for each prior lesson cluster the
+/// next set lacks and `started` for each next one the prior set lacks, each
+/// in key order, then `promoted` for each key in `next_promoted` and not in
+/// `prior_promoted`, in key order. A `LESSONS.md` can hold a lesson for
+/// several clusters (DMD-145), so a lesson is a set of keys. Pure.
 #[must_use]
 pub fn history_lines(
-    prior_lesson: Option<&str>,
-    next_lesson: Option<&str>,
+    prior_lessons: &BTreeSet<String>,
+    next_lessons: &BTreeSet<String>,
     prior_promoted: &BTreeSet<String>,
     next_promoted: &BTreeSet<String>,
     at: DateTime<Utc>,
 ) -> Vec<HistoryLine> {
     let mut out = Vec::new();
-    if prior_lesson != next_lesson {
-        if let Some(key) = prior_lesson {
-            out.push(HistoryLine::new(at, key, Change::Ended));
-        }
-        if let Some(key) = next_lesson {
-            out.push(HistoryLine::new(at, key, Change::Started));
-        }
+    for key in prior_lessons.difference(next_lessons) {
+        out.push(HistoryLine::new(at, key, Change::Ended));
+    }
+    for key in next_lessons.difference(prior_lessons) {
+        out.push(HistoryLine::new(at, key, Change::Started));
     }
     for key in next_promoted.difference(prior_promoted) {
         out.push(HistoryLine::new(at, key, Change::Promoted));
@@ -136,12 +136,14 @@ pub fn history_lines(
     out
 }
 
-/// The cluster key of a `LESSONS.md`, or `None` when absent or unparsable.
-fn lesson_cluster(bytes: Option<&[u8]>) -> Option<String> {
-    let text = std::str::from_utf8(bytes?).ok()?;
-    lessons::parse_lessons_file(text)
-        .ok()
-        .map(|file| file.cluster_key)
+/// The cluster keys of a `LESSONS.md`, one per section (DMD-145); empty when
+/// absent or unparsable.
+fn lesson_clusters(bytes: Option<&[u8]>) -> BTreeSet<String> {
+    bytes
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|text| lessons::parse_lessons_doc(text).ok())
+        .map(|doc| doc.cluster_keys().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The cluster keys a `recurrence_counts.json` lists; empty when absent or
@@ -157,7 +159,7 @@ fn sidecar_keys(bytes: Option<&[u8]>) -> BTreeSet<String> {
 /// `lessons.jsonl`. Call before [`Stage::apply_plan`]: the prior lesson and
 /// sidecar are read through the stage, so they must still be the live files.
 ///
-/// The prior lesson cluster is the live `LESSONS.md`'s; the next is the
+/// The prior lesson clusters are the live `LESSONS.md`'s; the next are the
 /// plan's ([`LessonsChange::Keep`] keeps the prior). Promotions are recorded
 /// for a dream cycle only; a forget records only the `ended` of a lesson it
 /// unlinks. Stages nothing when there is no line to append.
@@ -168,11 +170,11 @@ pub fn stage_history(
     kind: CycleKind,
 ) -> io::Result<()> {
     let root = stage.agent_root().clone();
-    let prior_lesson = lesson_cluster(stage.read(&root.lessons_md())?.as_deref());
-    let next_lesson = match &plan.lessons {
-        LessonsChange::Keep => prior_lesson.clone(),
-        LessonsChange::Write(file) => Some(file.cluster_key.clone()),
-        LessonsChange::Unlink => None,
+    let prior_lessons = lesson_clusters(stage.read(&root.lessons_md())?.as_deref());
+    let next_lessons = match &plan.lessons {
+        LessonsChange::Keep => prior_lessons.clone(),
+        LessonsChange::Write(doc) => doc.cluster_keys().map(str::to_string).collect(),
+        LessonsChange::Unlink => BTreeSet::new(),
     };
     let (prior_promoted, next_promoted) = match (kind, &plan.sidecar) {
         (CycleKind::Dream, Some(next)) => {
@@ -186,8 +188,8 @@ pub fn stage_history(
     };
     let at = DateTime::from_timestamp(now_sec, 0).unwrap_or(DateTime::UNIX_EPOCH);
     let lines = history_lines(
-        prior_lesson.as_deref(),
-        next_lesson.as_deref(),
+        &prior_lessons,
+        &next_lessons,
         &prior_promoted,
         &next_promoted,
         at,
@@ -324,7 +326,7 @@ pub fn git_marks(root: &AgentRoot, events: &[AgentLearning]) -> Result<Vec<Mark>
     walk.push(head.id()).map_err(git)?;
 
     let mut marks = Vec::new();
-    let mut lesson: Option<String> = None;
+    let mut lessons_now: BTreeSet<String> = BTreeSet::new();
     let mut promoted: BTreeSet<String> = BTreeSet::new();
     for oid in walk {
         let commit = repo.find_commit(oid.map_err(git)?).map_err(git)?;
@@ -346,16 +348,14 @@ pub fn git_marks(root: &AgentRoot, events: &[AgentLearning]) -> Result<Vec<Mark>
             Err(e) if e.code() == git2::ErrorCode::NotFound => None,
             Err(e) => return Err(e.to_string()),
         };
-        let next = lesson_cluster(bytes.as_deref());
-        if next != lesson {
-            if let Some(key) = &lesson {
-                marks.push(git_mark(at, key, Change::Ended));
-            }
-            if let Some(key) = &next {
-                marks.push(git_mark(at, key, Change::Started));
-            }
-            lesson = next;
+        let next = lesson_clusters(bytes.as_deref());
+        for key in lessons_now.difference(&next) {
+            marks.push(git_mark(at, key, Change::Ended));
         }
+        for key in next.difference(&lessons_now) {
+            marks.push(git_mark(at, key, Change::Started));
+        }
+        lessons_now = next;
         let upto: Vec<AgentLearning> = events
             .iter()
             .filter(|e| e.timestamp <= at)
@@ -537,8 +537,8 @@ pub struct Report {
 pub struct Inputs {
     pub events: Vec<AgentLearning>,
     pub marks: Vec<Mark>,
-    /// The live `LESSONS.md` cluster.
-    pub current_lesson: Option<String>,
+    /// The live `LESSONS.md` clusters, one per section (DMD-145).
+    pub current_lessons: BTreeSet<String>,
     /// The live `recurrence_counts.json` keys.
     pub current_promoted: BTreeSet<String>,
     pub now: DateTime<Utc>,
@@ -581,9 +581,9 @@ pub fn load(root: &AgentRoot, now: DateTime<Utc>) -> io::Result<Inputs> {
         }
     };
     let marks = merge_marks(&file, &git);
-    let current_lesson = match fs::read(root.lessons_md()) {
-        Ok(b) => lesson_cluster(Some(&b)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+    let current_lessons = match fs::read(root.lessons_md()) {
+        Ok(b) => lesson_clusters(Some(&b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
         Err(e) => return Err(e),
     };
     let current_promoted = match fs::read(root.semantic_dir().join("recurrence_counts.json")) {
@@ -598,7 +598,7 @@ pub fn load(root: &AgentRoot, now: DateTime<Utc>) -> io::Result<Inputs> {
     Ok(Inputs {
         events,
         marks,
-        current_lesson,
+        current_lessons,
         current_promoted,
         now,
         project,
@@ -708,7 +708,7 @@ pub fn compute(inputs: &Inputs, settings: &Settings) -> Report {
 
     // The live lesson, and lessons that ended with no known start, have no
     // usable history.
-    for key in inputs.current_lesson.iter().chain(orphan_end.iter()) {
+    for key in inputs.current_lessons.iter().chain(orphan_end.iter()) {
         if !first_start.contains_key(key) {
             excluded.insert(key.clone(), ExclusionReason::HistoryUnknown);
         }

@@ -22,7 +22,7 @@ use crate::episodic::{self, EpisodicError, RawLine};
 use crate::index::{ClusterCount, RecurrenceSidecar};
 use crate::io::write_atomic;
 use crate::layout::AgentRoot;
-use crate::lessons::{Lesson, LessonsFile};
+use crate::lessons::{Lesson, LessonsDoc, LessonsFile};
 use crate::provenance::Ledger;
 use crate::salience::{salience_with_context, RecurrenceContext};
 use crate::wal::{self, CycleKind, WalError};
@@ -263,27 +263,22 @@ pub fn compute_promoted_clusters(events: &[AgentLearning], now_sec: i64) -> Vec<
     promoted
 }
 
-/// The pins `file` asks for: every record in `raw` that is not pinned and
-/// whose id is a [`Lesson::id`] or in the file-level `citations` (AILAB-200)
-/// maps to `true`.
+/// The pins `doc` asks for: every record in `raw` that is not pinned and
+/// whose id is a [`Lesson::id`] or in a section's `citations` (AILAB-200),
+/// in any section (DMD-145), maps to `true`.
 ///
 /// Union only: the result never holds `false`, so a cycle can pin an event it
 /// cites but never clears a pin (SPEC.md `pinned` field; WEG-426). A record
 /// that is already pinned is left out, so a file that flips nothing gives an
 /// empty map and the cycle leaves the log alone.
 #[must_use]
-pub fn cited_pins(raw: &[RawLine], file: &LessonsFile) -> HashMap<EventId, bool> {
+pub fn cited_pins(raw: &[RawLine], doc: &LessonsDoc) -> HashMap<EventId, bool> {
     // Union, not either-or (AILAB-200). `Lesson.id` is the exemplar the lesson
     // is filed under; `citations` is every cluster member the model said it
     // drew on. Both must outlive decay or the lesson outlives its evidence. A
     // file with no `citations` key (written before AILAB-200) gives the
     // exemplar-only set.
-    let cited_ids: HashSet<&str> = file
-        .lessons
-        .iter()
-        .map(|l| l.id.as_str())
-        .chain(file.citations.iter().map(String::as_str))
-        .collect();
+    let cited_ids = doc.cited_ids();
     raw.iter()
         .filter_map(|line| line.parsed.as_ref())
         .filter(|event| !event.pinned && cited_ids.contains(event.id.as_str()))
@@ -339,6 +334,51 @@ pub enum LessonBodySource {
     },
 }
 
+/// The bodies a cycle composed before its commit, one per cluster it composed
+/// for (DMD-145). A cluster with no entry gets
+/// [`LessonBodySource::Deterministic`] at the commit; so does every cluster of
+/// [`ComposedBodies::default`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComposedBodies {
+    bodies: Vec<(String, LessonBodySource)>,
+}
+
+impl ComposedBodies {
+    /// One body, composed for `cluster_key`.
+    #[must_use]
+    pub fn single(cluster_key: &str, body: LessonBodySource) -> Self {
+        let mut out = Self::default();
+        out.insert(cluster_key, body);
+        out
+    }
+
+    /// Record `body` as composed for `cluster_key`, replacing an earlier one.
+    pub fn insert(&mut self, cluster_key: &str, body: LessonBodySource) {
+        self.bodies.retain(|(key, _)| key != cluster_key);
+        self.bodies.push((cluster_key.to_string(), body));
+    }
+
+    /// The body composed for `cluster_key`, if any.
+    #[must_use]
+    pub fn get(&self, cluster_key: &str) -> Option<&LessonBodySource> {
+        self.bodies
+            .iter()
+            .find(|(key, _)| key == cluster_key)
+            .map(|(_, body)| body)
+    }
+
+    /// The composed bodies, in the order they were composed.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &LessonBodySource)> {
+        self.bodies.iter().map(|(key, body)| (key.as_str(), body))
+    }
+
+    /// Whether no body was composed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+}
+
 /// The cluster this cycle will write a lesson for, before a body is chosen.
 ///
 /// Produced by [`select_lesson`]. The dream cycle selects once for the compose
@@ -365,19 +405,64 @@ pub struct SelectedLesson {
 ///
 /// `None` means **nothing promoted**. Pure: it reads nothing and stages
 /// nothing. On a real cycle [`crate::plan::plan_cycle`] turns `None` into the
-/// retirement of any existing `LESSONS.md` (AILAB-699).
+/// retirement of any existing `LESSONS.md` (AILAB-699). The first of
+/// [`select_lessons`] with a limit of 1.
 #[must_use]
 pub fn select_lesson(promoted: &[PromotedCluster], now_sec: i64) -> Option<SelectedLesson> {
-    let top_cluster = promoted.iter().min_by(|a, b| top_cluster_order(a, b))?;
+    select_lessons(promoted, now_sec, 1).into_iter().next()
+}
 
-    let exemplar = pick_exemplar(&top_cluster.events, now_sec);
+/// Select up to `limit` lessons for `promoted` (DMD-145), top first.
+///
+/// Clusters are taken in `top_cluster_order`, the order [`select_lesson`]
+/// ranks by. A cluster whose key is under or above a key already taken
+/// (`rust::eh` and `rust::eh::axum`) is passed over: a lesson cluster counts
+/// every key under it, so two nested lesson clusters would count the inner
+/// one's events twice in `dreamd report`, and the outer lesson already covers
+/// the inner one's ground. A `limit` of 0 is read as 1. Empty means
+/// **nothing promoted**. Pure.
+#[must_use]
+pub fn select_lessons(
+    promoted: &[PromotedCluster],
+    now_sec: i64,
+    limit: usize,
+) -> Vec<SelectedLesson> {
+    let mut ranked: Vec<&PromotedCluster> = promoted.iter().collect();
+    ranked.sort_by(|a, b| top_cluster_order(a, b));
+    let mut taken: Vec<&PromotedCluster> = Vec::new();
+    for cluster in ranked {
+        if taken.len() >= limit.max(1) {
+            break;
+        }
+        if taken.iter().any(|t| {
+            key_in_cluster(&cluster.cluster_key, &t.cluster_key)
+                || key_in_cluster(&t.cluster_key, &cluster.cluster_key)
+        }) {
+            continue;
+        }
+        taken.push(cluster);
+    }
+    taken
+        .into_iter()
+        .map(|cluster| {
+            let exemplar = pick_exemplar(&cluster.events, now_sec);
+            SelectedLesson {
+                cluster_key: cluster.cluster_key.clone(),
+                exemplar_id: exemplar.id.as_str().to_string(),
+                exemplar_content: exemplar.content.clone(),
+                events: cluster.events.clone(),
+            }
+        })
+        .collect()
+}
 
-    Some(SelectedLesson {
-        cluster_key: top_cluster.cluster_key.clone(),
-        exemplar_id: exemplar.id.as_str().to_string(),
-        exemplar_content: exemplar.content.clone(),
-        events: top_cluster.events.clone(),
-    })
+/// Whether `key` is `cluster` or below it (`cluster::...`). `rust::ehx` is
+/// not under `rust::eh`.
+pub(crate) fn key_in_cluster(key: &str, cluster: &str) -> bool {
+    key == cluster
+        || key
+            .strip_prefix(cluster)
+            .is_some_and(|rest| rest.starts_with("::") && rest.len() > 2)
 }
 
 /// Cluster + pick exemplar with no sidecar write and no `LESSONS.md` unlink.
@@ -397,10 +482,22 @@ pub fn preview_select_lesson(
     agent_root: &AgentRoot,
     now_sec: i64,
 ) -> Result<Option<SelectedLesson>, LessonPhaseError> {
+    Ok(preview_select_lessons(agent_root, now_sec, 1)?
+        .into_iter()
+        .next())
+}
+
+/// [`preview_select_lesson`] for up to `limit` lessons ([`select_lessons`]).
+/// Empty means **nothing would be promoted**.
+pub fn preview_select_lessons(
+    agent_root: &AgentRoot,
+    now_sec: i64,
+    limit: usize,
+) -> Result<Vec<SelectedLesson>, LessonPhaseError> {
     let events =
         episodic::read_all(&agent_root.episodic_jsonl()).map_err(ConsolidationError::from)?;
     let promoted = compute_promoted_clusters(&events, now_sec);
-    Ok(select_lesson(&promoted, now_sec))
+    Ok(select_lessons(&promoted, now_sec, limit))
 }
 
 /// Build the [`LessonsFile`] `selected` + `body` resolve to.
@@ -449,6 +546,23 @@ pub fn lessons_file_from_selected(
         cluster_key: selected.cluster_key.clone(),
         citations,
         lessons,
+    }
+}
+
+/// The [`LessonsDoc`] a cycle writes for `selected`, one section per
+/// selection in its order, each built by [`lessons_file_from_selected`] with
+/// the body `body` returns for it (DMD-145).
+#[must_use]
+pub fn lessons_doc_from_selected(
+    now_sec: i64,
+    selected: &[SelectedLesson],
+    mut body: impl FnMut(&SelectedLesson) -> LessonBodySource,
+) -> LessonsDoc {
+    LessonsDoc {
+        sections: selected
+            .iter()
+            .map(|s| lessons_file_from_selected(now_sec, s, body(s)))
+            .collect(),
     }
 }
 
@@ -879,7 +993,7 @@ mod tests {
         ];
         let raw = raw_of(&events);
 
-        let pins = cited_pins(&raw, &file_citing(&[2, 3], &[]));
+        let pins = cited_pins(&raw, &LessonsDoc::single(file_citing(&[2, 3], &[])));
 
         assert_eq!(
             pins,
@@ -911,7 +1025,10 @@ mod tests {
             make_event(2, "rust::types", false),
         ];
 
-        let pins = cited_pins(&raw_of(&events), &file_citing(&[0], &[0, 1]));
+        let pins = cited_pins(
+            &raw_of(&events),
+            &LessonsDoc::single(file_citing(&[0], &[0, 1])),
+        );
 
         assert_eq!(
             pins,
@@ -930,7 +1047,7 @@ mod tests {
 
         // Nothing cited: no pin is set, and the external pin on 0 is not
         // cleared (SPEC.md `pinned` field; WEG-426).
-        let pins = cited_pins(&raw_of(&events), &file_citing(&[], &[]));
+        let pins = cited_pins(&raw_of(&events), &LessonsDoc::single(file_citing(&[], &[])));
 
         assert_eq!(pins, HashMap::new());
     }
@@ -1129,9 +1246,10 @@ mod tests {
         let raw = episodic::raw_lines(&jsonl_before);
         let plan =
             crate::plan::plan_cycle(&raw, None, NOW_SEC, LessonBodySource::Deterministic).unwrap();
-        let crate::plan::LessonsChange::Write(written) = plan.lessons else {
+        let crate::plan::LessonsChange::Write(doc) = plan.lessons else {
             panic!("a cluster promotes, so the plan writes LESSONS.md");
         };
+        let written = &doc.sections[0];
         assert_eq!(previewed.cluster_key, written.cluster_key);
         assert_eq!(previewed.exemplar_id, written.lessons[0].id);
         assert_eq!(previewed.exemplar_content, written.lessons[0].content);
@@ -1545,5 +1663,157 @@ mod tests {
             aged(3, "py::pytest", 1.0, 5.0, 5.0),
         ];
         assert_eq!(promoted_keys(&claimed), one("py::pytest::fixtures", 3));
+    }
+
+    // ── DMD-145: several lessons per cycle ──────────────────────────────────
+
+    fn keys(selected: &[SelectedLesson]) -> Vec<&str> {
+        selected.iter().map(|s| s.cluster_key.as_str()).collect()
+    }
+
+    /// `select_lessons` takes clusters in `select_lesson`'s order, up to the
+    /// limit, and its first is `select_lesson`'s pick.
+    #[test]
+    fn select_lessons_takes_the_top_clusters_in_rank_order() {
+        let promoted = [
+            cluster("go::fmt", 2.0, &[1.0, 2.0, 3.0], 0),
+            cluster("rust::eh", 5.0, &[1.0, 2.0, 3.0], 10),
+            cluster("py::io", 3.0, &[1.0, 2.0, 3.0], 20),
+        ];
+        assert_eq!(
+            keys(&select_lessons(&promoted, NOW_SEC, 2)),
+            vec!["rust::eh", "py::io"]
+        );
+        assert_eq!(
+            keys(&select_lessons(&promoted, NOW_SEC, 64)),
+            vec!["rust::eh", "py::io", "go::fmt"],
+            "a limit above the promoted count takes every cluster"
+        );
+        assert_eq!(
+            keys(&select_lessons(&promoted, NOW_SEC, 0)),
+            vec!["rust::eh"],
+            "a limit of 0 is read as 1"
+        );
+        assert_eq!(
+            select_lesson(&promoted, NOW_SEC).map(|s| s.cluster_key),
+            Some("rust::eh".to_string())
+        );
+        assert!(select_lessons(&[], NOW_SEC, 3).is_empty());
+    }
+
+    /// A cluster under or above one already taken is passed over, so the
+    /// report never counts an event under two lesson clusters; the next
+    /// unrelated cluster takes its place.
+    #[test]
+    fn select_lessons_passes_over_a_cluster_nested_in_one_it_took() {
+        let promoted = [
+            cluster("rust::eh", 5.0, &[1.0, 2.0, 3.0], 0),
+            cluster("rust::eh::axum", 4.0, &[1.0, 2.0, 3.0], 10),
+            cluster("rust", 3.5, &[1.0, 2.0, 3.0], 20),
+            cluster("rust::ehx", 3.0, &[1.0, 2.0, 3.0], 30),
+            cluster("py::io", 2.0, &[1.0, 2.0, 3.0], 40),
+        ];
+        assert_eq!(
+            keys(&select_lessons(&promoted, NOW_SEC, 3)),
+            vec!["rust::eh", "rust::ehx", "py::io"],
+            "rust::eh::axum is under rust::eh and rust is above it; rust::ehx is a sibling"
+        );
+    }
+
+    /// Each selection gets its exemplar the way `select_lesson` picks one.
+    #[test]
+    fn every_selected_lesson_has_its_own_exemplar() {
+        let promoted = [
+            cluster("rust::eh", 5.0, &[1.0, 2.0, 3.0], 0),
+            cluster("py::io", 3.0, &[1.0, 2.0, 3.0], 10),
+        ];
+        for selected in select_lessons(&promoted, NOW_SEC, 2) {
+            let cluster = promoted
+                .iter()
+                .find(|c| c.cluster_key == selected.cluster_key)
+                .unwrap();
+            assert_eq!(
+                selected.exemplar_id,
+                pick_exemplar(&cluster.events, NOW_SEC).id.as_str()
+            );
+            assert_eq!(selected.events, cluster.events);
+        }
+    }
+
+    /// `lessons_doc_from_selected` builds one section per selection, in order,
+    /// asking `body` once for each.
+    #[test]
+    fn lessons_doc_from_selected_builds_a_section_per_selection() {
+        let promoted = [
+            cluster("rust::eh", 5.0, &[1.0, 2.0, 3.0], 0),
+            cluster("py::io", 3.0, &[1.0, 2.0, 3.0], 10),
+        ];
+        let selected = select_lessons(&promoted, NOW_SEC, 2);
+        let mut asked = Vec::new();
+        let doc = lessons_doc_from_selected(NOW_SEC, &selected, |s| {
+            asked.push(s.cluster_key.clone());
+            LessonBodySource::Deterministic
+        });
+        assert_eq!(asked, vec!["rust::eh", "py::io"]);
+        assert_eq!(
+            doc.cluster_keys().collect::<Vec<_>>(),
+            vec!["rust::eh", "py::io"]
+        );
+        for (section, s) in doc.sections.iter().zip(&selected) {
+            assert_eq!(
+                section,
+                &lessons_file_from_selected(NOW_SEC, s, LessonBodySource::Deterministic)
+            );
+        }
+    }
+
+    /// `cited_pins` pins what any section cites.
+    #[test]
+    fn cited_pins_covers_every_section() {
+        let events = vec![
+            make_event(0, "rust::types", false),
+            make_event(1, "rust::types", false),
+            make_event(2, "go::fmt", false),
+            make_event(3, "go::fmt", false),
+        ];
+        let doc = LessonsDoc {
+            sections: vec![
+                file_citing(&[0], &[0, 1]),
+                LessonsFile {
+                    cluster_key: "go::fmt".to_string(),
+                    ..file_citing(&[2], &[])
+                },
+            ],
+        };
+        assert_eq!(cited_pins(&raw_of(&events), &doc), pins_of(&[0, 1, 2]));
+    }
+
+    #[test]
+    fn composed_bodies_keep_one_body_per_cluster() {
+        let llm = |content: &str| LessonBodySource::Llm {
+            content: content.to_string(),
+            prompt_version: "test/v1".to_string(),
+            citations: Vec::new(),
+        };
+        let mut bodies = ComposedBodies::single("rust::eh", llm("first"));
+        bodies.insert("py::io", llm("second"));
+        bodies.insert("rust::eh", llm("replaced"));
+        assert_eq!(bodies.get("rust::eh"), Some(&llm("replaced")));
+        assert_eq!(bodies.get("py::io"), Some(&llm("second")));
+        assert_eq!(bodies.get("go::fmt"), None);
+        assert_eq!(
+            bodies.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+            vec!["py::io", "rust::eh"]
+        );
+        assert!(ComposedBodies::default().is_empty());
+    }
+
+    #[test]
+    fn key_in_cluster_follows_the_subtree_rule() {
+        assert!(key_in_cluster("rust::eh", "rust::eh"));
+        assert!(key_in_cluster("rust::eh::axum", "rust::eh"));
+        assert!(!key_in_cluster("rust::ehx", "rust::eh"));
+        assert!(!key_in_cluster("rust::eh::", "rust::eh"));
+        assert!(!key_in_cluster("rust", "rust::eh"));
     }
 }

@@ -335,8 +335,9 @@ pub fn preview(agent_root: &AgentRoot, id: &EventId) -> Result<ForgetReport, For
             .iter()
             .find(|ev| ev.id == *id)
             .map(|ev| ev.skill_action.as_str());
-        match lessons::read_lessons_file(&agent_root.lessons_md()) {
-            Ok(file) => plan::classify_lessons(&file, id.as_str(), skill_action),
+        match lessons::read_lessons_doc(&agent_root.lessons_md()) {
+            // The same per-section rule the forget plans with (DMD-145).
+            Ok(doc) => plan::forget_in_doc(&doc, id.as_str(), skill_action, 0).0,
             Err(e) if e.kind() == io::ErrorKind::NotFound => LessonEffect::Untouched,
             Err(e) => return Err(ForgetError::Lessons(e)),
         }

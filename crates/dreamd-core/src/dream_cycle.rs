@@ -8,8 +8,9 @@
 //!   3. Autobiography — best-effort git commit
 //!
 //! A cycle's filesystem phases are three steps (BZR-1241):
-//!   1. [`prepare`] reads the log once and selects the lesson;
-//!   2. [`compose`] writes the lesson body, calling the model when one is
+//!   1. [`prepare`] reads the log once and selects the lessons, up to
+//!      `lesson_clusters` of them (DMD-145);
+//!   2. [`compose`] writes a body for each, calling the model when one is
 //!      configured (AILAB-204);
 //!   3. [`commit`] opens the stage (status `in_progress`), takes the autosnap,
 //!      plans every output of consolidation + decay
@@ -46,7 +47,9 @@ pub const SHARE_PERSONAL_HEADER_VALUE: &str = "1";
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::autobiography::{self, AutobiographyOutcome, StartCheck};
-use crate::consolidation::{self, LessonBodySource, LessonPhaseError, SelectedLesson};
+use crate::consolidation::{
+    self, ComposedBodies, LessonBodySource, LessonPhaseError, SelectedLesson,
+};
 use crate::decay::DecayResult;
 use crate::episodic;
 use crate::layout::AgentRoot;
@@ -257,14 +260,22 @@ pub fn cycle_notices(
     held: Option<&LessonHold>,
 ) -> Vec<String> {
     let mut lines: Vec<String> = held.map(lesson_held_notice).into_iter().collect();
-    let Ok(file) = crate::lessons::read_lessons_file(&agent_root.lessons_md()) else {
+    let Ok(doc) = crate::lessons::read_lessons_doc(&agent_root.lessons_md()) else {
         return lines;
     };
-    if held.is_none() && file.prompt_version == consolidation::DETERMINISTIC_PROMPT_ID {
-        if let Some(id) = file.lessons.first().map(|lesson| lesson.id.as_str()) {
-            lines.push(copy_notice(id));
-        }
-        if let Some(k) = no_key.filter(|_| !no_llm) {
+    if held.is_none() {
+        let copies: Vec<&str> = doc
+            .sections
+            .iter()
+            .filter(|file| file.prompt_version == consolidation::DETERMINISTIC_PROMPT_ID)
+            .filter_map(|file| file.lessons.first().map(|lesson| lesson.id.as_str()))
+            .collect();
+        let any_copy = doc
+            .sections
+            .iter()
+            .any(|file| file.prompt_version == consolidation::DETERMINISTIC_PROMPT_ID);
+        lines.extend(copies.into_iter().map(copy_notice));
+        if let Some(k) = no_key.filter(|_| !no_llm && any_copy) {
             lines.push(no_key_notice(
                 k,
                 holder,
@@ -272,8 +283,9 @@ pub fn cycle_notices(
             ));
         }
     }
-    if !file.citations.is_empty() {
-        lines.push(pin_notice(&file.citations));
+    let citations = doc.citations();
+    if !citations.is_empty() {
+        lines.push(pin_notice(&citations));
     }
     lines
 }
@@ -334,28 +346,21 @@ pub async fn run_filesystem_phases(
     share_personal: bool,
     held: bool,
 ) -> Result<DecayResult, DreamCycleError> {
-    let prepared = prepare(agent_root, now_sec)?;
-    let body = if held {
+    let prepared = prepare(agent_root, now_sec, lesson_limit(agent_root))?;
+    let bodies = if held {
         // The file is kept, so a body would be thrown away; make no call.
-        LessonBodySource::Deterministic
+        ComposedBodies::default()
     } else {
-        compose(
-            agent_root,
-            prepared.selected.as_ref(),
-            no_llm,
-            share_personal,
-        )
-        .await
+        compose(agent_root, &prepared.selected, no_llm, share_personal).await
     };
-    let composed_for = prepared.selected.as_ref().map(|s| s.cluster_key.as_str());
     commit(
         agent_root,
         ledger,
         now_sec,
         cycle_date,
         &prepared.raw,
-        composed_for,
-        body,
+        prepared.limit,
+        &bodies,
         held,
     )
 }
@@ -378,110 +383,123 @@ pub async fn run_filesystem_phases_with_backend<B: LlmBackend>(
     share_personal: bool,
     held: bool,
 ) -> Result<DecayResult, DreamCycleError> {
-    let prepared = prepare(agent_root, now_sec)?;
-    let body = match prepared.selected.as_ref() {
+    // The spend cap (AILAB-196) and the lesson limit (DMD-145) are read here
+    // rather than threaded through this function, because its signature is the
+    // FakeLlm seam and its callers hold a backend, not a project config. Same
+    // degrade-to-defaults rule as [`compose`]: a broken config.toml must never
+    // fail a cycle.
+    let config = load_config_or_default(agent_root);
+    let prepared = prepare(agent_root, now_sec, config.lesson_cluster_limit())?;
+    let bodies = if held || prepared.selected.is_empty() {
         // DRM-115: the file is kept; make no model call.
-        Some(_) if held => LessonBodySource::Deterministic,
-        Some(selected) => {
-            // The spend cap (AILAB-196) is read here rather than threaded
-            // through this function, because its signature is the FakeLlm seam
-            // and its callers hold a backend, not a project config. Reading it
-            // inside this arm also keeps a cycle that promotes nothing free of
-            // the extra file read. Same degrade-to-defaults rule as
-            // [`compose`]: a broken config.toml must never fail a cycle.
-            let cap_usd = crate::config::load_config(agent_root.project_root())
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "config load failed; using the default LLM cost cap");
-                    crate::config::Config::default()
-                })
-                .cost_cap_usd;
-            compose_lesson_body(
-                selected,
-                Some((backend, model)),
-                cap_usd,
-                agent_root,
-                share_personal,
-            )
-            .await
-        }
-        None => LessonBodySource::Deterministic,
+        ComposedBodies::default()
+    } else {
+        compose_lesson_bodies(
+            &prepared.selected,
+            Some((backend, model)),
+            config.cost_cap_usd,
+            agent_root,
+            share_personal,
+        )
+        .await
     };
-    let composed_for = prepared.selected.as_ref().map(|s| s.cluster_key.as_str());
     commit(
         agent_root,
         ledger,
         now_sec,
         cycle_date,
         &prepared.raw,
-        composed_for,
-        body,
+        prepared.limit,
+        &bodies,
         held,
     )
 }
 
+/// `config.toml`, or the defaults when it does not load: a broken file must
+/// not fail a cycle that would otherwise run deterministically.
+fn load_config_or_default(agent_root: &AgentRoot) -> crate::config::Config {
+    crate::config::load_config(agent_root.project_root()).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "config load failed; using defaults for the dream cycle");
+        crate::config::Config::default()
+    })
+}
+
+/// How many lessons a cycle in `agent_root` writes:
+/// [`crate::config::Config::lesson_cluster_limit`] of its `config.toml`, or 1
+/// when the file does not load (DMD-145).
+#[must_use]
+pub fn lesson_limit(agent_root: &AgentRoot) -> usize {
+    load_config_or_default(agent_root).lesson_cluster_limit()
+}
+
 /// What a cycle composes for (BZR-1241): the log's lines, read once, and the
-/// lesson the model is asked to write.
+/// lessons the model is asked to write.
 #[derive(Debug)]
 pub struct Prepared {
     pub raw: Vec<episodic::RawLine>,
-    /// `None`: nothing promotes.
-    pub selected: Option<SelectedLesson>,
+    /// Top first. Empty: nothing promotes.
+    pub selected: Vec<SelectedLesson>,
+    /// The most lessons the cycle writes (DMD-145); the commit plans with it.
+    pub limit: usize,
 }
 
-/// The lesson a cycle over `raw` composes for. Pure. The coordinator's
+/// The lessons a cycle over `raw` composes for, up to `limit`
+/// ([`consolidation::select_lessons`]). Pure. The coordinator's
 /// `PrepareCycle` calls it on the lines it read itself.
 #[must_use]
-pub fn select(raw: &[episodic::RawLine], now_sec: i64) -> Option<SelectedLesson> {
-    consolidation::select_lesson(
+pub fn select(raw: &[episodic::RawLine], now_sec: i64, limit: usize) -> Vec<SelectedLesson> {
+    consolidation::select_lessons(
         &consolidation::compute_promoted_clusters(&plan::records(raw), now_sec),
         now_sec,
+        limit,
     )
 }
 
-/// Read the log once (an absent file is empty) and select. Reads no other file.
-pub fn prepare(agent_root: &AgentRoot, now_sec: i64) -> Result<Prepared, DreamCycleError> {
+/// Read the log once (an absent file is empty) and select up to `limit`
+/// lessons. Reads no other file.
+pub fn prepare(
+    agent_root: &AgentRoot,
+    now_sec: i64,
+    limit: usize,
+) -> Result<Prepared, DreamCycleError> {
     let bytes = match std::fs::read(agent_root.episodic_jsonl()) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(WalError::Io(e).into()),
     };
     let raw = episodic::raw_lines(&bytes);
-    let selected = select(&raw, now_sec);
-    Ok(Prepared { raw, selected })
+    let selected = select(&raw, now_sec, limit);
+    Ok(Prepared {
+        raw,
+        selected,
+        limit,
+    })
 }
 
-/// The lesson body for `selected`, composed outside any actor. `None`, or
-/// `no_llm`, is the deterministic body. Otherwise `config.toml` is loaded once
-/// (a broken file degrades to defaults), the backend is resolved, and
-/// `compose_lesson_body` runs with that config's `cost_cap_usd`. Infallible.
+/// The lesson bodies for `selected`, composed outside any actor. Empty, or
+/// `no_llm`, composes nothing: every lesson gets the deterministic body.
+/// Otherwise `config.toml` is loaded once (a broken file degrades to
+/// defaults), the backend is resolved, and [`compose_lesson_bodies`] runs with
+/// that config's `cost_cap_usd`. Infallible.
 pub async fn compose(
     agent_root: &AgentRoot,
-    selected: Option<&SelectedLesson>,
+    selected: &[SelectedLesson],
     no_llm: bool,
     share_personal: bool,
-) -> LessonBodySource {
-    // `None` = nothing promoted: the plan retires any stale LESSONS.md
+) -> ComposedBodies {
+    // Empty = nothing promoted: the plan retires any stale LESSONS.md
     // (AILAB-699) and decay still runs, with no body to compose.
-    let Some(selected) = selected else {
-        return LessonBodySource::Deterministic;
-    };
-    if no_llm {
+    if selected.is_empty() || no_llm {
         // `share_personal` is deliberately dropped on this arm rather than
         // forwarded: with no backend there is no payload to consent to, and
         // reading `personal/` here would be a disclosure with no recipient.
-        return LessonBodySource::Deterministic;
+        return ComposedBodies::default();
     }
 
-    // A broken config.toml must not fail a cycle that would otherwise run
-    // deterministically — degrade to defaults and say so.
-    let config = crate::config::load_config(agent_root.project_root()).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "config load failed; using defaults for the LLM phase");
-        crate::config::Config::default()
-    });
-
+    let config = load_config_or_default(agent_root);
     match llm::resolve_backend(&config) {
         Some(backend) => {
-            compose_lesson_body(
+            compose_lesson_bodies(
                 selected,
                 Some((&backend, config.model.as_str())),
                 config.cost_cap_usd,
@@ -490,8 +508,38 @@ pub async fn compose(
             )
             .await
         }
-        None => LessonBodySource::Deterministic,
+        None => ComposedBodies::default(),
     }
+}
+
+/// A body for each of `selected`, in order, under one `cap_usd` for the
+/// cycle (DMD-145, AILAB-196). Each model call is gated on what is left of
+/// the cap after the estimates of the calls made before it, so the cycle's
+/// estimated spend never passes `cap_usd`. A lesson whose call would pass it
+/// gets the deterministic body, and the next lessons are still tried, since a
+/// smaller cluster may still fit. Infallible.
+async fn compose_lesson_bodies<B: LlmBackend>(
+    selected: &[SelectedLesson],
+    llm_target: Option<(&B, &str)>,
+    cap_usd: f64,
+    agent_root: &AgentRoot,
+    share_personal: bool,
+) -> ComposedBodies {
+    let mut bodies = ComposedBodies::default();
+    let mut spent = 0.0_f64;
+    for lesson in selected {
+        let (body, charged) = compose_lesson_body_charged(
+            lesson,
+            llm_target,
+            (cap_usd - spent).max(0.0),
+            agent_root,
+            share_personal,
+        )
+        .await;
+        spent += charged;
+        bodies.insert(&lesson.cluster_key, body);
+    }
+    bodies
 }
 
 /// Stage and commit one cycle over `raw` (the whole log as of now). Opens the
@@ -502,10 +550,12 @@ pub async fn compose(
 /// plan, and commits it. Then it removes the objects no ref names
 /// ([`retention::collect_objects`]). Reads no log.
 ///
-/// `composed_for` is the cluster key `body` was composed for (see
-/// `gate_at_commit`). `held` (DRM-115) keeps `LESSONS.md` as it is: the plan
-/// writes and unlinks no lesson, and pins what the held file cites
-/// ([`plan::plan_cycle_with`]).
+/// The plan writes up to `max_lessons` lessons (DMD-145). `bodies` holds the
+/// body composed for each cluster it was composed for; each is gated against
+/// the plan's selection (`gate_at_commit`), and a selected cluster with no
+/// composed body gets the deterministic one. `held` (DRM-115) keeps
+/// `LESSONS.md` as it is: the plan writes and unlinks no lesson, and pins what
+/// the held file cites ([`plan::plan_cycle_with`]).
 #[allow(clippy::too_many_arguments)]
 pub fn commit(
     agent_root: &AgentRoot,
@@ -513,8 +563,8 @@ pub fn commit(
     now_sec: i64,
     cycle_date: &str,
     raw: &[episodic::RawLine],
-    composed_for: Option<&str>,
-    body: LessonBodySource,
+    max_lessons: usize,
+    bodies: &ComposedBodies,
     held: bool,
 ) -> Result<DecayResult, DreamCycleError> {
     // One plan holds both filesystem phases' outputs, in one stage
@@ -549,9 +599,14 @@ pub fn commit(
                 Err(e) => retention::warn_skipped(&e, "autosnap retention skipped; no ref pruned"),
             }
             let prior = stage.read(&agent_root.lessons_md()).map_err(WalError::Io)?;
-            let plan = plan::plan_cycle_with(raw, prior.as_deref(), now_sec, held, |selected| {
-                gate_at_commit(body, composed_for, selected)
-            })
+            let plan = plan::plan_cycle_with(
+                raw,
+                prior.as_deref(),
+                now_sec,
+                max_lessons,
+                held,
+                |selected| body_at_commit(bodies, selected),
+            )
             .map_err(LessonPhaseError::from)?;
             // DMD-127: the lesson history line commits with `LESSONS.md`.
             crate::report::stage_history(stage, &plan, now_sec, CycleKind::Dream)
@@ -573,6 +628,19 @@ pub fn commit(
         retention::warn_skipped(&e, "autosnap object collection skipped");
     }
     Ok(plan.decay_result())
+}
+
+/// The body the commit writes for `selected`: the one composed for its
+/// cluster, gated (`gate_at_commit`), or the deterministic body when none was
+/// composed for it (DMD-145).
+pub(crate) fn body_at_commit(
+    bodies: &ComposedBodies,
+    selected: &SelectedLesson,
+) -> LessonBodySource {
+    match bodies.get(&selected.cluster_key) {
+        Some(body) => gate_at_commit(body.clone(), Some(&selected.cluster_key), selected),
+        None => LessonBodySource::Deterministic,
+    }
 }
 
 /// BZR-1241: the citation gate, re-run against the commit plan's selection.
@@ -606,6 +674,21 @@ pub(crate) fn gate_at_commit(
     LessonBodySource::Deterministic
 }
 
+/// [`compose_lesson_body_charged`] without the charge: the seam the tests
+/// drive one lesson through.
+#[cfg(test)]
+async fn compose_lesson_body<B: LlmBackend>(
+    selected: &SelectedLesson,
+    llm_target: Option<(&B, &str)>,
+    cap_usd: f64,
+    agent_root: &AgentRoot,
+    share_personal: bool,
+) -> LessonBodySource {
+    compose_lesson_body_charged(selected, llm_target, cap_usd, agent_root, share_personal)
+        .await
+        .0
+}
+
 /// Compose the lesson body. **Infallible by construction** — every LLM failure
 /// mode resolves to [`LessonBodySource::Deterministic`], so a model outage can
 /// never abort a cycle or leave `LESSONS.md` unwritten.
@@ -624,18 +707,23 @@ pub(crate) fn gate_at_commit(
 /// cluster-only and can never carry them by construction) and *before*
 /// [`llm::estimate_prompt_cost`] (so the cost cap prices the string that is
 /// actually about to be sent, not a shorter one).
-async fn compose_lesson_body<B: LlmBackend>(
+///
+/// Returns the body and the estimate it charged to the cap: the call's
+/// estimated USD when the model was called, whatever it answered, and 0 when
+/// it was not, so [`compose_lesson_bodies`] can hold a cycle of several
+/// lessons to one cap (DMD-145).
+async fn compose_lesson_body_charged<B: LlmBackend>(
     selected: &SelectedLesson,
     llm_target: Option<(&B, &str)>,
     cap_usd: f64,
     agent_root: &AgentRoot,
     share_personal: bool,
-) -> LessonBodySource {
+) -> (LessonBodySource, f64) {
     let Some((backend, model)) = llm_target else {
         // No backend, no request, nothing to consent to — `personal/` is not
         // read on this arm even with the flag set. `--no-llm --share-personal`
         // is a legal combination that discloses nothing.
-        return LessonBodySource::Deterministic;
+        return (LessonBodySource::Deterministic, 0.0);
     };
 
     let mut prompt = llm::build_lesson_prompt(&selected.cluster_key, &selected.events);
@@ -677,7 +765,7 @@ async fn compose_lesson_body<B: LlmBackend>(
             "no published rate for this model, so its cost estimate exceeds cap by \
              default; writing the deterministic body"
         );
-        return LessonBodySource::Deterministic;
+        return (LessonBodySource::Deterministic, 0.0);
     };
     if llm::exceeds_cap(&estimate, cap_usd) {
         // `input_tokens` rides along because the two causes of a breach have
@@ -691,10 +779,11 @@ async fn compose_lesson_body<B: LlmBackend>(
             "cost estimate exceeds cap; skipping the model call and writing the \
              deterministic body"
         );
-        return LessonBodySource::Deterministic;
+        return (LessonBodySource::Deterministic, 0.0);
     }
 
-    match llm::complete_with_retries(backend, model, &prompt).await {
+    let charged = estimate.estimated_usd;
+    let body = match llm::complete_with_retries(backend, model, &prompt).await {
         // Trim only the envelope whitespace; the prose itself is the model's.
         Ok(completion) => compose_from_completion(selected, completion.text.trim()),
         Err(e) => {
@@ -705,7 +794,8 @@ async fn compose_lesson_body<B: LlmBackend>(
             );
             LessonBodySource::Deterministic
         }
-    }
+    };
+    (body, charged)
 }
 
 /// Gate one completion on its citation trailer (AILAB-200).
@@ -1008,63 +1098,53 @@ async fn preview_phases(
     no_llm: bool,
     share_personal: bool,
 ) -> Result<DryPreview, DreamCycleError> {
-    let Some(selected) = consolidation::preview_select_lesson(agent_root, now_sec)? else {
+    // `--dry --no-llm` reads no config: the limit is the default, as the
+    // cap is never consulted on that arm.
+    let config = if no_llm {
+        crate::config::Config::default()
+    } else {
+        load_config_or_default(agent_root)
+    };
+    let selected =
+        consolidation::preview_select_lessons(agent_root, now_sec, config.lesson_cluster_limit())?;
+    if selected.is_empty() {
         // Nothing promotes. The write path would unlink a stale LESSONS.md here;
         // a preview reports the intent and leaves the file alone.
         return Ok(DryPreview {
             lessons_markdown: None,
         });
-    };
+    }
 
-    let body = if no_llm {
-        // Turbofish only names the type the `None` needs; no client is built.
-        // The cap is never consulted on this arm — `None` returns deterministic
-        // before the estimate — so `--dry --no-llm` still reads no config.
-        compose_lesson_body::<llm::GenaiBackend>(
-            &selected,
-            None,
-            crate::config::Config::default().cost_cap_usd,
-            agent_root,
-            false,
-        )
-        .await
+    // The preview spends real money on the same terms as the write path, so it
+    // is gated by the same `cost_cap_usd`: an over-cap `--dry` renders the
+    // deterministic body it is previewing.
+    let backend = if no_llm {
+        None
     } else {
-        // A broken config.toml must not fail a preview that would otherwise
-        // render deterministically — degrade to defaults and say so.
-        let config = crate::config::load_config(agent_root.project_root()).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "config load failed; using defaults for the preview LLM phase");
-            crate::config::Config::default()
-        });
-        match llm::resolve_backend(&config) {
-            // The preview spends real money on the same terms as the write path,
-            // so it is gated by the same `cost_cap_usd` — an over-cap `--dry`
-            // renders the deterministic body it is previewing.
-            Some(backend) => {
-                compose_lesson_body(
-                    &selected,
-                    Some((&backend, config.model.as_str())),
-                    config.cost_cap_usd,
-                    agent_root,
-                    share_personal,
-                )
-                .await
-            }
-            None => {
-                compose_lesson_body::<llm::GenaiBackend>(
-                    &selected,
-                    None,
-                    config.cost_cap_usd,
-                    agent_root,
-                    false,
-                )
-                .await
-            }
+        llm::resolve_backend(&config)
+    };
+    let bodies = match &backend {
+        Some(backend) => {
+            compose_lesson_bodies(
+                &selected,
+                Some((backend, config.model.as_str())),
+                config.cost_cap_usd,
+                agent_root,
+                share_personal,
+            )
+            .await
         }
+        None => ComposedBodies::default(),
     };
 
-    let lessons_file = consolidation::lessons_file_from_selected(now_sec, &selected, body);
+    let doc = consolidation::lessons_doc_from_selected(now_sec, &selected, |s| {
+        bodies
+            .get(&s.cluster_key)
+            .cloned()
+            .unwrap_or(LessonBodySource::Deterministic)
+    });
     Ok(DryPreview {
-        lessons_markdown: Some(crate::lessons::render_lessons_file(&lessons_file)),
+        lessons_markdown: Some(crate::lessons::render_lessons_doc(&doc)),
     })
 }
 
@@ -2795,5 +2875,194 @@ mod tests {
 
         let err = ensure_not_in_progress(&root).unwrap_err();
         assert!(matches!(err, DreamCycleError::InProgress));
+    }
+
+    // ── DMD-145: several lessons per cycle ──────────────────────────────────
+
+    /// Three `rust::eh` members (FA0..FA2) and three `go::fmt` members
+    /// (FB0..FB2) with lower pain, so `rust::eh` ranks first.
+    fn two_cluster_events() -> Vec<dreamd_protocol::AgentLearning> {
+        let mut events: Vec<_> = ["FA0", "FA1", "FA2"]
+            .iter()
+            .map(|t| gate_member(t))
+            .collect();
+        for tail in ["FB0", "FB1", "FB2"] {
+            let mut e = gate_member(tail);
+            e.skill_action = "go::fmt".to_string();
+            e.pain = 3.0;
+            events.push(e);
+        }
+        events
+    }
+
+    fn write_project_config(root: &AgentRoot, toml: &str) {
+        fs::write(root.dreamd_dir().join("config.toml"), toml).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cycle_with_lesson_clusters_two_writes_a_lesson_per_cluster() {
+        let (_dir, root) = store_with(&two_cluster_events());
+        write_project_config(&root, "lesson_clusters = 2\n");
+
+        run_deterministic(&root).await;
+
+        let doc = crate::lessons::read_lessons_doc(&root.lessons_md()).expect("LESSONS.md reads");
+        assert_eq!(
+            doc.cluster_keys().collect::<Vec<_>>(),
+            vec!["rust::eh", "go::fmt"],
+            "one section per lesson cluster, top first"
+        );
+        let mut pinned = pinned_ids(&root);
+        pinned.sort();
+        let mut exemplars: Vec<String> = doc
+            .sections
+            .iter()
+            .map(|f| f.lessons[0].id.clone())
+            .collect();
+        exemplars.sort();
+        assert_eq!(pinned, exemplars, "each section's exemplar is pinned");
+
+        // The ledger holds each section's edges, and nothing is missing.
+        let report = crate::provenance::verify(&root).expect("verify");
+        assert!(report.missing.is_empty(), "missing: {:?}", report.missing);
+        assert!(report.orphans.is_empty(), "orphans: {:?}", report.orphans);
+
+        // DMD-127 history: both clusters started.
+        let history = crate::report::read_history(&root).expect("history");
+        let started: Vec<&str> = history
+            .iter()
+            .filter(|l| l.change == crate::report::Change::Started)
+            .map(|l| l.cluster_key.as_str())
+            .collect();
+        assert_eq!(started, vec!["go::fmt", "rust::eh"]);
+
+        // The notices name both copies and every pin.
+        let notices = cycle_notices(&root, true, None, KeyHolder::Command, None);
+        assert_eq!(
+            notices,
+            vec![
+                copy_notice(&doc.sections[0].lessons[0].id),
+                copy_notice(&doc.sections[1].lessons[0].id),
+                pin_notice(&doc.citations()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_default_config_still_writes_one_lesson() {
+        let (_dir, root) = store_with(&two_cluster_events());
+
+        run_deterministic(&root).await;
+
+        let doc = crate::lessons::read_lessons_doc(&root.lessons_md()).expect("LESSONS.md reads");
+        assert_eq!(doc.cluster_keys().collect::<Vec<_>>(), vec!["rust::eh"]);
+        // A one-lesson file is still a one-cluster LESSONS.md.
+        crate::lessons::read_lessons_file(&root.lessons_md()).expect("one-cluster reader");
+    }
+
+    #[tokio::test]
+    async fn a_later_cycle_with_fewer_clusters_ends_the_lessons_that_left() {
+        let (_dir, root) = store_with(&two_cluster_events());
+        write_project_config(&root, "lesson_clusters = 2\n");
+        run_deterministic(&root).await;
+
+        write_project_config(&root, "lesson_clusters = 1\n");
+        run_filesystem_phases(
+            &root,
+            writer_lock(&root).ledger(),
+            NOW_SEC + 60,
+            &cycle_date_from_now_sec(NOW_SEC + 60),
+            true,
+            false,
+            false,
+        )
+        .await
+        .expect("second cycle");
+
+        let doc = crate::lessons::read_lessons_doc(&root.lessons_md()).unwrap();
+        assert_eq!(doc.cluster_keys().collect::<Vec<_>>(), vec!["rust::eh"]);
+        let ended: Vec<String> = crate::report::read_history(&root)
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.change == crate::report::Change::Ended)
+            .map(|l| l.cluster_key)
+            .collect();
+        assert_eq!(ended, vec!["go::fmt".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn the_cost_cap_holds_over_every_lesson_of_the_cycle() {
+        let events = two_cluster_events();
+        let (_dir, root) = store_with(&events);
+        let selected = select(
+            &episodic::raw_lines(&fs::read(root.episodic_jsonl()).unwrap()),
+            NOW_SEC,
+            2,
+        );
+        assert_eq!(selected.len(), 2, "precondition: two lessons");
+        let model = "claude-haiku-4-5";
+        let estimate = |s: &SelectedLesson| {
+            llm::estimate_prompt_cost(model, &llm::build_lesson_prompt(&s.cluster_key, &s.events))
+                .expect("priced model")
+                .estimated_usd
+        };
+        let (first, second) = (estimate(&selected[0]), estimate(&selected[1]));
+        let first_ids: Vec<&str> = selected[0].events.iter().map(|e| e.id.as_str()).collect();
+        let fake =
+            crate::llm::fake::FakeLlm::ok(&format!("{COMPOSED}\n\ncitations: {}", first_ids[0]));
+
+        // Room for the first call, not for both.
+        let cap = first + second / 2.0;
+        let bodies =
+            compose_lesson_bodies(&selected, Some((&fake, model)), cap, &root, false).await;
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            1,
+            "the second call would pass the cap"
+        );
+        assert!(matches!(
+            bodies.get("rust::eh"),
+            Some(LessonBodySource::Llm { .. })
+        ));
+        assert_eq!(
+            bodies.get("go::fmt"),
+            Some(&LessonBodySource::Deterministic)
+        );
+
+        // Room for both.
+        let fake =
+            crate::llm::fake::FakeLlm::ok(&format!("{COMPOSED}\n\ncitations: {}", first_ids[0]));
+        compose_lesson_bodies(
+            &selected,
+            Some((&fake, model)),
+            first + second,
+            &root,
+            false,
+        )
+        .await;
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_body_is_written_only_for_the_cluster_it_was_composed_for() {
+        let selected = commit_selection();
+        let body = LessonBodySource::Llm {
+            content: "composed".to_string(),
+            prompt_version: crate::llm::VERSIONED_PROMPT_ID.to_string(),
+            citations: vec![selected.events[0].id.as_str().to_string()],
+        };
+        assert_eq!(
+            body_at_commit(&ComposedBodies::single("rust::eh", body.clone()), &selected),
+            body
+        );
+        assert_eq!(
+            body_at_commit(&ComposedBodies::single("go::fmt", body), &selected),
+            LessonBodySource::Deterministic,
+            "a body composed for another cluster is not written"
+        );
+        assert_eq!(
+            body_at_commit(&ComposedBodies::default(), &selected),
+            LessonBodySource::Deterministic
+        );
     }
 }

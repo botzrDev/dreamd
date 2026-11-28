@@ -273,7 +273,7 @@ fn scrubbed_object(
             match &plan.lessons {
                 LessonsChange::Keep => out.push((path, bytes)),
                 LessonsChange::Write(file) => {
-                    out.push((path, lessons::render_lessons_file(file).into_bytes()))
+                    out.push((path, lessons::render_lessons_doc(file).into_bytes()))
                 }
                 LessonsChange::Unlink => {}
             }

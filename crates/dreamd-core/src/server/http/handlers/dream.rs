@@ -223,6 +223,7 @@ async fn dispatch_cycle(
     match supervisor
         .try_send(MemoryCoordinatorMsg::PrepareCycle {
             now_sec,
+            max_lessons: dream_cycle::lesson_limit(&agent_root),
             response_tx: tx,
         })
         .await
@@ -248,23 +249,17 @@ async fn dispatch_cycle(
             ))
         }
     };
-    let body = if held {
+    let bodies = if held {
         // The file is kept, so a body would be thrown away; make no call.
-        crate::consolidation::LessonBodySource::Deterministic
+        crate::consolidation::ComposedBodies::default()
     } else {
-        dream_cycle::compose(
-            &agent_root,
-            prepared.selected.as_ref(),
-            no_llm,
-            share_personal,
-        )
-        .await
+        dream_cycle::compose(&agent_root, &prepared.selected, no_llm, share_personal).await
     };
     let (tx, rx) = oneshot::channel();
     let commit = MemoryCoordinatorMsg::CommitCycle {
         ticket: prepared.ticket,
         cycle_date,
-        body,
+        bodies,
         held,
         response_tx: tx,
     };

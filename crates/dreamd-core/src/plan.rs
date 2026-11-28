@@ -18,7 +18,7 @@ use crate::consolidation::{
 use crate::decay::{self, DecayResult};
 use crate::episodic::{self, RawLine};
 use crate::forget::{ForgetError, LessonEffect};
-use crate::lessons::{self, LessonsFile};
+use crate::lessons::{self, LessonsDoc, LessonsFile};
 use crate::provenance::{self, Kind};
 
 /// What an operation does to `semantic/LESSONS.md`.
@@ -26,8 +26,8 @@ use crate::provenance::{self, Kind};
 pub enum LessonsChange {
     /// Leave the file as it is, present or absent.
     Keep,
-    /// Write this file.
-    Write(LessonsFile),
+    /// Write this document: one section per lesson cluster (DMD-145).
+    Write(LessonsDoc),
     /// Remove the file. Planned only when a prior file exists.
     Unlink,
 }
@@ -67,31 +67,34 @@ pub(crate) fn records(raw: &[RawLine]) -> Vec<AgentLearning> {
     raw.iter().filter_map(|line| line.parsed.clone()).collect()
 }
 
-/// [`plan_cycle_with`] with `body` fixed in advance.
+/// [`plan_cycle_with`] with one lesson and `body` fixed in advance.
 pub fn plan_cycle(
     raw: &[RawLine],
     prior_lessons: Option<&[u8]>,
     now_sec: i64,
     body: LessonBodySource,
 ) -> Result<CyclePlan, ConsolidationError> {
-    plan_cycle_with(raw, prior_lessons, now_sec, false, |_| body)
+    plan_cycle_with(raw, prior_lessons, now_sec, 1, false, |_| body.clone())
 }
 
 /// Plan one dream cycle over `raw` at `now_sec`.
 ///
 /// - The recurrence sidecar is recounted, except for a log with no records,
 ///   which leaves it alone.
-/// - The top promoted cluster gets `LESSONS.md` with the body `body` returns.
-///   `body` is called once, with the plan's own selection, and only when
-///   something promotes, so a caller can check a body composed earlier against
-///   what the plan selects (BZR-1241). Its result is trusted as given. With
-///   nothing promoted, a prior file is unlinked (AILAB-699) and an absent one
-///   stays absent. `prior_lessons` is only tested for presence, never parsed,
-///   so a corrupt prior file does not fail the cycle.
-/// - The ids to pin and the ledger edges come from the *rendered* file parsed
-///   back, so they name what the `LESSONS.md` on disk names. Every body
-///   round-trips (BZR-1533). A rendered file that still does not parse, through
-///   a frontmatter value, fails the plan with [`ConsolidationError::Lessons`].
+/// - Up to `max_lessons` promoted clusters ([`consolidation::select_lessons`],
+///   DMD-145) get a section of `LESSONS.md` each, top first, with the body
+///   `body` returns for it. `body` is called once per selection, in that
+///   order, and only when something promotes, so a caller can check bodies
+///   composed earlier against what the plan selects (BZR-1241). Its result is
+///   trusted as given. With nothing promoted, a prior file is unlinked
+///   (AILAB-699) and an absent one stays absent. `prior_lessons` is only
+///   tested for presence, never parsed, so a corrupt prior file does not fail
+///   the cycle.
+/// - The ids to pin and the ledger edges come from the *rendered* document
+///   parsed back, so they name what the `LESSONS.md` on disk names. Every body
+///   round-trips (BZR-1533). A rendered document that still does not parse,
+///   through a frontmatter value, fails the plan with
+///   [`ConsolidationError::Lessons`].
 /// - Every unpinned cited record is pinned; no pin is ever cleared.
 /// - Decay drops old records that are neither pinned nor pinned by this plan.
 ///
@@ -106,8 +109,9 @@ pub fn plan_cycle_with(
     raw: &[RawLine],
     prior_lessons: Option<&[u8]>,
     now_sec: i64,
+    max_lessons: usize,
     held: bool,
-    body: impl FnOnce(&SelectedLesson) -> LessonBodySource,
+    body: impl FnMut(&SelectedLesson) -> LessonBodySource,
 ) -> Result<CyclePlan, ConsolidationError> {
     let records = records(raw);
     let promoted = consolidation::compute_promoted_clusters(&records, now_sec);
@@ -117,31 +121,32 @@ pub fn plan_cycle_with(
     } else {
         Some(consolidation::sidecar_bytes(&promoted)?)
     };
-    let (lessons, pins, edges) = match consolidation::select_lesson(&promoted, now_sec) {
+    let selected = consolidation::select_lessons(&promoted, now_sec, max_lessons);
+    let (lessons, pins, edges) = if held {
         // DRM-115: the user's bytes stay; pin and list what they cite.
-        _ if held => match prior_lessons
+        match prior_lessons
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .and_then(|text| lessons::parse_lessons_file(text).ok())
+            .and_then(|text| lessons::parse_lessons_doc(text).ok())
         {
-            Some(file) => {
-                let pins = consolidation::cited_pins(raw, &file);
-                let edges = provenance::lesson_edges(&file, listed(&promoted, &file.cluster_key));
+            Some(doc) => {
+                let pins = consolidation::cited_pins(raw, &doc);
+                let edges = doc_edges(&doc, &promoted);
                 (LessonsChange::Keep, pins, edges)
             }
             None => (LessonsChange::Keep, HashMap::new(), Vec::new()),
-        },
-        Some(selected) => {
-            let body = body(&selected);
-            let file = consolidation::lessons_file_from_selected(now_sec, &selected, body);
-            let cited = lessons::parse_lessons_file(&lessons::render_lessons_file(&file))
-                .map_err(ConsolidationError::Lessons)?;
-            let pins = consolidation::cited_pins(raw, &cited);
-            let edges = provenance::lesson_edges(&cited, listed(&promoted, &cited.cluster_key));
-            (LessonsChange::Write(file), pins, edges)
         }
+    } else if !selected.is_empty() {
+        let doc = consolidation::lessons_doc_from_selected(now_sec, &selected, body);
+        let cited = lessons::parse_lessons_doc(&lessons::render_lessons_doc(&doc))
+            .map_err(ConsolidationError::Lessons)?;
+        let pins = consolidation::cited_pins(raw, &cited);
+        let edges = doc_edges(&cited, &promoted);
+        (LessonsChange::Write(doc), pins, edges)
+    } else if prior_lessons.is_some() {
         // AILAB-699: nothing promotes, so a prior lesson retires. Pins stay.
-        None if prior_lessons.is_some() => (LessonsChange::Unlink, HashMap::new(), Vec::new()),
-        None => (LessonsChange::Keep, HashMap::new(), Vec::new()),
+        (LessonsChange::Unlink, HashMap::new(), Vec::new())
+    } else {
+        (LessonsChange::Keep, HashMap::new(), Vec::new())
     };
     let decay = decay::plan_decay(raw, &pins, now_sec);
     let log = if pins.is_empty() && decay.drops.is_empty() {
@@ -160,21 +165,31 @@ pub fn plan_cycle_with(
     })
 }
 
+/// The ledger edges of `doc`: each section's [`provenance::lesson_edges`], in
+/// section order.
+fn doc_edges(doc: &LessonsDoc, promoted: &[PromotedCluster]) -> Vec<(Kind, String, String)> {
+    doc.sections
+        .iter()
+        .flat_map(|file| provenance::lesson_edges(file, listed(promoted, &file.cluster_key)))
+        .collect()
+}
+
 /// Plan forgetting `id`. `id` must be a record in `raw`; `forget::cascade`
 /// checks that before it opens a stage.
 ///
 /// Every line with `id` leaves the log, and no other line changes. The
 /// sidecar is recounted from the remaining records, `{"clusters":[]}` for an
 /// empty log. The prior `LESSONS.md` is parsed, and either a UTF-8 or a parse
-/// error is [`ForgetError::Lessons`]. `classify_lessons` decides, with the
-/// `skill_action` of `id`'s parsed line in `raw`:
+/// error is [`ForgetError::Lessons`]. `classify_lessons` decides for each
+/// section ([`forget_in_doc`], DMD-145), with the `skill_action` of `id`'s
+/// parsed line in `raw`; the file is unlinked once no section is left:
 /// - `id` is a lesson's exemplar, or the lesson is model-written and `id` is
-///   one of its citations or in its cluster (DRM-114): the file is unlinked,
-///   and no edges;
-/// - `id` is a deterministic lesson's other citation: it is dropped from
-///   `citations`, `last_updated` becomes `now_sec`, and the edges come from
-///   the new file;
-/// - otherwise the file stays, and the edges come from it.
+///   one of its citations or in its cluster (DRM-114): the section leaves,
+///   with its edges;
+/// - `id` is a deterministic lesson's other citation: it is dropped from the
+///   section's `citations`, its `last_updated` becomes `now_sec`, and its
+///   edges come from the new section;
+/// - otherwise the section stays, and its edges come from it.
 ///
 /// Nothing decays and no lesson is re-selected.
 pub fn plan_forget(
@@ -204,31 +219,17 @@ pub fn plan_forget(
             let text = String::from_utf8(bytes.to_vec()).map_err(|e| {
                 ForgetError::Lessons(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
             })?;
-            let mut file = lessons::parse_lessons_file(&text).map_err(ForgetError::Lessons)?;
-            match classify_lessons(&file, id.as_str(), skill_action) {
-                LessonEffect::Untouched => {
-                    let edges =
-                        provenance::lesson_edges(&file, listed(&promoted, &file.cluster_key));
-                    (LessonsChange::Keep, LessonEffect::Untouched, edges)
-                }
-                // The body is the forgotten event's content, or a model's prose
-                // over its cluster; there is nothing to keep.
-                LessonEffect::Unlinked => {
-                    (LessonsChange::Unlink, LessonEffect::Unlinked, Vec::new())
-                }
-                LessonEffect::CitationDropped => {
-                    file.citations.retain(|c| c != id.as_str());
-                    file.last_updated =
-                        DateTime::from_timestamp(now_sec, 0).unwrap_or(DateTime::UNIX_EPOCH);
-                    let edges =
-                        provenance::lesson_edges(&file, listed(&promoted, &file.cluster_key));
-                    (
-                        LessonsChange::Write(file),
-                        LessonEffect::CitationDropped,
-                        edges,
-                    )
-                }
-            }
+            let doc = lessons::parse_lessons_doc(&text).map_err(ForgetError::Lessons)?;
+            let (effect, kept) = forget_in_doc(&doc, id.as_str(), skill_action, now_sec);
+            let edges = doc_edges(&kept, &promoted);
+            let lessons = match effect {
+                LessonEffect::Untouched => LessonsChange::Keep,
+                // Every section was the forgotten event's content, or a
+                // model's prose over its cluster; there is nothing to keep.
+                _ if kept.sections.is_empty() => LessonsChange::Unlink,
+                _ => LessonsChange::Write(kept),
+            };
+            (lessons, effect, edges)
         }
     };
 
@@ -244,6 +245,39 @@ pub fn plan_forget(
         },
         effect,
     ))
+}
+
+/// What forgetting `id` does to each section of `doc` (DMD-145), and the
+/// document left after it. A section [`classify_lessons`] finds `Unlinked`
+/// leaves the document; a `CitationDropped` one loses the citation and takes
+/// `now_sec` as `last_updated`; the rest stay as they are. The effect is the
+/// strongest over the sections: `Unlinked`, then `CitationDropped`, then
+/// `Untouched`.
+pub(crate) fn forget_in_doc(
+    doc: &LessonsDoc,
+    id: &str,
+    skill_action: Option<&str>,
+    now_sec: i64,
+) -> (LessonEffect, LessonsDoc) {
+    let mut effect = LessonEffect::Untouched;
+    let mut kept = LessonsDoc::default();
+    for file in &doc.sections {
+        match classify_lessons(file, id, skill_action) {
+            LessonEffect::Untouched => kept.sections.push(file.clone()),
+            LessonEffect::Unlinked => effect = LessonEffect::Unlinked,
+            LessonEffect::CitationDropped => {
+                let mut file = file.clone();
+                file.citations.retain(|c| c != id);
+                file.last_updated =
+                    DateTime::from_timestamp(now_sec, 0).unwrap_or(DateTime::UNIX_EPOCH);
+                kept.sections.push(file);
+                if effect == LessonEffect::Untouched {
+                    effect = LessonEffect::CitationDropped;
+                }
+            }
+        }
+    }
+    (effect, kept)
 }
 
 /// What forgetting the event `id`, whose `skill_action` is `skill_action`,
@@ -413,7 +447,12 @@ mod tests {
                 archived: Vec::new(),
                 decayed_ids: Vec::new(),
                 kept_count: 4,
-                lessons: LessonsChange::Write(lessons_file("rust::eh", '3', &['3'], NOW)),
+                lessons: LessonsChange::Write(LessonsDoc::single(lessons_file(
+                    "rust::eh",
+                    '3',
+                    &['3'],
+                    NOW
+                ))),
                 sidecar: Some(consolidation::sidecar_bytes(&promoted).unwrap()),
                 edges: vec![citation('3', '3'), recurrence('3', "rust::eh")],
             }
@@ -507,7 +546,12 @@ mod tests {
         assert_eq!(plan.log, None);
         assert_eq!(
             plan.lessons,
-            LessonsChange::Write(lessons_file("rust::eh", '3', &['3'], NOW))
+            LessonsChange::Write(LessonsDoc::single(lessons_file(
+                "rust::eh",
+                '3',
+                &['3'],
+                NOW
+            )))
         );
         assert!(plan.archived.is_empty());
     }
@@ -611,7 +655,12 @@ mod tests {
                 archived: Vec::new(),
                 decayed_ids: Vec::new(),
                 kept_count: 4,
-                lessons: LessonsChange::Write(lessons_file("rust::eh", 'X', &['X'], NOW)),
+                lessons: LessonsChange::Write(LessonsDoc::single(lessons_file(
+                    "rust::eh",
+                    'X',
+                    &['X'],
+                    NOW
+                ))),
                 sidecar: Some(consolidation::sidecar_bytes(&promoted).unwrap()),
                 edges: vec![citation('X', 'X'), recurrence('X', "rust::eh")],
             }
@@ -768,9 +817,10 @@ mod tests {
             plan.edges,
             vec![citation('3', '3'), recurrence('3', "rust::eh")]
         );
-        let LessonsChange::Write(file) = &plan.lessons else {
+        let LessonsChange::Write(doc) = &plan.lessons else {
             panic!("a promoting cycle writes LESSONS.md: {:?}", plan.lessons);
         };
+        let file = &doc.sections[0];
         assert_eq!(file.lessons.len(), 1, "the plan writes the file it built");
         assert_eq!(file.lessons[0].content, body);
     }
@@ -785,9 +835,10 @@ mod tests {
 
         let plan = plan_cycle(&raw, None, NOW, llm(body, &['3'])).unwrap();
 
-        let LessonsChange::Write(file) = &plan.lessons else {
+        let LessonsChange::Write(doc) = &plan.lessons else {
             panic!("a promoting cycle writes LESSONS.md: {:?}", plan.lessons);
         };
+        let file = &doc.sections[0];
         assert_eq!(file.lessons.len(), 1);
         assert_eq!(file.lessons[0].content, body);
         assert_eq!(
@@ -852,7 +903,7 @@ mod tests {
         };
         let prior = lessons::render_lessons_file(&held);
 
-        let plan = plan_cycle_with(&raw, Some(prior.as_bytes()), NOW, true, never).unwrap();
+        let plan = plan_cycle_with(&raw, Some(prior.as_bytes()), NOW, 1, true, never).unwrap();
         assert_eq!(
             plan,
             CyclePlan {
@@ -873,7 +924,7 @@ mod tests {
 
         // A held file that does not parse: kept, with no pins and no edges.
         let unparseable: &[u8] = &[0xff, 0xfe, b'-', b'-', b'-'];
-        let plan = plan_cycle_with(&raw, Some(unparseable), NOW, true, never).unwrap();
+        let plan = plan_cycle_with(&raw, Some(unparseable), NOW, 1, true, never).unwrap();
         assert_eq!(plan.lessons, LessonsChange::Keep);
         assert_eq!(plan.log, None, "no pins");
         assert_eq!(plan.edges, Vec::new());
@@ -881,7 +932,7 @@ mod tests {
         // Nothing promotes: the held file is kept, not unlinked.
         let lone = vec![event('1', "rust::eh", 1, 5.0, false)];
         let raw = episodic::raw_lines(&log(&lone));
-        let plan = plan_cycle_with(&raw, Some(prior.as_bytes()), NOW, true, never).unwrap();
+        let plan = plan_cycle_with(&raw, Some(prior.as_bytes()), NOW, 1, true, never).unwrap();
         assert_eq!(plan.lessons, LessonsChange::Keep);
     }
 
@@ -896,7 +947,7 @@ mod tests {
         .expect("the log promotes");
 
         let mut seen = None;
-        let plan = plan_cycle_with(&raw, None, NOW, false, |selected| {
+        let plan = plan_cycle_with(&raw, None, NOW, 1, false, |selected| {
             seen = Some((
                 selected.cluster_key.clone(),
                 selected.exemplar_id.clone(),
@@ -917,9 +968,10 @@ mod tests {
             )),
             "the body is asked for with the plan's own selection"
         );
-        let LessonsChange::Write(file) = &plan.lessons else {
+        let LessonsChange::Write(doc) = &plan.lessons else {
             panic!("a promoting cycle writes LESSONS.md: {:?}", plan.lessons);
         };
+        let file = &doc.sections[0];
         assert_eq!(file.prompt_version, "test/v1");
         assert_eq!(file.lessons[0].content, "composed for the plan's selection");
         assert_eq!(
@@ -929,10 +981,219 @@ mod tests {
 
         // Nothing promotes: the body is never asked for.
         let raw = episodic::raw_lines(&log(&[event('Z', "go::other", 1, 5.0, false)]));
-        let plan = plan_cycle_with(&raw, None, NOW, false, |_| {
+        let plan = plan_cycle_with(&raw, None, NOW, 1, false, |_| {
             panic!("the body is asked for only when something promotes")
         })
         .unwrap();
         assert_eq!(plan.lessons, LessonsChange::Keep);
+    }
+
+    // ── DMD-145: several lessons per cycle ──────────────────────────────────
+
+    /// `rust::eh` (exemplar `3`) and `go::fmt` (exemplar `6`) both promote;
+    /// `rust::eh` ranks first.
+    fn two_promoting() -> Vec<AgentLearning> {
+        let mut events = promoting();
+        events.push(event('4', "go::fmt", 1, 4.0, false));
+        events.push(event('5', "go::fmt", 2, 4.0, false));
+        events.push(event('6', "go::fmt", 3, 8.0, false));
+        events
+    }
+
+    #[test]
+    fn plan_cycle_with_writes_a_section_per_lesson_and_pins_each_exemplar() {
+        let events = two_promoting();
+        let raw = episodic::raw_lines(&log(&events));
+        let promoted = consolidation::compute_promoted_clusters(&events, NOW);
+
+        let mut asked = Vec::new();
+        let plan = plan_cycle_with(&raw, None, NOW, 2, false, |selected| {
+            asked.push(selected.cluster_key.clone());
+            LessonBodySource::Deterministic
+        })
+        .unwrap();
+
+        assert_eq!(
+            asked,
+            vec!["rust::eh", "go::fmt"],
+            "one body per lesson, top first"
+        );
+        assert_eq!(
+            plan.lessons,
+            LessonsChange::Write(LessonsDoc {
+                sections: vec![
+                    lessons_file("rust::eh", '3', &['3'], NOW),
+                    lessons_file("go::fmt", '6', &['6'], NOW),
+                ],
+            })
+        );
+        assert_eq!(
+            plan.edges,
+            vec![
+                citation('3', '3'),
+                recurrence('3', "rust::eh"),
+                citation('6', '6'),
+                recurrence('6', "go::fmt"),
+            ]
+        );
+        assert_eq!(
+            plan.log,
+            Some(log(&[
+                events[0].clone(),
+                events[1].clone(),
+                pinned(&events[2]),
+                events[3].clone(),
+                events[4].clone(),
+                events[5].clone(),
+                pinned(&events[6]),
+            ]))
+        );
+        assert_eq!(
+            plan.sidecar,
+            Some(consolidation::sidecar_bytes(&promoted).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_limit_of_one_plans_what_plan_cycle_plans() {
+        let events = two_promoting();
+        let raw = episodic::raw_lines(&log(&events));
+        let one = plan_cycle_with(&raw, None, NOW, 1, false, |_| {
+            LessonBodySource::Deterministic
+        })
+        .unwrap();
+        assert_eq!(
+            one,
+            plan_cycle(&raw, None, NOW, LessonBodySource::Deterministic).unwrap()
+        );
+        assert_eq!(
+            one.lessons,
+            LessonsChange::Write(LessonsDoc::single(lessons_file(
+                "rust::eh",
+                '3',
+                &['3'],
+                NOW
+            )))
+        );
+    }
+
+    #[test]
+    fn a_held_doc_of_several_sections_pins_what_each_cites() {
+        let events = two_promoting();
+        let raw = episodic::raw_lines(&log(&events));
+        let held = LessonsDoc {
+            sections: vec![
+                lessons_file("rust::eh", '1', &['1'], NOW - DAY),
+                lessons_file("go::fmt", '4', &['4', '5'], NOW - DAY),
+            ],
+        };
+        let prior = lessons::render_lessons_doc(&held);
+
+        let plan = plan_cycle_with(&raw, Some(prior.as_bytes()), NOW, 2, true, |_| {
+            panic!("a held cycle composes nothing")
+        })
+        .unwrap();
+        assert_eq!(plan.lessons, LessonsChange::Keep);
+        assert_eq!(
+            plan.edges,
+            vec![
+                citation('1', '1'),
+                recurrence('1', "rust::eh"),
+                citation('4', '4'),
+                citation('5', '4'),
+                recurrence('4', "go::fmt"),
+            ]
+        );
+        let log_bytes = plan.log.expect("the cited records are pinned");
+        let pinned_ids: Vec<EventId> = episodic::raw_lines(&log_bytes)
+            .iter()
+            .filter_map(|l| l.parsed.as_ref())
+            .filter(|e| e.pinned)
+            .map(|e| e.id.clone())
+            .collect();
+        assert_eq!(pinned_ids, vec![eid('1'), eid('4'), eid('5')]);
+    }
+
+    #[test]
+    fn forgetting_one_sections_exemplar_removes_only_that_section() {
+        let events = two_promoting();
+        let raw = episodic::raw_lines(&log(&events));
+        let both = LessonsDoc {
+            sections: vec![
+                lessons_file("rust::eh", '3', &['3', '1'], NOW - DAY),
+                lessons_file("go::fmt", '6', &['6'], NOW - DAY),
+            ],
+        };
+        let prior = lessons::render_lessons_doc(&both);
+
+        // The exemplar of go::fmt: its section leaves, rust::eh's stays.
+        let (plan, effect) = plan_forget(&raw, Some(prior.as_bytes()), &eid('6'), NOW).unwrap();
+        assert_eq!(effect, LessonEffect::Unlinked);
+        assert_eq!(
+            plan.lessons,
+            LessonsChange::Write(LessonsDoc::single(both.sections[0].clone()))
+        );
+        assert!(
+            plan.edges
+                .iter()
+                .all(|(_, from, _)| *from != eid('6').to_string()),
+            "no edge names the forgotten event: {:?}",
+            plan.edges
+        );
+
+        // A deterministic section's other citation: dropped there, and the
+        // other section is as it was.
+        let (plan, effect) = plan_forget(&raw, Some(prior.as_bytes()), &eid('1'), NOW).unwrap();
+        assert_eq!(effect, LessonEffect::CitationDropped);
+        let LessonsChange::Write(doc) = &plan.lessons else {
+            panic!("a dropped citation rewrites LESSONS.md: {:?}", plan.lessons);
+        };
+        assert_eq!(doc.sections[0].citations, vec![eid('3').to_string()]);
+        assert_eq!(doc.sections[0].last_updated, at(NOW));
+        assert_eq!(doc.sections[1], both.sections[1]);
+
+        // An event in neither section: the file stays.
+        let (plan, effect) = plan_forget(&raw, Some(prior.as_bytes()), &eid('Z'), NOW).unwrap();
+        assert_eq!(effect, LessonEffect::Untouched);
+        assert_eq!(plan.lessons, LessonsChange::Keep);
+    }
+
+    #[test]
+    fn forgetting_the_last_sections_lesson_unlinks_the_file() {
+        let events = two_promoting();
+        let raw = episodic::raw_lines(&log(&events));
+        let model = |file: LessonsFile| LessonsFile {
+            prompt_version: "lesson-v1".to_string(),
+            ..file
+        };
+        // Both sections are model-written over clusters that hold '3' and '6'.
+        let prior = lessons::render_lessons_doc(&LessonsDoc {
+            sections: vec![
+                model(lessons_file("rust::eh", '3', &['3'], NOW - DAY)),
+                lessons_file("go::fmt", '6', &['6'], NOW - DAY),
+            ],
+        });
+        let (plan, _) = plan_forget(&raw, Some(prior.as_bytes()), &eid('1'), NOW).unwrap();
+        assert_eq!(
+            plan.lessons,
+            LessonsChange::Write(LessonsDoc::single(lessons_file(
+                "go::fmt",
+                '6',
+                &['6'],
+                NOW - DAY
+            ))),
+            "a model section leaves for any member of its cluster"
+        );
+
+        let one = lessons::render_lessons_doc(&LessonsDoc::single(lessons_file(
+            "go::fmt",
+            '6',
+            &['6'],
+            NOW - DAY,
+        )));
+        let (plan, effect) = plan_forget(&raw, Some(one.as_bytes()), &eid('6'), NOW).unwrap();
+        assert_eq!(effect, LessonEffect::Unlinked);
+        assert_eq!(plan.lessons, LessonsChange::Unlink);
+        assert_eq!(plan.edges, Vec::new());
     }
 }

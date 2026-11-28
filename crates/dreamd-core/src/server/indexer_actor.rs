@@ -68,7 +68,9 @@ pub const SEMANTIC_PASS_FILENAME: &str = "semantic_pass.json";
 pub struct SemanticPassRecord {
     /// `lesson.id`s dropped because the exemplar was not in the episodic log.
     pub skipped_lesson_ids: Vec<String>,
-    /// The clustering key of the LESSONS.md those lessons came from.
+    /// The clustering key of the LESSONS.md section those lessons came from.
+    /// With several sections (DMD-145), the keys of the sections that skipped
+    /// a lesson, joined by `, `, or of every section when none did.
     pub cluster_key: String,
     /// Lessons successfully added as `layer=semantic` documents.
     pub indexed: usize,
@@ -601,8 +603,8 @@ pub(crate) fn index_semantic_lessons(
     agent_root: &AgentRoot,
 ) -> Result<SemanticPassOutcome, IndexError> {
     let lessons_path = agent_root.lessons_md();
-    let lessons_file = match crate::lessons::read_lessons_file(&lessons_path) {
-        Ok(file) => file,
+    let lessons_doc = match crate::lessons::read_lessons_doc(&lessons_path) {
+        Ok(doc) => doc,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // An absent LESSONS.md means "zero lessons", not "skip the pass"
             // (AILAB-699). A no-promotion dream cycle *unlinks* the file — that
@@ -661,23 +663,36 @@ pub(crate) fn index_semantic_lessons(
     // built with struct-literal syntax at every return, and a `Vec` field would
     // break both (AILAB-700).
     let mut skipped_lesson_ids: Vec<String> = Vec::new();
-    for lesson in &lessons_file.lessons {
-        let Some(exemplar) = exemplars.get(lesson.id.as_str()) else {
-            tracing::warn!(
-                lesson_id = %lesson.id,
-                cluster_key = %lessons_file.cluster_key,
-                path = %lessons_path.display(),
-                "lesson exemplar is not in the episodic log; skipping the lesson \
-                 (indexing it without the exemplar's pain/importance would produce \
-                 a document that scores 0.0 and can never rank)"
-            );
-            outcome.skipped += 1;
-            skipped_lesson_ids.push(lesson.id.clone());
-            continue;
-        };
-        add_semantic_document(writer, fields, &lessons_file, lesson, exemplar)?;
-        outcome.indexed += 1;
+    let mut skipped_keys: Vec<&str> = Vec::new();
+    // One section per lesson cluster (DMD-145); each lesson is its own
+    // document, so recall ranks every cluster's lesson on its own.
+    for lessons_file in &lessons_doc.sections {
+        for lesson in &lessons_file.lessons {
+            let Some(exemplar) = exemplars.get(lesson.id.as_str()) else {
+                tracing::warn!(
+                    lesson_id = %lesson.id,
+                    cluster_key = %lessons_file.cluster_key,
+                    path = %lessons_path.display(),
+                    "lesson exemplar is not in the episodic log; skipping the lesson \
+                     (indexing it without the exemplar's pain/importance would produce \
+                     a document that scores 0.0 and can never rank)"
+                );
+                outcome.skipped += 1;
+                skipped_lesson_ids.push(lesson.id.clone());
+                if !skipped_keys.contains(&lessons_file.cluster_key.as_str()) {
+                    skipped_keys.push(&lessons_file.cluster_key);
+                }
+                continue;
+            };
+            add_semantic_document(writer, fields, lessons_file, lesson, exemplar)?;
+            outcome.indexed += 1;
+        }
     }
+    let cluster_key = if skipped_keys.is_empty() {
+        lessons_doc.cluster_keys().collect::<Vec<_>>().join(", ")
+    } else {
+        skipped_keys.join(", ")
+    };
 
     // Written on every full pass, including the zero-skip one: without that,
     // a store whose exemplars were restored would keep reporting yesterday's
@@ -686,7 +701,7 @@ pub(crate) fn index_semantic_lessons(
         agent_root,
         &SemanticPassRecord {
             skipped_lesson_ids,
-            cluster_key: lessons_file.cluster_key.clone(),
+            cluster_key,
             indexed: outcome.indexed,
         },
     );

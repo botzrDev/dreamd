@@ -50,6 +50,7 @@ This is the exact template written by `dreamd init` (`CONFIG_TEMPLATE`):
 # redaction = true              # redact known secret shapes on every append
 # log_level = "info"            # parsed but unused; logs follow the DREAMD_LOG env var
 # dream_cycle_mode = "manual"   # "manual" | "auto" — manual only; auto is rejected
+# lesson_clusters = 1           # promoted clusters that get a lesson each cycle, 1 to 64
 
 # --- LLM keys: read by the dream cycle ---
 # provider = ""                 # "anthropic" | "openai"; empty infers from model
@@ -69,10 +70,11 @@ A fully commented project config parses successfully and yields built-in default
 | `redaction` | boolean | `true` | user, project | When `true`, secret patterns are redacted from `content` before the durable write — on `POST /api/v1/learn` and on the in-process MCP `append_node` path |
 | `log_level` | string | `"info"` | user, project | **Parsed but unused.** The live log filter is the `DREAMD_LOG` env var, not this TOML key. |
 | `dream_cycle_mode` | string | `"manual"` | user, project | `"manual"` or `"auto"`. 1.0.0 is manual-only: `dreamd watch` and `dreamd mcp` **hard-error** (exit 1) if mode is `"auto"` (not a silent ignore). Auto scheduling is not shipped |
+| `lesson_clusters` | integer | `1` | user, project | How many promoted clusters a dream cycle writes a lesson for: the top ones by salience, skipping a cluster that sits under or above one already picked. 0 is read as 1, and anything over 64 as 64. Each lesson is its own section of `LESSONS.md`. With the LLM on, each lesson is its own model call, and `cost_cap_usd` caps the cycle's total; a lesson past the cap gets the deterministic body. Not in v1.4.5 (DMD-145) |
 | `provider` | string | `""` | user, project | LLM provider id — `"anthropic"` or `"openai"`. Empty (default) infers the provider from the model name. The API key follows this vendor ([LLM credentials](#llm-credentials)). Read by the dream cycle (AILAB-204) |
 | `model` | string | `"claude-haiku-4-5"` | user, project | LLM model id used to compose `LESSONS.md` bodies. Read by the dream cycle (AILAB-204) |
 | `endpoint` | string | `""` | user, project | Base URL override for the LLM provider. Empty (default) uses the provider's own endpoint. The key sent is still the vendor's own. Read by the dream cycle (AILAB-204) |
-| `cost_cap_usd` | float | `0.10` | user, project | Per-cycle USD spend cap, **enforced** by the dream cycle (AILAB-196). The composition prompt is priced before the model call; over the cap the call is skipped and the deterministic exemplar body is written instead. The estimate is approximate — see [llm-cost-accuracy.md](./llm-cost-accuracy.md) |
+| `cost_cap_usd` | float | `0.10` | user, project | Per-cycle USD spend cap, summed over every lesson the cycle composes, **enforced** by the dream cycle (AILAB-196). The composition prompt is priced before the model call; over the cap the call is skipped and the deterministic exemplar body is written instead. The estimate is approximate — see [llm-cost-accuracy.md](./llm-cost-accuracy.md) |
 
 ### `redaction`
 

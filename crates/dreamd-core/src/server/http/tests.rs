@@ -2469,6 +2469,7 @@ async fn dream_while_a_prepared_cycle_is_live_returns_409() {
         .sender()
         .send(MemoryCoordinatorMsg::PrepareCycle {
             now_sec: 1_780_000_000,
+            max_lessons: 1,
             response_tx: prepare_tx,
         })
         .await

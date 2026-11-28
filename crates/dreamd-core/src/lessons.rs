@@ -2,14 +2,22 @@
 //!
 //! Structured frontmatter + HTML-comment-delimited blocks so the semantic
 //! indexer can extract lessons without leaning on a markdown AST. One cluster
-//! per file — the cluster is a file-level
+//! per section — the cluster is a section-level
 //! invariant carried on [`LessonsFile::cluster_key`], not a per-lesson
 //! field, so an inconsistent state is unrepresentable by construction.
+//!
+//! A file holds one or more sections ([`LessonsDoc`], DMD-145). Each section
+//! is exactly the one-cluster format: frontmatter, then its lesson blocks.
+//! The next section starts with its own `---` where the previous one's next
+//! lesson block would start. A file with one section is byte for byte the
+//! format every release before DMD-145 wrote, so a store that serves one
+//! lesson cluster writes the same bytes it always did.
 //!
 //! `last_updated` is caller-provided: the dream-cycle pipeline owns the
 //! "when did this lesson get consolidated" decision; this module is
 //! plumbing. Tests rely on this — never call `Utc::now()` here.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -44,6 +52,64 @@ pub struct LessonsFile {
     /// survives decay. Empty when read from a pre-AILAB-200 file.
     pub citations: Vec<String>,
     pub lessons: Vec<Lesson>,
+}
+
+/// Every lesson cluster one `LESSONS.md` serves (DMD-145).
+///
+/// One [`LessonsFile`] per cluster, in file order: the order the dream cycle
+/// ranked the clusters, top first. Cluster keys are distinct; the parser
+/// refuses a file that repeats one. Promoted clusters never share an event
+/// (deepest-wins claiming), so no event is cited by two sections a dream
+/// cycle wrote.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LessonsDoc {
+    pub sections: Vec<LessonsFile>,
+}
+
+impl LessonsDoc {
+    /// A document with exactly `file`: the shape every file had before DMD-145.
+    #[must_use]
+    pub fn single(file: LessonsFile) -> Self {
+        Self {
+            sections: vec![file],
+        }
+    }
+
+    /// The sections' cluster keys, in file order.
+    pub fn cluster_keys(&self) -> impl Iterator<Item = &str> {
+        self.sections.iter().map(|s| s.cluster_key.as_str())
+    }
+
+    /// The section for `cluster_key`, if the file serves it.
+    #[must_use]
+    pub fn section(&self, cluster_key: &str) -> Option<&LessonsFile> {
+        self.sections.iter().find(|s| s.cluster_key == cluster_key)
+    }
+
+    /// Every [`Lesson::id`] and every `citations` entry of every section: the
+    /// set a dream cycle pins.
+    #[must_use]
+    pub fn cited_ids(&self) -> BTreeSet<&str> {
+        self.sections
+            .iter()
+            .flat_map(|s| {
+                s.lessons
+                    .iter()
+                    .map(|l| l.id.as_str())
+                    .chain(s.citations.iter().map(String::as_str))
+            })
+            .collect()
+    }
+
+    /// Every section's `citations`, in file order. What the autobiography
+    /// commit names.
+    #[must_use]
+    pub fn citations(&self) -> Vec<String> {
+        self.sections
+            .iter()
+            .flat_map(|s| s.citations.iter().cloned())
+            .collect()
+    }
 }
 
 const OPEN_PREFIX: &str = "<!-- dreamd:lesson id=\"";
@@ -111,6 +177,15 @@ pub fn render_lessons_file(file: &LessonsFile) -> String {
     s
 }
 
+/// Serialize every section of `doc`, in order: each one exactly as
+/// [`render_lessons_file`] renders it (DMD-145). A one-section document
+/// renders the same bytes as its section alone. Round-trips through
+/// [`parse_lessons_doc`].
+#[must_use]
+pub fn render_lessons_doc(doc: &LessonsDoc) -> String {
+    doc.sections.iter().map(render_lessons_file).collect()
+}
+
 /// A close-marker line after zero or more escapes: zero or more `\`, then
 /// exactly [`CLOSE_MARKER`] (BZR-1533).
 fn is_close_marker_line(line: &str) -> bool {
@@ -148,6 +223,12 @@ pub fn write_lessons_file(path: &Path, file: &LessonsFile) -> io::Result<()> {
     write_atomic(path, render_lessons_file(file).as_bytes())
 }
 
+/// [`write_lessons_file`] for a document of one or more sections. Tests use
+/// it to seed a store.
+pub fn write_lessons_doc(path: &Path, doc: &LessonsDoc) -> io::Result<()> {
+    write_atomic(path, render_lessons_doc(doc).as_bytes())
+}
+
 struct ParsedFrontmatter {
     last_updated: DateTime<Utc>,
     prompt_version: String,
@@ -155,12 +236,12 @@ struct ParsedFrontmatter {
     citations: Vec<String>,
 }
 
-/// Parse YAML-style frontmatter from `lines`, starting at index 0.
+/// Parse YAML-style frontmatter from `lines`, starting at index `start`.
 ///
 /// Returns the parsed fields and the index of the first line after the
 /// closing `---`.
-fn parse_frontmatter(lines: &[&str]) -> io::Result<(ParsedFrontmatter, usize)> {
-    let mut idx = 0;
+fn parse_frontmatter(lines: &[&str], start: usize) -> io::Result<(ParsedFrontmatter, usize)> {
+    let mut idx = start;
 
     if lines.get(idx).copied() != Some("---") {
         return Err(invalid("expected '---' at start of file"));
@@ -258,7 +339,7 @@ fn parse_lesson_block(
     ))
 }
 
-/// Parse a `LESSONS.md` file written by [`write_lessons_file`].
+/// Parse a one-cluster `LESSONS.md` file written by [`write_lessons_file`].
 ///
 /// A missing `citations` key yields an empty vec — files written before
 /// AILAB-200 have none and must still parse. Any *other* unknown key is still
@@ -266,7 +347,8 @@ fn parse_lesson_block(
 ///
 /// Returns [`io::ErrorKind::InvalidData`] if the frontmatter is missing or
 /// malformed, a lesson's `cluster` attribute does not match the file-level
-/// `cluster_key`, or a close marker is absent.
+/// `cluster_key`, a close marker is absent, or the file holds more than one
+/// cluster section (read those with [`read_lessons_doc`]).
 pub fn read_lessons_file(path: &Path) -> io::Result<LessonsFile> {
     parse_lessons_file(&fs::read_to_string(path)?)
 }
@@ -274,29 +356,73 @@ pub fn read_lessons_file(path: &Path) -> io::Result<LessonsFile> {
 /// [`read_lessons_file`] on bytes already read, such as a staged `LESSONS.md`
 /// ([`crate::stage::Stage::read`]). Same errors, less the file's own.
 pub fn parse_lessons_file(raw: &str) -> io::Result<LessonsFile> {
+    let mut doc = parse_lessons_doc(raw)?;
+    if doc.sections.len() != 1 {
+        return Err(invalid(&format!(
+            "LESSONS.md holds {} cluster sections; read it as a document",
+            doc.sections.len()
+        )));
+    }
+    Ok(doc.sections.remove(0))
+}
+
+/// Read a `LESSONS.md` of one or more cluster sections (DMD-145).
+pub fn read_lessons_doc(path: &Path) -> io::Result<LessonsDoc> {
+    parse_lessons_doc(&fs::read_to_string(path)?)
+}
+
+/// Parse a `LESSONS.md` of one or more cluster sections (DMD-145).
+///
+/// Each section is parsed as [`parse_lessons_file`] parses a whole file, with
+/// the same errors. After a section's last lesson block, a `---` line starts
+/// the next section's frontmatter. A cluster key that two sections share is
+/// [`io::ErrorKind::InvalidData`]. Every file written before DMD-145 is a
+/// one-section document.
+pub fn parse_lessons_doc(raw: &str) -> io::Result<LessonsDoc> {
     // `split('\n')` over a trailing-newline file yields a final empty element;
     // that's expected and the lesson loop skips blank lines.
     let lines: Vec<&str> = raw.split('\n').collect();
 
-    let (frontmatter, mut idx) = parse_frontmatter(&lines)?;
-    let mut lessons = Vec::new();
-    while idx < lines.len() {
-        if lines[idx].is_empty() {
-            idx += 1;
-            continue;
+    let mut sections: Vec<LessonsFile> = Vec::new();
+    let mut idx = 0;
+    loop {
+        let (frontmatter, next) = parse_frontmatter(&lines, idx)?;
+        idx = next;
+        let mut lessons = Vec::new();
+        while idx < lines.len() {
+            if lines[idx].is_empty() {
+                idx += 1;
+                continue;
+            }
+            if lines[idx] == "---" {
+                break;
+            }
+            let (lesson, next_idx) = parse_lesson_block(&lines, idx, &frontmatter.cluster_key)?;
+            lessons.push(lesson);
+            idx = next_idx;
         }
-        let (lesson, next_idx) = parse_lesson_block(&lines, idx, &frontmatter.cluster_key)?;
-        lessons.push(lesson);
-        idx = next_idx;
+        if sections
+            .iter()
+            .any(|s| s.cluster_key == frontmatter.cluster_key)
+        {
+            return Err(invalid(&format!(
+                "cluster '{}' has two sections",
+                frontmatter.cluster_key
+            )));
+        }
+        sections.push(LessonsFile {
+            last_updated: frontmatter.last_updated,
+            prompt_version: frontmatter.prompt_version,
+            cluster_key: frontmatter.cluster_key,
+            citations: frontmatter.citations,
+            lessons,
+        });
+        if idx >= lines.len() {
+            break;
+        }
     }
 
-    Ok(LessonsFile {
-        last_updated: frontmatter.last_updated,
-        prompt_version: frontmatter.prompt_version,
-        cluster_key: frontmatter.cluster_key,
-        citations: frontmatter.citations,
-        lessons,
-    })
+    Ok(LessonsDoc { sections })
 }
 
 fn parse_frontmatter_line(line: &str) -> io::Result<(&str, String)> {
@@ -661,6 +787,106 @@ mod tests {
         );
         assert_eq!(f.citations, vec!["evt_1", "evt_2"]);
         assert_eq!(render_lessons_file(&f), raw);
+    }
+
+    // ── DMD-145: one file, several cluster sections ───────────────────────
+
+    fn section(cluster_key: &str, ids: &[&str], content: &str) -> LessonsFile {
+        LessonsFile {
+            last_updated: fixed_timestamp(),
+            prompt_version: "deterministic-only".to_string(),
+            cluster_key: cluster_key.to_string(),
+            citations: ids.iter().map(|s| s.to_string()).collect(),
+            lessons: vec![Lesson {
+                id: ids[0].to_string(),
+                content: content.to_string(),
+                pinned: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_one_section_doc_renders_the_bytes_of_its_section() {
+        let file = section("rust::eh", &["evt_1"], "one");
+        assert_eq!(
+            render_lessons_doc(&LessonsDoc::single(file.clone())),
+            render_lessons_file(&file)
+        );
+    }
+
+    #[test]
+    fn a_doc_of_several_sections_round_trips_in_order() {
+        let doc = LessonsDoc {
+            sections: vec![
+                section("rust::eh", &["evt_1", "evt_2"], "first\n---\nstill first"),
+                LessonsFile {
+                    lessons: vec![],
+                    ..section("go::testing", &["evt_3"], "unused")
+                },
+                section("py::imports", &["evt_4"], "third"),
+            ],
+        };
+
+        let rendered = render_lessons_doc(&doc);
+        let parsed = parse_lessons_doc(&rendered).expect("parses back");
+
+        assert_eq!(parsed, doc);
+        assert_eq!(
+            parsed.cluster_keys().collect::<Vec<_>>(),
+            vec!["rust::eh", "go::testing", "py::imports"]
+        );
+        assert_eq!(
+            parsed.cited_ids().into_iter().collect::<Vec<_>>(),
+            vec!["evt_1", "evt_2", "evt_3", "evt_4"]
+        );
+    }
+
+    #[test]
+    fn the_one_cluster_reader_refuses_a_doc_of_several_sections() {
+        let doc = LessonsDoc {
+            sections: vec![
+                section("rust::eh", &["evt_1"], "a"),
+                section("go::testing", &["evt_2"], "b"),
+            ],
+        };
+        let err = parse_lessons_file(&render_lessons_doc(&doc)).expect_err("two sections");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_cluster_with_two_sections_is_invalid() {
+        let doc = LessonsDoc {
+            sections: vec![
+                section("rust::eh", &["evt_1"], "a"),
+                section("rust::eh", &["evt_2"], "b"),
+            ],
+        };
+        let err = parse_lessons_doc(&render_lessons_doc(&doc)).expect_err("repeated key");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_lesson_marked_for_another_section_is_still_invalid() {
+        let raw = "---\n\
+                   last_updated: \"2026-05-13T00:00:00Z\"\n\
+                   prompt_version: \"p\"\n\
+                   cluster_key: \"rust::a\"\n\
+                   citations: \"evt_1\"\n\
+                   ---\n\
+                   <!-- dreamd:lesson id=\"evt_1\" cluster=\"rust::a\" -->\n\
+                   a\n\
+                   <!-- /dreamd:lesson -->\n\
+                   ---\n\
+                   last_updated: \"2026-05-13T00:00:00Z\"\n\
+                   prompt_version: \"p\"\n\
+                   cluster_key: \"rust::b\"\n\
+                   citations: \"evt_2\"\n\
+                   ---\n\
+                   <!-- dreamd:lesson id=\"evt_2\" cluster=\"rust::a\" -->\n\
+                   b\n\
+                   <!-- /dreamd:lesson -->\n";
+        let err = parse_lessons_doc(raw).expect_err("cluster mismatch");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     fn body_line() -> impl Strategy<Value = String> {

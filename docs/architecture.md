@@ -396,12 +396,19 @@ subtree: the number of alive episodic docs whose `skill_action` equals the
 candidate's or extends it with `::` (`recurrence.rs`), where promotion counts a
 prefix's unclaimed candidates in a window.
 
-Of the promoted clusters, only the **single top cluster** is written to
-`LESSONS.md`: the first by `salience_sum` descending, then more events, then
-the newest event, then `cluster_key` ascending (`top_cluster_order`), and it contributes exactly **one** `Lesson`, filed
-under the exemplar's id (`select_lesson`). `pick_exemplar` ranks
-salience → pain → importance → lowest `EventId`. A cycle is therefore a narrow
-instrument: at most one lesson per run, not a batch summarisation pass.
+Of the promoted clusters, the **top `lesson_clusters`** are written to
+`LESSONS.md`, one by default: ranked by `salience_sum` descending, then more
+events, then the newest event, then `cluster_key` ascending
+(`top_cluster_order`), skipping a cluster whose key is under or above one
+already taken (`select_lessons`, DMD-145). Each contributes exactly **one**
+`Lesson`, filed under its exemplar's id, in its own section of the file
+(`LessonsDoc`). `pick_exemplar` ranks salience → pain → importance → lowest
+`EventId`. With the LLM on, each lesson is one model call, and the cycle's
+calls share one `cost_cap_usd`; a call that would pass what is left of it
+writes that lesson's deterministic body. A cycle is still a narrow instrument:
+at most `lesson_clusters` lessons per run, not a batch summarisation pass.
+`dreamd forget` decides per section: a section whose lesson it removes leaves
+the file, and the file is unlinked once no section is left.
 
 A cycle that promotes **no** cluster plans the **unlink** of `semantic/LESSONS.md` if it is
 present (`plan::plan_cycle`) rather than
