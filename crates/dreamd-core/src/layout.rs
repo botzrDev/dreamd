@@ -224,7 +224,8 @@ impl AgentRoot {
 
     /// `<project>/.agent/.dreamd/provenance/ledger.jsonl` — append-only edges.
     pub fn provenance_ledger(&self) -> PathBuf {
-        self.provenance_dir().join("ledger.jsonl")
+        self.provenance_dir()
+            .join(crate::provenance::LEDGER_FILE_NAME)
     }
 
     /// `<project>/.agent/.dreamd/provenance/roots.jsonl` — append-only stored

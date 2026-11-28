@@ -1,0 +1,20 @@
+---
+source: crates/dreamd-cli/tests/cli_help.rs
+expression: "subcommand_help(\"proof\")"
+---
+Write a membership proof: one event id is a leaf under a signed stored root.
+
+Uses the newest root in provenance/roots.jsonl that still matches the ledger, and copies that signed line into the proof. Prints the provenance-proof/1.0 line, or writes it to --out. Reads the store and changes nothing. `dreamd verify` checks the file. The proof shows the id was traced under that root, signed by your key; it holds no memory content and does not show the event is still in the live log.
+
+Usage: proof [OPTIONS] <EVENT_ID>
+
+Arguments:
+  <EVENT_ID>
+          The event id to prove (`evt_` + 26 Crockford base32 characters)
+
+Options:
+      --out <PATH>
+          Write the proof to PATH instead of stdout, and print a summary line
+
+  -h, --help
+          Print help (see a summary with '-h')

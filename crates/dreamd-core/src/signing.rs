@@ -126,7 +126,7 @@ impl std::fmt::Debug for ProvenanceKey {
 }
 
 impl ProvenanceKey {
-    fn from_seed(seed: [u8; 32]) -> Self {
+    pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
         let key = SigningKey::from_bytes(&seed);
         let public_hex = to_hex(key.verifying_key().as_bytes());
         Self { key, public_hex }
@@ -317,7 +317,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// Decode exactly `N` bytes of lowercase hex.
-fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(crate) fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let bytes = text.as_bytes();
     if bytes.len() != N * 2 {
         return None;

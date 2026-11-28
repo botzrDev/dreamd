@@ -39,6 +39,7 @@ pub mod migrate;
 pub mod observability;
 pub mod plan;
 pub mod privacy;
+pub mod proof;
 pub mod provenance;
 pub mod recurrence;
 pub mod redaction;

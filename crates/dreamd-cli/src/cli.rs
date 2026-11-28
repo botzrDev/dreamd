@@ -92,6 +92,33 @@ pub struct ForgetArgs {
     pub proof: Option<PathBuf>,
 }
 
+/// Args for `dreamd proof` (DMD-128).
+#[derive(Args)]
+pub struct ProofArgs {
+    /// The event id to prove (`evt_` + 26 Crockford base32 characters).
+    #[arg(value_name = "EVENT_ID")]
+    pub id: String,
+    /// Write the proof to PATH instead of stdout, and print a summary line.
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+}
+
+/// Args for `dreamd verify` (DMD-128).
+#[derive(Args)]
+pub struct VerifyArgs {
+    /// Proof and forget receipt files to check.
+    #[arg(value_name = "FILE")]
+    pub files: Vec<PathBuf>,
+    /// A copy of a store's provenance files: a project, its .agent/ folder,
+    /// or a folder holding ledger.jsonl, roots.jsonl and removals.jsonl.
+    #[arg(long, value_name = "DIR")]
+    pub store: Option<PathBuf>,
+    /// A public key to trust, 64 lowercase hex. Repeat for more. Without
+    /// one, any valid signature passes and the key ids are printed.
+    #[arg(long = "key", value_name = "HEX")]
+    pub keys: Vec<String>,
+}
+
 /// Arguments for the `dreamd watch` subcommand.
 ///
 /// Both flags configure the TCP listener, which only the off-Unix `watch` has
@@ -192,6 +219,15 @@ pub enum Command {
     Memory(MemoryArgs),
     /// Migrate episodic schema versions. The only path is 1.0.0 to 1.0.0, a no-op.
     Migrate(MigrateArgs),
+    /// Write a membership proof: one event id is a leaf under a signed stored root.
+    ///
+    /// Uses the newest root in provenance/roots.jsonl that still matches the
+    /// ledger, and copies that signed line into the proof. Prints the
+    /// provenance-proof/1.0 line, or writes it to --out. Reads the store and
+    /// changes nothing. `dreamd verify` checks the file. The proof shows the
+    /// id was traced under that root, signed by your key; it holds no memory
+    /// content and does not show the event is still in the live log.
+    Proof(ProofArgs),
     /// Search stored memories by query, ranked by BM25 × salience (markdown table).
     Recall(RecallArgs),
     /// List the top-N stored memories by salience, without a search query.
@@ -231,6 +267,16 @@ pub enum Command {
     Uninstall(UninstallArgs),
     /// Stop local dreamd servers, keep the cached binaries of this version and of an installed service, and remove the others.
     Update(UpdateArgs),
+    /// Check proofs, forget receipts and a copied store's provenance files, offline.
+    ///
+    /// Each FILE is a proof from `dreamd proof` or a receipt from
+    /// `dreamd forget --proof`; the type is read from its schema_version.
+    /// --store checks ledger.jsonl, roots.jsonl and removals.jsonl against
+    /// each other and ties each FILE to them. --key names a public key to
+    /// trust; a signature by another key is a fault. Needs no project, no
+    /// daemon and no key file. Exits 0 when nothing is flagged, 1 on any
+    /// fault, 2 on a usage error.
+    Verify(VerifyArgs),
     /// Run the daemon in the foreground until it gets SIGINT or SIGTERM.
     Watch(WatchArgs),
     /// Deprecated, removed in 2.0. Download the optional embedding model. Recall is unchanged.
@@ -1329,6 +1375,41 @@ fn run_report(args: ReportArgs) -> ExitCode {
     }
 }
 
+fn run_proof(args: ProofArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = std::io::stdout();
+    match commands::proof::run(&cwd, &args.id, args.out.as_deref(), &mut out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            match e {
+                commands::proof::ProofCliError::NotFound
+                | commands::proof::ProofCliError::BadId(_) => ExitCode::from(2),
+                _ => ExitCode::from(1),
+            }
+        }
+    }
+}
+
+fn run_verify(args: VerifyArgs) -> ExitCode {
+    let mut out = std::io::stdout();
+    match commands::verify::run(&args.files, args.store.as_deref(), &args.keys, &mut out) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e @ commands::verify::VerifyError::Usage(_)) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(2)
+        }
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_salience_drift(args: SalienceDriftArgs) -> ExitCode {
     let cwd = match current_dir_or_exit() {
         Ok(p) => p,
@@ -2009,6 +2090,7 @@ pub fn run() -> ExitCode {
         Command::Mcp(args) => run_mcp(args),
         Command::Memory(args) => run_memory(args.command),
         Command::Migrate(args) => run_migrate(args),
+        Command::Proof(args) => run_proof(args),
         Command::Recall(args) => run_recall(args),
         Command::Score(args) => run_score(args),
         Command::Report(args) => run_report(args),
@@ -2027,6 +2109,7 @@ pub fn run() -> ExitCode {
             run_setup(args, setup_interactive(matches.subcommand_matches("setup")))
         }
         Command::Status => run_status(),
+        Command::Verify(args) => run_verify(args),
         Command::Uninstall(args) => run_uninstall(args),
         Command::Update(args) => run_update(args),
         Command::Watch(args) => run_watch(args),

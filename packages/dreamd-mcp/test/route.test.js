@@ -98,7 +98,7 @@ test('forget -> dreamd forget (BZR-151: not routed to mcp)', () => {
 test('vectors -> dreamd vectors (BZR-181: not routed to mcp)', () => {
   assert.deepStrictEqual(resolveDreamdArgs(['vectors', 'enable']), ['vectors', 'enable']);
 });
-for (const cmd of ['archive', 'migrate', 'recall', 'score', 'status']) {
+for (const cmd of ['archive', 'migrate', 'proof', 'recall', 'score', 'status', 'verify']) {
   test(`${cmd} -> dreamd ${cmd} (not routed to mcp)`, () => {
     assert.deepStrictEqual(resolveDreamdArgs([cmd, '--help']), [cmd, '--help']);
   });

@@ -17,6 +17,7 @@ pub mod lifecycle_cleanup;
 pub mod mcp;
 pub mod memory;
 pub mod migrate;
+pub mod proof;
 pub mod recall;
 pub mod report;
 pub mod reset;
@@ -29,6 +30,7 @@ pub mod status;
 pub mod uninstall;
 pub mod update;
 pub mod vectors;
+pub mod verify;
 pub mod version;
 pub mod watch;
 

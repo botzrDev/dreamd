@@ -1,8 +1,8 @@
 # Provenance ledger format (`provenance/1.0`)
 
-**Status: recording, a library check, signed stored roots, a signed forget receipt, and `dreamd forget` are implemented; the membership proof and a verifier program are not.** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan; `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. Every forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` (DMD-143), with or without `--proof`. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
+**Status: recording, a library check, signed stored roots, a signed forget receipt, `dreamd forget`, the membership proof (`dreamd proof`) and an offline verifier (`dreamd verify`) are implemented (DMD-128).** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan; `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. Every forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` (DMD-143), with or without `--proof`. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `dreamd proof <id>` writes that proof: the event id's path to the newest stored root that still matches the ledger, with a copy of that signed root line. `dreamd verify` checks proofs, receipts and a copy of the provenance files offline, with no key file and no project ([`dreamd verify`](#dreamd-verify)). `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
 
-This page specifies how dreamd records which derived artifacts each episodic event feeds, how that set is committed to with a Merkle root, and how one event's membership is proved with a signed proof. It is the format. The membership proof and the verifier program are still later work (DMD-128). `dreamd forget --proof` writes the forget receipt named in the status paragraph and does not write the Proof object below.
+This page specifies how dreamd records which derived artifacts each episodic event feeds, how that set is committed to with a Merkle root, how one event's membership is proved under a signed stored root, and how a verifier checks all of it. `dreamd forget --proof` writes the forget receipt named in the status paragraph; `dreamd proof` writes the Proof object below.
 
 ### Implementation status
 
@@ -14,8 +14,8 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | Stored roots (`provenance-root/1.1`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines; they are still read. |
 | Removal records (`removal/1.0`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. |
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
-| Proof object (membership path + Ed25519 signature) | Reserved. Not implemented: no command writes this object. |
-| Verification procedure for a proof | Reserved. No verifier program or crate ships. |
+| Proof object (`provenance-proof/1.0`) | Written by `dreamd proof`: the event's audit path to a stored root, and a copy of that signed root line. See [Proof object](#proof-object). |
+| Verification procedure | Implemented in `dreamd verify`, offline. It checks proofs, forget receipts, and a copied store's ledger, stored roots and removal records against each other. See [Verification](#verification). A standalone verifier crate and a WASM build are not shipped. |
 | Forget receipt (`forget-receipt/1.2`) | Written by `dreamd forget --proof` and signed with the provenance key. It is a different file from the Proof object, described under [Commands](#commands) below. dreamd 1.4 and earlier wrote `forget-receipt/1.0`, and the 1.4.5 target wrote an unsigned `forget-receipt/1.1`; 1.2 keeps both sets of keys. |
 | Ledger repair | Not implemented. No command rewrites or truncates complete ledger lines. |
 
@@ -175,50 +175,50 @@ A file that does not parse, or whose `public_key` does not match its `seed`, is 
 
 **Key ids.** `doctor` names a key by the first 16 hex characters of the SHA-256 of its 32 raw public key bytes.
 
-**Rotation.** There is no rotate command. To rotate, move `provenance_key.json` away; the next signature creates a new key. Old records keep verifying, because each carries its own public key. `doctor` lists every key id it sees, so a change of key shows. Which keys to trust, for example a list of teammates' keys committed to the project, is not decided here (DMD-128).
+**Rotation.** There is no rotate command. To rotate, move `provenance_key.json` away; the next signature creates a new key. Old records keep verifying, because each carries its own public key. `doctor` lists every key id it sees, so a change of key shows. Which keys to trust is the reader's choice: `dreamd verify --key <public key>` faults every signature by another key. Where a team keeps its list of keys is not decided here.
 
 ## Proof object
 
-**Reserved format; not implemented.** Nothing in dreamd writes or reads this object. `dreamd forget --proof` writes the forget receipt under [Commands](#commands), not this.
-
-A proof shows that one event id is a leaf under a given root. It is one JSON object with keys in this order:
+A proof shows that one event id is a leaf under a stored root, and that the holder of the provenance key stored that root. `dreamd proof <EVENT_ID>` writes it, and `dreamd verify` checks it. It is one line of compact UTF-8 JSON and a `\n`, with keys in this order (hex cut short):
 
 ```json
-{
-  "schema_version": "provenance/1.0",
-  "event_id": "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-  "root": "<64 lowercase hex>",
-  "path": [
-    { "side": "left", "hash": "<64 lowercase hex>" },
-    { "side": "right", "hash": "<64 lowercase hex>" }
-  ],
-  "signature": {
-    "alg": "ed25519",
-    "public_key": "<64 lowercase hex>",
-    "sig": "<128 lowercase hex>"
-  }
-}
+{"schema_version":"provenance-proof/1.0","event_id":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA1","leaf_index":1,"tree_size":3,"path":["e1a17228…","39da9abf…"],"stored_root":{"schema_version":"provenance-root/1.1","at":"2026-11-28T22:26:12Z","ledger_lines":5,"ledger_bytes":658,"ledger_sha256":"7b9bd1a5…","root":"d63a03c1…","removals_lines":0,"removals_bytes":0,"removals_sha256":"e3b0c442…","signature":{"alg":"ed25519","public_key":"274c3c32…","sig":"a134090d…"}}}
 ```
 
-- `path` lists sibling hashes from the leaf toward the root. `side` says which side of the running hash the sibling sits on. A level where the running node was promoted as the odd node contributes no entry.
-- `signature.alg` MUST be `ed25519`. `sig` is the 64-byte Ed25519 signature over the canonical bytes of the proof object with the `signature` key omitted: compact UTF-8 JSON, keys in the order above (`schema_version`, `event_id`, `root`, `path`, and within each path entry `side`, `hash`), no insignificant whitespace, no trailing newline.
-- `public_key` is the provenance key in [Signatures](#signatures). It MUST NOT be the bearer token in `~/.agent/auth.json`, which is the Windows API credential and is not a signing key.
+- `schema_version` MUST be exactly `provenance-proof/1.0`.
+- `event_id` is the event the proof is for.
+- `leaf_index` is the leaf's 0-based position among the leaves of the [Merkle root](#merkle-root) (unique, byte-sorted ids), and `tree_size` is how many leaves the tree has.
+- `path` lists the sibling hashes from the leaf toward the root, 64 lowercase hex each. A level where the running node was promoted as the odd node contributes no entry.
+- `stored_root` is a copy of the `roots.jsonl` line the path leads to, every key as stored, `signature` included ([Stored roots](#stored-roots)).
+
+The proof carries no signature of its own. The copied stored root is signed, and the path binds the event id to that root's `root`, so editing the id, the path or the root breaks one check or the other.
+
+**Which root.** `dreamd proof` uses the newest line of `roots.jsonl` whose covered ledger bytes still hash to `ledger_sha256`, whose Merkle root is `root`, and whose signature, if it has one, verifies. An unsigned root is used, and `dreamd verify` reports it. A ledger line appended after that root is not under it: an event learned since the last dream cycle or forget is provable after the next one. Leaves only grow, so an id that is not a leaf under the newest valid root is under no older one.
+
+**The tree and RFC 9162.** Built bottom up with the odd node promoted, the tree has the shape of the RFC 9162 Merkle tree: it splits at the largest power of two below its size. `path` is RFC 9162's audit path (section 2.1.3.1), and a verifier walks it with RFC 9162 section 2.1.3.2. The hashes differ: dreamd hashes a leaf as SHA-256 of the event id and a node as SHA-256 of its two children, with no `0x00` / `0x01` prefixes, and the empty tree is SHA-256 of nothing. A leaf is the hash of a 30-byte event id and a node the hash of 64 bytes, so one cannot stand for the other without a SHA-256 collision. `crates/dreamd-core/tests/vectors/proof-vectors.json` holds roots and audit paths for 19 tree sizes. A unit test pins dreamd's code to that file, and the CI job `proof-vectors` recomputes it with `scripts/check-proof-vectors.py`, a separate implementation of the RFC 9162 definitions. The same script checks a proof file's path (not its signature) when given one.
+
+**What a proof does not show.** That the event is still in the live log (a forgotten event's edges stay in the ledger, so it stays a leaf), its content, or that the key holder was honest: see [What it does not show](#stored-roots). A root that is not the store's current one is still a valid proof of membership at that time; `dreamd verify --store` says whether a store kept it.
 
 ## Verification
 
-**Reserved; not implemented.** A verifier does the following. This page states the procedure; no program in this repository carries it out.
+`dreamd verify` carries out these checks. Each signature is checked with strict Ed25519 against the `public_key` in it ([Signatures](#signatures)), so the verifier needs no key file.
 
-1. Check `schema_version` is `provenance/1.0` and `signature.alg` is `ed25519`. Reject otherwise.
-2. Set `h = SHA-256(UTF-8 bytes of event_id)`.
-3. For each entry in `path`, in order: if `side` is `left`, set `h = SHA-256(hash || h)`; if `right`, set `h = SHA-256(h || hash)`. Both operands are raw 32 bytes decoded from hex.
-4. Compare `h` with `root`. Reject on mismatch.
-5. Rebuild the canonical bytes of the proof without the `signature` key, and verify `sig` over them with `public_key`. Reject on failure.
+A proof:
 
-A proof that passes both checks shows the event id was a leaf under that root, signed by the holder of that key. Whether the root matches the current ledger is a separate check: recompute the root from `ledger.jsonl` as above and compare.
+1. `schema_version` is `provenance-proof/1.0`, `stored_root` is a `provenance-root` line this version reads, and `event_id` is an event id. Otherwise `wrong_schema` or `bad_event_id`.
+2. Set `h = SHA-256(UTF-8 bytes of event_id)`, and walk `path` with RFC 9162 section 2.1.3.2 from `leaf_index` in a tree of `tree_size`, with SHA-256(left || right) for each step. A path of the wrong length for that position, or a hash that is not 64 lowercase hex, is `bad_path`.
+3. Compare the result with `stored_root.root`: `root_mismatch` on a difference.
+4. Verify `stored_root.signature` over the stored root line without it, re-serialized in key order: `unsigned_root` when there is none, `bad_signature` when it does not verify.
+
+A forget receipt: its signature, as `signing::check_object` does ([Signatures](#signatures)). `unsigned` when it has none (a `forget-receipt/1.0` or `1.1`, or a receipt written without the key), `bad_signature` when it does not verify.
+
+A store (`--store`): the stored-root and removal-record checks of `dreamd doctor --provenance` ([Stored roots](#stored-roots), [Removal records](#removal-records)), on the copied files. The edge checks against the live memory files (orphans, missing edges) need the project and are `doctor`'s alone. With a store, a proof's `stored_root` must equal a line of its `roots.jsonl` (`root_not_in_store`), and a receipt's SHA-256 must be the `receipt_sha256` of a removal record for the same event (`no_removal_record`, `record_event_mismatch`).
+
+With `--key`, every signature checked (proofs, receipts, stored roots, removal records) must be by one of the given public keys: `untrusted_key` otherwise.
 
 ## Commands
 
-Two commands use the ledger. Both run from inside a project with an `.agent/` store.
+Four commands use the ledger. `doctor --provenance`, `forget` and `proof` run from inside a project with an `.agent/` store; `verify` runs anywhere.
 
 ### `dreamd doctor --provenance`
 
@@ -394,7 +394,7 @@ The receipt never states that the event is gone from git. `remaining` lists the 
 {"schema_version":"forget-receipt/1.2","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","removed":true,"lesson":"untouched","root":"947fd36f0f499ed5c8264760bed5f7dc24ee2dd216c5334946e5981897e04969","orphans":[{"line":2,"kind":"index_doc","from":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","to":"evt_01M3YEGYTBD28RKHZKAEDN1BVD"}],"cleared":["live_log","recurrence_sidecar","branch_objects","index"],"remaining":[{"place":"git_history","commits":2,"first":"a7cde9dc6e15a637a3264dc9abf0964b6aa4a6a2","last":"461bf14c8ec229de9cc9e429784eab056f0fb9a0","paths":[".agent/episodic/AGENT_LEARNINGS.jsonl"]}],"verification":{"status":"complete_in_store","files_read":41,"index_documents_read":212,"text":"checked","still_present":[],"kept_by_design":[{"area":"ledger","path":".agent/.dreamd/provenance/ledger.jsonl","match":"id"}],"not_checked":["git_history_contents","git_reflogs_and_unreachable_objects","git_remotes_and_clones","mcp_client_transcripts","llm_providers","daemon_home","backups_and_sync","freed_disk_blocks"]},"signature":{"alg":"ed25519","public_key":"3d4017c3…","sig":"92a009a9…"}}
 ```
 
-`root` is the Merkle root recomputed from the ledger after the removal. `orphans` lists the ledger lines whose `from` is the forgotten id. `removed` is `false` only when the id was not in the live log and only copies of it were cleared (for example, an event the decay pruner had archived). `cleared` holds the tokens of the first table above. Each `remaining` entry is an object with a `place` key and the fields of the second table: `git_history` has `commits`, `first`, `last` and `paths` (or `unchecked`); `branch_object` has `object`, `refs`, `head` and `reason`; `decay_archive` and `migrate_backup` have `file`; `index` has `reason`. `verification` is the [Rescan](#rescan): `status`, `files_read`, `index_documents_read` (`null` without an index), `text`, `still_present` and `kept_by_design` (objects with `area`, `path` and `match`), and `not_checked`. The receipt holds ids, commit ids, paths relative to the project and counts. It never holds the memory's content. It is a record of what the command did and found. `signature` is the provenance key's signature over the receipt without that key ([Signatures](#signatures)), so an edit to any byte of the receipt makes it fail `signing::check_object` (no command checks a receipt yet; the verifier is DMD-128); if the key could not be read or created, the receipt is written without `signature` and a warning is logged. The receipt is not the Proof object above: it does not prove membership under a root by itself. Because ledger lines are never removed, the forgotten id is still a leaf under `root`; the receipt shows the id's edges are now orphans, not that the id left the ledger.
+`root` is the Merkle root recomputed from the ledger after the removal. `orphans` lists the ledger lines whose `from` is the forgotten id. `removed` is `false` only when the id was not in the live log and only copies of it were cleared (for example, an event the decay pruner had archived). `cleared` holds the tokens of the first table above. Each `remaining` entry is an object with a `place` key and the fields of the second table: `git_history` has `commits`, `first`, `last` and `paths` (or `unchecked`); `branch_object` has `object`, `refs`, `head` and `reason`; `decay_archive` and `migrate_backup` have `file`; `index` has `reason`. `verification` is the [Rescan](#rescan): `status`, `files_read`, `index_documents_read` (`null` without an index), `text`, `still_present` and `kept_by_design` (objects with `area`, `path` and `match`), and `not_checked`. The receipt holds ids, commit ids, paths relative to the project and counts. It never holds the memory's content. It is a record of what the command did and found. `signature` is the provenance key's signature over the receipt without that key ([Signatures](#signatures)), so an edit to any byte of the receipt makes it fail `signing::check_object`, and `dreamd verify` reports it; if the key could not be read or created, the receipt is written without `signature` and a warning is logged. The receipt is not the Proof object above: it does not prove membership under a root by itself. Because ledger lines are never removed, the forgotten id is still a leaf under `root`; the receipt shows the id's edges are now orphans, not that the id left the ledger.
 
 **What `dreamd forget` does not remove.**
 
@@ -406,3 +406,45 @@ The receipt never states that the event is gone from git. `remaining` lists the 
 - Another event whose own content repeats the text. `forget` removes one event, by id.
 - Copies outside dreamd's files: another checkout of the project, backups, and any text already read out of dreamd, such as an agent's context or transcript, or another tool's memory.
 - A branch object's recurrence sidecar keeps counts that include the event (counts only).
+
+### `dreamd proof <EVENT_ID>`
+
+Writes the [Proof object](#proof-object) for one event id. It reads `ledger.jsonl` and `roots.jsonl` and changes nothing: no lock, no daemon. Without `--out` it prints the proof line to stdout. With `--out <PATH>` it writes the file and prints one line:
+
+```text
+$ dreamd proof evt_01ARZ3NDEKTSV4RRFFQ69G5FA1 --out proof.json
+proof=proof.json event=evt_01ARZ3NDEKTSV4RRFFQ69G5FA1 root=d63a03c1… at=2026-11-28T22:26:12Z tree_size=3 signed=true
+```
+
+| Exit | When |
+|---|---|
+| 0 | The proof was written. |
+| 1 | No proof: no stored root yet, no stored root still matches the ledger (`dreamd doctor --provenance` names why), the id is in the ledger but only after the newest valid root (the next dream cycle or forget covers it), the id is not in the ledger, or the file could not be written. |
+| 2 | The argument is not an event id, or no `.agent/` store was found. |
+
+### `dreamd verify`
+
+`dreamd verify [--store <DIR>] [--key <HEX>]... [FILE]...` checks each FILE, a proof or a forget receipt told apart by `schema_version`, and with `--store` a copy of the provenance files, as [Verification](#verification) describes. `DIR` is a project, its `.agent/` folder, or a folder holding `ledger.jsonl`, `roots.jsonl` and `removals.jsonl`. It reads only, needs no project, no daemon and no key file, and makes no network call.
+
+```text
+$ dreamd verify --store . proof.json receipt.json
+verify: store=./.agent/.dreamd/provenance stored_roots=3 signed_roots=3 removals=1
+verify: ok proof=proof.json event=evt_01ARZ3NDEKTSV4RRFFQ69G5FA1 root=d63a03c1… at=2026-11-28T22:26:12Z key=02d7563d0d4d2dce
+verify: ok receipt=receipt.json event=evt_01ARZ3NDEKTSV4RRFFQ69G5FA2 root=d63a03c1… key=02d7563d0d4d2dce removals_line=1
+verify: keys=02d7563d0d4d2dce (not pinned; pass --key <public key> to require one)
+verify: ok
+```
+
+| Line | Meaning |
+|---|---|
+| `verify: store=<dir> stored_roots=<n> signed_roots=<n> removals=<n>` | The store that was read, and what it holds. |
+| `verify: ok proof=<file> …`, `verify: ok receipt=<file> …` | The file passed every check. `removals_line` names the receipt's removal record, with `--store`. |
+| `verify: fault <item> reason=<reason> …` | One fault. `<item>` is `proof=<file>`, `receipt=<file>`, `file=<file>` or `store`. Reasons: those of [Verification](#verification), the `doctor` reasons for a store (`ledger_shorter`, `bytes_changed`, `root_changed`, `bad_signature`, `unsigned_after_signed`, `removals_shorter`, `removals_changed`, `corrupt_stored_root`, `corrupt_removal`, `removal_root_mismatch`), `unknown_file` (not a proof or receipt), `unreadable`, and `corrupt` (a proof that does not parse). |
+| `verify: keys=<ids> …` | The key ids that signed what was checked, and whether `--key` pinned them. |
+| `verify: ok` or `verify: <n> fault(s)` | The last line. |
+
+| Exit | When |
+|---|---|
+| 0 | Nothing was flagged. |
+| 1 | At least one fault, or the store could not be read. |
+| 2 | Nothing to check, a `--key` that is not 64 lowercase hex, or a `--store` with none of the provenance files. |
