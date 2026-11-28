@@ -1,0 +1,22 @@
+---
+source: crates/dreamd-cli/tests/cli_help.rs
+expression: "subcommand_help(\"undo-cycle\")"
+---
+Undo one dream cycle: put back the LESSONS.md, pins and archived events it changed, and keep every event appended before or after it.
+
+COMMIT is the cycle's `dreamd: cycle <date>` commit. Works with uncommitted appends and after a `dreamd forget`, without `git revert`: an event `dreamd forget` removed is never brought back. It stops before changing anything, and says what to do, when a later cycle or a hand edit changed LESSONS.md, or when the lessons it would put back cite a forgotten event.
+
+The undo is one atomic write. It appends a record (ids only) to `.agent/.dreamd/provenance/undos.jsonl`, refreshes the search index, and commits the memory files as `dreamd: undo cycle <date>` with an `undoes:` trailer when git allows a cycle's commit. Stop a live `dreamd watch` first; the command refuses while the daemon is running.
+
+Usage: undo-cycle [OPTIONS] <COMMIT>
+
+Arguments:
+  <COMMIT>
+          The dream cycle's commit (`git log --oneline --grep '^dreamd: cycle'`)
+
+Options:
+      --dry-run
+          Print what would change, without writing anything
+
+  -h, --help
+          Print help (see a summary with '-h')

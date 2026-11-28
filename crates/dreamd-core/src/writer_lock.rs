@@ -78,6 +78,8 @@ pub enum WriterKind {
     Checkout,
     Bisect,
     Repair,
+    /// `dreamd undo-cycle` (DMD-159).
+    Undo,
 }
 
 impl WriterKind {
@@ -93,6 +95,7 @@ impl WriterKind {
             Self::Checkout => "checkout",
             Self::Bisect => "bisect",
             Self::Repair => "repair",
+            Self::Undo => "undo",
         }
     }
 }

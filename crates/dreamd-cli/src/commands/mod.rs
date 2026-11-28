@@ -27,6 +27,7 @@ pub mod service;
 pub mod setup;
 pub mod setup_mcp;
 pub mod status;
+pub mod undo_cycle;
 pub mod uninstall;
 pub mod update;
 pub mod vectors;

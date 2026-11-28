@@ -72,6 +72,17 @@ impl DreamArgs {
     }
 }
 
+/// Arguments for the `dreamd undo-cycle` subcommand (DMD-159).
+#[derive(Args, Debug)]
+pub struct UndoCycleArgs {
+    /// The dream cycle's commit (`git log --oneline --grep '^dreamd: cycle'`).
+    #[arg(value_name = "COMMIT")]
+    pub commit: String,
+    /// Print what would change, without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 /// Arguments for the `dreamd forget` subcommand (BZR-151).
 #[derive(Args, Debug)]
 pub struct ForgetArgs {
@@ -267,6 +278,22 @@ pub enum Command {
     ///
     /// The systemd unit, LaunchAgent, or scheduled task stays installed; removing it is `dreamd service uninstall`.
     Uninstall(UninstallArgs),
+    /// Undo one dream cycle: put back the LESSONS.md, pins and archived
+    /// events it changed, and keep every event appended before or after it.
+    ///
+    /// COMMIT is the cycle's `dreamd: cycle <date>` commit. Works with
+    /// uncommitted appends and after a `dreamd forget`, without `git
+    /// revert`: an event `dreamd forget` removed is never brought back. It
+    /// stops before changing anything, and says what to do, when a later
+    /// cycle or a hand edit changed LESSONS.md, or when the lessons it would
+    /// put back cite a forgotten event.
+    ///
+    /// The undo is one atomic write. It appends a record (ids only) to
+    /// `.agent/.dreamd/provenance/undos.jsonl`, refreshes the search index,
+    /// and commits the memory files as `dreamd: undo cycle <date>` with an
+    /// `undoes:` trailer when git allows a cycle's commit. Stop a live
+    /// `dreamd watch` first; the command refuses while the daemon is running.
+    UndoCycle(UndoCycleArgs),
     /// Stop local dreamd servers, keep the cached binaries of this version and of an installed service, and remove the others.
     Update(UpdateArgs),
     /// Check proofs, forget receipts and a copied store's provenance files, offline.
@@ -1020,6 +1047,41 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_undo_cycle(args: UndoCycleArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    #[cfg(unix)]
+    let socket = dreamd_core::client::resolve_daemon_socket();
+    #[cfg(not(unix))]
+    let socket: Option<PathBuf> =
+        home_dir().map(|h| dreamd_core::layout::DaemonHome::new(h.join(".agent")).server_json());
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    // Unlocked handles, as `run_forget`: the index refresh logs to stderr.
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
+    match commands::undo_cycle::run(
+        &cwd,
+        socket.as_deref(),
+        &args.commit,
+        args.dry_run,
+        now_sec,
+        &mut out,
+        &mut err,
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(commands::undo_cycle::UndoCliError::NotFound) => ExitCode::from(2),
         Err(e) => {
             eprintln!("dreamd: error — {e}");
             ExitCode::from(1)
@@ -2121,6 +2183,7 @@ pub fn run() -> ExitCode {
         Command::Status => run_status(),
         Command::Verify(args) => run_verify(args),
         Command::Uninstall(args) => run_uninstall(args),
+        Command::UndoCycle(args) => run_undo_cycle(args),
         Command::Update(args) => run_update(args),
         Command::Watch(args) => run_watch(args),
         Command::Vectors(args) => match args.command {

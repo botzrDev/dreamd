@@ -87,6 +87,8 @@ pub struct RedoEdge {
 pub enum CycleKind {
     Dream,
     Forget,
+    /// `dreamd undo-cycle` (DMD-159).
+    Undo,
 }
 
 impl CycleKind {
@@ -94,6 +96,7 @@ impl CycleKind {
         match self {
             Self::Dream => "dream",
             Self::Forget => "forget",
+            Self::Undo => "undo",
         }
     }
 }

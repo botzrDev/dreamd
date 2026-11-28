@@ -82,8 +82,8 @@ git add .agent .gitignore && git commit -m "Add dreamd memory" -- .agent .gitign
 
 ```text
 archive, blame, doctor, dream, forget, init, mcp, memory, migrate, recall,
-report, reset, salience-drift, score, service, setup, status, uninstall,
-update, vectors, version, watch
+report, reset, salience-drift, score, service, setup, status, undo-cycle,
+uninstall, update, vectors, version, watch
 ```
 
 Any other first argument is passed to `dreamd mcp` (so `npx -y dreamd-mcp --project-root /abs/path` works). A leading `--help` / `-h` or `--version` / `-V` is answered by the shim itself; `npx -y dreamd-mcp version` prints the native binary's build info.
