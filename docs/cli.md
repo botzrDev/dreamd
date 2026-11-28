@@ -40,13 +40,15 @@ On the npm path the shim does not put `dreamd` on `PATH`. Use `npx -y dreamd-mcp
 Prints six lines, or seven while the daemon home holds a project store, plus a `service:` line at the end when an installed `dreamd service` names a binary that is gone. Exit 0 when the daemon answers, exit 1 when it does not (the lines are still printed).
 
 ```text
-daemon: running | not running | not responding (it accepted a connection but did not answer within 2 s)
+daemon: running | running, but version mismatch: … | not running | not responding (it accepted a connection but did not answer within 2 s)
 socket: <path>
 project: <root> (registered | not registered)
 last_dream_cycle: <time> (<status>) | never run (<status>)
 memory_in_git: no git repo | committed | ignored | not committed  (…) | error (…)
 recent log: (none) | recent log (last 5 lines):
 ```
+
+`running, but version mismatch: …` is a daemon of another version, which refuses every MCP call. The sentence names the daemon's version and the commands that fix it, in the form your launcher runs, and `status` exits 1. `dreamd doctor` prints the same sentence as `daemon_version: mismatch` and exits 1.
 
 With no `.agent/` in the working directory, the project line is `project: no .agent/ store in CWD`, the cycle line is `last_dream_cycle: (no store)`, and the git line is `memory_in_git: (no store)`. `not committed` names the command that commits the store, which `git clean -fd` can otherwise delete. Off Unix the address label is `server_json`, not `socket`. This is not `dreamd service status`.
 

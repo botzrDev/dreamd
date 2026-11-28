@@ -89,6 +89,9 @@ pub fn run(
             "daemon: not responding (it accepted a connection but did not answer within {} s)",
             STATUS_DEADLINE_SECS
         )?,
+        // DMD-92 (T131-08): a daemon of another version refuses every MCP
+        // call, so it is not healthy. The sentence names the fix (BZR-1531).
+        Liveness::Mismatch(ref msg) => writeln!(out, "daemon: running, but {msg}")?,
     }
     let live = liveness == Liveness::Running;
     // Label the address line for the transport that is actually in use. On Unix
@@ -176,8 +179,8 @@ pub fn run(
 }
 
 /// What the liveness probe found (DRM-121).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Liveness {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Liveness {
     /// Nothing accepted the connection.
     NotRunning,
     /// The daemon answered.
@@ -185,6 +188,10 @@ enum Liveness {
     /// Something accepted the connection but did not answer in time.
     #[cfg_attr(not(unix), allow(dead_code))]
     NotResponding,
+    /// The daemon answered, but runs another version: the sentence from
+    /// `version_mismatch_message`, which names the fix (DMD-92).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Mismatch(String),
 }
 
 /// The status probe's deadline in whole seconds, as the report prints it.
@@ -199,10 +206,11 @@ const STATUS_DEADLINE_SECS: u64 = 2;
 /// answers `400` without opening a project, within
 /// [`dreamd_core::daemon_client::STATUS_DEADLINE`] (DRM-121).
 ///
-/// Any HTTP answer, or a version mismatch, is `Running`; a timeout is
-/// `NotResponding`; any other failure is `NotRunning`.
+/// Any HTTP answer from this version is `Running`; a version mismatch is
+/// `Mismatch` with the fix sentence (DMD-92); a timeout is `NotResponding`;
+/// any other failure is `NotRunning`.
 #[cfg(unix)]
-fn daemon_liveness(path: &Path) -> Liveness {
+pub(crate) fn daemon_liveness(path: &Path) -> Liveness {
     use dreamd_core::daemon_client::{
         health_probe_request, send_one_within, DaemonTransportError, STATUS_DEADLINE,
     };
@@ -222,7 +230,8 @@ fn daemon_liveness(path: &Path) -> Liveness {
         health_probe_request(),
         STATUS_DEADLINE,
     )) {
-        Ok(_) | Err(DaemonTransportError::VersionMismatch(_)) => Liveness::Running,
+        Ok(_) => Liveness::Running,
+        Err(DaemonTransportError::VersionMismatch(msg)) => Liveness::Mismatch(msg),
         Err(DaemonTransportError::TimedOut { .. }) => Liveness::NotResponding,
         Err(_) => Liveness::NotRunning,
     }
@@ -236,7 +245,7 @@ fn daemon_liveness(path: &Path) -> Liveness {
 /// `SIGKILL`ed watch left behind still parses, so presence proves nothing and
 /// only the connect can tell "running" from "stale address file".
 #[cfg(not(unix))]
-fn daemon_liveness(path: &Path) -> Liveness {
+pub(crate) fn daemon_liveness(path: &Path) -> Liveness {
     if dreamd_core::daemon_client::tcp_daemon_is_live(path) {
         Liveness::Running
     } else {
@@ -249,17 +258,16 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// A fake daemon on `sock` that answers every request `400`, as a
+    /// daemon's middleware answers the probe with no `X-Agent-Root`, stating
+    /// `version` in `x-dreamd-version` (none when `None`).
     #[cfg(unix)]
-    #[test]
-    fn daemon_running_when_socket_present() {
+    fn fake_daemon(sock: &Path, version: Option<&'static str>) -> std::os::unix::net::UnixListener {
         use std::io::{BufRead, Write};
 
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("dreamd.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind listener");
-        // DRM-121: the listener answers, as a daemon's middleware answers the
-        // probe with no `X-Agent-Root`. Each connection on its own thread; the
-        // connect probe's connection ends before it sends anything.
+        let listener = std::os::unix::net::UnixListener::bind(sock).expect("bind listener");
+        // Each connection on its own thread; the connect probe's connection
+        // ends before it sends anything.
         let server = listener.try_clone().expect("clone listener");
         std::thread::spawn(move || {
             for stream in server.incoming() {
@@ -275,12 +283,28 @@ mod tests {
                             Ok(_) => {}
                         }
                     }
+                    let header = version
+                        .map(|v| format!("x-dreamd-version: {v}\r\n"))
+                        .unwrap_or_default();
                     let _ = stream.write_all(
-                        b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\n{header}content-length: 0\r\nconnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
                     );
                 });
             }
         });
+        listener
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_running_when_socket_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("dreamd.sock");
+        // DRM-121: the listener answers, as this version's daemon does.
+        let listener = fake_daemon(&sock, Some(env!("CARGO_PKG_VERSION")));
         let mut buf = Vec::new();
         let live = run(
             dir.path(),
@@ -292,7 +316,62 @@ mod tests {
         .unwrap();
         let out = String::from_utf8(buf).unwrap();
         assert!(live, "live listener must report the daemon running");
-        assert!(out.contains("daemon: running"), "got: {out}");
+        assert!(out.contains("daemon: running\n"), "got: {out}");
+        drop(listener);
+    }
+
+    /// DMD-92 (T131-08): a daemon of another version refuses every MCP call.
+    /// `status` names the mismatch and its fix, and exits 1.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_of_another_version_is_not_healthy() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("dreamd.sock");
+        let listener = fake_daemon(&sock, Some("1.2.2"));
+        let mut buf = Vec::new();
+        let live = run(
+            dir.path(),
+            Some(&sock),
+            Some(Path::new("/no/registry.toml")),
+            &[],
+            &mut buf,
+        )
+        .unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(!live, "a mismatched daemon must not read as healthy: {out}");
+        let line = out.lines().next().unwrap();
+        assert!(
+            line.starts_with("daemon: running, but version mismatch: client ")
+                && line.contains(", daemon 1.2.2. ")
+                && line.contains("Stop the other daemon"),
+            "the daemon line must name the mismatch and its fix; got: {line:?}"
+        );
+        drop(listener);
+    }
+
+    /// A daemon from before the handshake states no version (BZR-1519).
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_that_states_no_version_is_not_healthy() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("dreamd.sock");
+        let listener = fake_daemon(&sock, None);
+        let mut buf = Vec::new();
+        let live = run(
+            dir.path(),
+            Some(&sock),
+            Some(Path::new("/no/registry.toml")),
+            &[],
+            &mut buf,
+        )
+        .unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(!live, "got: {out}");
+        assert!(
+            out.contains("daemon: running, but version mismatch: client ")
+                && out.contains("daemon unknown"),
+            "got: {out}"
+        );
         drop(listener);
     }
 

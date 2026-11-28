@@ -66,6 +66,11 @@ pub struct StopReport {
     /// can stop this home's `watch` and spare another home's `mcp` in the same
     /// sweep.
     pub spared: bool,
+    /// Whether one of the processes this pass stopped was a `dreamd watch`.
+    /// `update` then tells the user to start the daemon again (DMD-92,
+    /// T131-07): nothing else restarts it, and a second harness on the same
+    /// project is refused while no daemon runs.
+    pub stopped_watch: bool,
 }
 
 /// Injectable stop hook. `cli.rs` passes a closure that captures this
@@ -172,6 +177,7 @@ pub fn stop_local_servers(scope: &StopScope<'_>, err: &mut dyn Write) -> StopRep
         attempted: false,
         matched: false,
         spared: false,
+        stopped_watch: false,
     }
 }
 
@@ -192,6 +198,7 @@ fn stop_scoped(
         attempted: true,
         matched: false,
         spared: false,
+        stopped_watch: false,
     };
 
     // Neither rule can fire, so every matching process would have to be taken
@@ -235,7 +242,10 @@ fn stop_scoped(
     }
     for target in planned_stops(&candidates, scope) {
         match kill(target.pid) {
-            Ok(()) => report.matched = true,
+            Ok(()) => {
+                report.matched = true;
+                report.stopped_watch |= target.label == "dreamd watch";
+            }
             Err(e) => {
                 // A signal that did not land leaves the process running just as
                 // surely as a refusal does, so it counts as `spared` too —
@@ -1141,7 +1151,42 @@ mod tests {
         assert!(report.attempted);
         assert!(report.matched, "a signaled process must be reported");
         assert!(!report.spared, "nothing was left running");
+        assert!(
+            report.stopped_watch,
+            "the stopped process was a watch (DMD-92)"
+        );
         assert!(err.is_empty(), "no warning expected, got: {err}");
+    }
+
+    /// A stop that ends only a `dreamd mcp` stopped no watch (DMD-92).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_only_mcp_reports_no_stopped_watch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let proc_root = root.join("proc");
+        let home = root.join("home/ours");
+        let cache = home.join(".cache/dreamd-mcp");
+        let exe = home.join(".cargo/bin/dreamd");
+        fs::create_dir_all(&home).unwrap();
+        touch_binary(&exe);
+        write_proc_entry(
+            &proc_root,
+            4243,
+            &["dreamd", "mcp"],
+            Some(home.to_str().unwrap()),
+            &exe,
+        );
+
+        let scope = StopScope {
+            home: Some(&home),
+            cache_dir: Some(&cache),
+        };
+        let (signalled, report, _) = run_stop(&proc_root, &scope);
+
+        assert_eq!(signalled, vec![4243]);
+        assert!(report.matched);
+        assert!(!report.stopped_watch, "only an mcp was stopped");
     }
 
     /// The plan's process list is the set `stop_scoped` signals, in the same

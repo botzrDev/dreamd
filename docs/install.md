@@ -262,8 +262,10 @@ and `doctor` exits 1.
 `dreamd update --restart` is a different verb. Every `dreamd update` stops local
 `mcp` / `watch` processes — `--restart` only says so out loud — and that includes
 the one the service supervises, which runs under your `HOME`. Nothing is brought
-back automatically: reload your MCP harness for the servers it spawns, and run
-`dreamd service restart` for the service.
+back automatically: start a foreground `dreamd watch` again, reload your MCP
+harness for the servers it spawns, and run `dreamd service restart` for the
+service. When `update` stopped a `watch`, its restart contract names the command
+that starts it again, in the form you run dreamd.
 
 If no unit / LaunchAgent was ever installed, `restart` fails exactly the way
 `start` does: the supervisor's own error, exit 1. A host with no supervisor at

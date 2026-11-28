@@ -127,14 +127,38 @@ const COMPRESSED_NEXT: &str =
     "next: reload your MCP harness, then run `npx -y dreamd-mcp` (floating)";
 
 /// Print the labeled restart contract. `step_one` states what happened (or
-/// would happen) to local `dreamd mcp` / `dreamd watch` processes; steps 2
-/// to 4 are fixed.
-fn write_contract(out: &mut dyn Write, header: &str, step_one: &str) -> std::io::Result<()> {
+/// would happen) to local `dreamd mcp` / `dreamd watch` processes.
+/// `restart_watch`, when the stop ended a `dreamd watch`, is the step that
+/// starts it again (DMD-92); it comes before the reload, so the harness's
+/// `dreamd mcp` finds the daemon. The reload, re-run and pin steps are fixed.
+fn write_contract(
+    out: &mut dyn Write,
+    header: &str,
+    step_one: &str,
+    restart_watch: Option<&str>,
+) -> std::io::Result<()> {
     writeln!(out, "{header}")?;
-    writeln!(out, "  1. {step_one}")?;
-    writeln!(out, "  2. {RELOAD_STEP}")?;
-    writeln!(out, "  3. {RERUN_STEP}")?;
-    writeln!(out, "  4. {PIN_STEP}")
+    let steps =
+        std::iter::once(step_one)
+            .chain(restart_watch)
+            .chain([RELOAD_STEP, RERUN_STEP, PIN_STEP]);
+    for (n, step) in steps.enumerate() {
+        writeln!(out, "  {}. {step}", n + 1)?;
+    }
+    Ok(())
+}
+
+/// The command that starts the daemon `update` stopped, in the form this
+/// install runs (DMD-92, T131-07). With a `dreamd service` installed it is
+/// `service restart`, as docs/install.md says: a service whose `watch` exited cleanly on SIGTERM is not
+/// restarted by its manager (`Restart=on-failure`).
+fn restart_watch_command(req: &UpdateRequest<'_>) -> String {
+    let prefix = req.command_prefix();
+    if req.service.is_some() {
+        format!("{prefix} service restart")
+    } else {
+        format!("{prefix} watch")
+    }
 }
 
 /// Remove every entry directly under `cache_dir` whose file name is not in
@@ -242,10 +266,15 @@ pub fn run(
                     "dry-run: --restart requested — the stop below would run; nothing is stopped now"
                 )?;
             }
+            let restart_watch = format!(
+                "if a `dreamd watch` was stopped, start it again with `{}`",
+                restart_watch_command(req)
+            );
             write_contract(
                 out,
                 "restart contract (dry-run — nothing changes):",
                 "would stop local `dreamd mcp` / `dreamd watch` processes if running",
+                Some(&restart_watch),
             )?;
         } else {
             writeln!(out, "{COMPRESSED_NEXT}")?;
@@ -393,7 +422,19 @@ pub fn run(
                 "stop local `dreamd mcp` / `dreamd watch` yourself — this command does not stop them on Windows"
             }
         };
-        write_contract(out, "restart contract:", step_one)?;
+        let restart_watch = report.stopped_watch.then(|| {
+            format!(
+                "start the daemon again with `{}`: this update stopped your `dreamd watch`, and nothing restarts it",
+                restart_watch_command(req)
+            )
+        });
+        write_contract(out, "restart contract:", step_one, restart_watch.as_deref())?;
+    } else if report.stopped_watch {
+        writeln!(
+            out,
+            "next: start `{}` again, reload your MCP harness, then run `npx -y dreamd-mcp` (floating)",
+            restart_watch_command(req)
+        )?;
     } else {
         writeln!(out, "{COMPRESSED_NEXT}")?;
     }

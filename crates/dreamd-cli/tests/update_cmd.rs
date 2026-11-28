@@ -87,16 +87,19 @@ const ATTEMPTED_NO_MATCH: StopReport = StopReport {
     attempted: true,
     matched: false,
     spared: false,
+    stopped_watch: false,
 };
 const MATCHED: StopReport = StopReport {
     attempted: true,
     matched: true,
     spared: false,
+    stopped_watch: false,
 };
 const NOT_ATTEMPTED: StopReport = StopReport {
     attempted: false,
     matched: false,
     spared: false,
+    stopped_watch: false,
 };
 /// The AILAB-584 shape: a `dreamd mcp` / `dreamd watch` matched but belonged to
 /// another `$HOME`, so it was deliberately left running.
@@ -104,13 +107,101 @@ const SPARED: StopReport = StopReport {
     attempted: true,
     matched: false,
     spared: true,
+    stopped_watch: false,
 };
 /// Mixed sweep: this home's daemon stopped, another home's spared.
 const MATCHED_AND_SPARED: StopReport = StopReport {
     attempted: true,
     matched: true,
     spared: true,
+    stopped_watch: false,
 };
+
+/// This home's `dreamd watch` was stopped.
+const STOPPED_WATCH: StopReport = StopReport {
+    attempted: true,
+    matched: true,
+    spared: false,
+    stopped_watch: true,
+};
+
+/// DMD-92 (T131-07): when update stopped a `watch`, the contract says to start
+/// it again, in the launcher's form, before the harness reload.
+#[test]
+fn update_that_stopped_watch_says_to_start_it_again() {
+    let f = Fixture::new();
+    let (_, stdout) = run_update(&f, false, false, false, STOPPED_WATCH);
+    let step = stdout
+        .lines()
+        .find(|l| l.contains("start the daemon again"))
+        .unwrap_or_else(|| panic!("no restart step; got: {stdout:?}"));
+    assert!(
+        step.starts_with("  2. ") && step.contains("`npx -y dreamd-mcp watch`"),
+        "step 2 must start the daemon with the launcher's command; got: {step:?}"
+    );
+    assert!(
+        stdout.contains("  3. reload your MCP harness"),
+        "the reload follows it; got: {stdout:?}"
+    );
+}
+
+/// A stop that ended only `dreamd mcp` adds no restart step.
+#[test]
+fn update_that_stopped_no_watch_adds_no_restart_step() {
+    let f = Fixture::new();
+    let (_, stdout) = run_update(&f, false, false, false, MATCHED);
+    assert!(
+        !stdout.contains("start the daemon again"),
+        "got: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("  2. reload your MCP harness"),
+        "got: {stdout:?}"
+    );
+}
+
+/// `--quiet` keeps the restart in its one line.
+#[test]
+fn quiet_update_that_stopped_watch_names_the_restart() {
+    let f = Fixture::new();
+    let (_, stdout) = run_update(&f, false, true, false, STOPPED_WATCH);
+    assert!(
+        stdout.contains("next: start `npx -y dreamd-mcp watch` again"),
+        "got: {stdout:?}"
+    );
+}
+
+/// With a `dreamd service` installed, the daemon comes back with
+/// `service restart`.
+#[test]
+fn update_with_a_service_restarts_it_with_service_restart() {
+    let f = Fixture::new();
+    let socket = f.socket();
+    let cache_tree = f.cache_tree();
+    let service = InstalledService {
+        file: f.home.path().join("dreamd.service"),
+        exe: cache_tree.join(env!("CARGO_PKG_VERSION")).join("dreamd"),
+        working_dir: Some(PathBuf::from("/home/u/proj")),
+    };
+    let mut stop = |_: &mut dyn std::io::Write| STOPPED_WATCH;
+    let req = update::UpdateRequest {
+        socket: Some(&socket),
+        cache_dir: Some(&cache_tree),
+        dry_run: false,
+        quiet: false,
+        restart: false,
+        cargo_install_hint: None,
+        service: Some(&service),
+    };
+    let mut out = Cursor::new(Vec::new());
+    let mut err = Cursor::new(Vec::new());
+    update::run(&req, &mut stop, &mut out, &mut err).unwrap();
+    let stdout = String::from_utf8(out.into_inner()).unwrap();
+    assert!(
+        stdout.contains("start the daemon again with `npx -y dreamd-mcp service restart`"),
+        "got: {stdout:?}"
+    );
+}
 
 /// The dry-run plan spells out the whole restart contract — stop, reload the
 /// harness, re-run floating npx — while mutating nothing.

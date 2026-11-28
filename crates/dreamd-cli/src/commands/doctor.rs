@@ -764,6 +764,12 @@ fn check_orphaned_uds(socket: Option<&Path>, out: &mut impl Write) -> io::Result
             "orphaned_uds: none (daemon live at {})",
             sock.display()
         )?;
+        // DMD-92 (T131-08): one versioned request. A daemon of another
+        // version refuses every MCP call, so doctor must not call it healthy.
+        if let super::status::Liveness::Mismatch(msg) = super::status::daemon_liveness(sock) {
+            writeln!(out, "daemon_version: mismatch  [WARNING: {msg}]")?;
+            return Ok(false);
+        }
         Ok(true)
     } else {
         writeln!(
@@ -2209,6 +2215,48 @@ mod tests {
             "orphan socket must WARN; got: {output:?}"
         );
         assert!(!ok, "orphan socket must return all_ok=false");
+    }
+
+    /// DMD-92 (T131-08): doctor's daemon check sends one versioned request,
+    /// and a daemon of another version fails it with the fix sentence.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_flags_a_daemon_of_another_version() {
+        use std::io::{BufRead, Write};
+
+        let cfg = Config::default();
+        let (root, dir) = setup_agent_root("mismatch-uds");
+        let sock = dir.path().join("dreamd.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = listener.try_clone().unwrap();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let Ok(mut stream) = stream else { return };
+                std::thread::spawn(move || {
+                    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => return,
+                            Ok(_) if line == "\r\n" => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 400 Bad Request\r\nx-dreamd-version: 1.2.2\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    );
+                });
+            }
+        });
+        let (ok, output, _) = run_with(&cfg, &root, None, Some(&sock), DoctorFlags::default());
+        assert!(
+            output.contains("daemon_version: mismatch  [WARNING: version mismatch: client ")
+                && output.contains(", daemon 1.2.2. "),
+            "doctor must name the mismatch; got: {output:?}"
+        );
+        assert!(!ok, "a mismatched daemon must fail doctor; got: {output:?}");
+        drop(listener);
     }
 
     #[cfg(unix)]
