@@ -67,7 +67,8 @@ function validateRedirect(location, currentUrl) {
 const DREAMD_SUBCOMMANDS = new Set([
   'init', 'setup', 'watch', 'doctor', 'dream', 'reset', 'service', 'uninstall', 'update',
   'version', 'mcp', 'blame', 'salience-drift', 'memory', 'forget',
-  'vectors', 'archive', 'migrate', 'proof', 'recall', 'report', 'score', 'status', 'verify',
+  'vectors', 'archive', 'migrate', 'proof', 'recall', 'report', 'score', 'status', 'undo-cycle',
+  'verify',
 ]);
 
 // A recognized first token is forwarded to `dreamd` verbatim; a bare invocation
