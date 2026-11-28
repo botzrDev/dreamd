@@ -46,6 +46,7 @@ pub mod registry;
 pub mod report;
 pub mod retention;
 pub mod salience;
+pub mod signing;
 pub use salience::{salience_with_context, RecurrenceContext};
 #[cfg(test)]
 mod test_support;

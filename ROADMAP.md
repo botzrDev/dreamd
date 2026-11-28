@@ -45,11 +45,13 @@ BM25 × salience.
   and removed in 2.0. Branch `.agent/` with git.
 - **Provenance ledger** — derivation edges recorded under
   `.agent/.dreamd/provenance/`, checked read-only by `dreamd doctor --provenance`.
-  Unsigned; no stored root; records derivation, not trust
+  Stored roots and the forget receipt are signed on `main` (DMD-38, not
+  released); records derivation, not trust
   ([`docs/provenance.md`](docs/provenance.md)).
 - **`dreamd forget <id>`** — removes one event and the lesson state that names
   it, rescans `.agent/` for what still holds it, with `--dry-run` and a
-  `--proof` receipt (`forget-receipt/1.1`, not a signed proof).
+  `--proof` receipt (`forget-receipt/1.2` on `main`, signed, not a membership
+  proof).
 - **Recall inspection** — `dreamd blame`, `recall --without` /
   `--without-cluster`, `explain=1` citations and repeatable `exclude=` on
   `GET /api/v1/recall`, `dreamd salience-drift` and

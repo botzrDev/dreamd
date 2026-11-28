@@ -163,7 +163,15 @@ fn a_dream_cycle_stores_the_root_and_doctor_agrees() {
     let roots = std::fs::read_to_string(roots_path(&env)).expect("the cycle stores a root");
     assert_eq!(roots.lines().count(), 1, "one stored root: {roots}");
     let stored: serde_json::Value = serde_json::from_str(roots.trim_end()).expect("JSON");
-    assert_eq!(stored["schema_version"], "provenance-root/1.0");
+    assert_eq!(stored["schema_version"], "provenance-root/1.1");
+    // DMD-38: signed by the key the cycle created in the test's home.
+    let key: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(env.home.path().join(".agent/provenance_key.json")).expect("key"),
+    )
+    .expect("key JSON");
+    assert_eq!(stored["signature"]["alg"], "ed25519");
+    assert_eq!(stored["signature"]["public_key"], key["public_key"]);
+    assert!(!env.agent().join("provenance_key.json").exists());
     let ledger = std::fs::read(ledger_path(&env)).expect("the cycle writes edges");
     assert!(stored["ledger_bytes"].as_u64().unwrap() > 0);
     assert!(stored["ledger_bytes"].as_u64().unwrap() <= ledger.len() as u64);
@@ -176,6 +184,46 @@ fn a_dream_cycle_stores_the_root_and_doctor_agrees() {
         "{provenance}"
     );
     assert!(!provenance.contains("stored_root_mismatch"), "{provenance}");
+    assert!(
+        provenance.contains("provenance: signed_roots=1 unsigned_roots=0 keys="),
+        "{provenance}"
+    );
+}
+
+/// DMD-38: someone without the key edits the ledger and rewrites the stored
+/// root's hashes and Merkle root to match. Before signing, that edit was
+/// invisible; now the signature no longer verifies.
+#[test]
+fn doctor_reports_a_stored_root_rewritten_without_the_key() {
+    let env = store_after_one_cycle();
+    let ledger = std::fs::read_to_string(ledger_path(&env)).unwrap();
+    let mut lines: Vec<&str> = ledger.lines().collect();
+    lines.swap(0, 1);
+    let edited = lines.join("\n") + "\n";
+    std::fs::write(ledger_path(&env), &edited).unwrap();
+
+    let roots = std::fs::read_to_string(roots_path(&env)).unwrap();
+    let mut stored: serde_json::Value = serde_json::from_str(roots.trim_end()).unwrap();
+    let covered = &edited.as_bytes()[..stored["ledger_bytes"].as_u64().unwrap() as usize];
+    use sha2::Digest;
+    let sha: String = sha2::Sha256::digest(covered)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    stored["ledger_sha256"] = serde_json::Value::String(sha);
+    std::fs::write(roots_path(&env), format!("{stored}\n")).unwrap();
+
+    let (code, after) = doctor_provenance(&env);
+    assert_eq!(code, Some(1), "{after}");
+    assert!(
+        after.contains("provenance: bad_signature roots_line=1 "),
+        "{after}"
+    );
+    assert!(!after.contains("reason=bytes_changed"), "{after}");
+    assert!(
+        after.contains("[WARNING: a stored root's signature is missing or does not verify"),
+        "{after}"
+    );
 }
 
 #[test]

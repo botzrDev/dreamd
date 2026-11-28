@@ -30,9 +30,10 @@
 //! `dreamd forget` is the CLI. It calls [`cascade`] when no daemon is
 //! live, or [`preview`] for `--dry-run`. After the forget it rescans the store
 //! ([`crate::verify::rescan`]). `--proof` writes a forget receipt
-//! ([`render_receipt`], `forget-receipt/1.1`) that carries the rescan's
-//! result. The receipt is unsigned; the signed membership proof in
-//! `docs/provenance.md` is still absent.
+//! ([`render_receipt`], `forget-receipt/1.2`) that carries the rescan's
+//! result, signed with the provenance key when it is available (DMD-38). It
+//! is not the membership proof in `docs/provenance.md`, which is still
+//! absent.
 
 use std::io;
 
@@ -353,7 +354,7 @@ pub fn preview(agent_root: &AgentRoot, id: &EventId) -> Result<ForgetReport, For
 }
 
 /// Schema token of the file `dreamd forget --proof` writes.
-pub const FORGET_RECEIPT_SCHEMA: &str = "forget-receipt/1.1";
+pub const FORGET_RECEIPT_SCHEMA: &str = "forget-receipt/1.2";
 
 /// What happened to the project's search index, which the CLI refreshes and
 /// compacts after [`cascade`].
@@ -519,8 +520,13 @@ struct ReceiptOrphan<'a> {
     to: &'a str,
 }
 
-/// Render the `forget-receipt/1.1` file: one compact JSON object and a
+/// Render the `forget-receipt/1.2` file: one compact JSON object and a
 /// trailing `\n`.
+///
+/// 1.2 (DMD-38) adds `signature`, the last key, when `key` is given: the
+/// provenance key's signature over the object without that key
+/// ([`crate::signing::sign_object`]). With no key the receipt has no
+/// `signature` key.
 ///
 /// The 1.0 keys come first, with their 1.0 meaning: `schema_version`,
 /// `event_id`, `removed`, `lesson`, `root` (the recomputed Merkle root from
@@ -549,6 +555,7 @@ pub fn render_receipt(
     outcome: &ForgetOutcome,
     verification: &crate::verify::Verification,
     ledger: &crate::provenance::ProvenanceReport,
+    key: Option<&crate::signing::ProvenanceKey>,
 ) -> String {
     let id = event_id.as_str();
     let receipt = Receipt {
@@ -581,9 +588,13 @@ pub fn render_receipt(
         },
     };
     // Plain strings, integers, and bools: serialization cannot fail.
-    let mut out = serde_json::to_string(&receipt).expect("receipt serializes");
-    out.push('\n');
-    out
+    let unsigned = serde_json::to_vec(&receipt).expect("receipt serializes");
+    let mut out = match key {
+        Some(key) => crate::signing::sign_object(key, &unsigned),
+        None => unsigned,
+    };
+    out.push(b'\n');
+    String::from_utf8(out).expect("JSON is UTF-8")
 }
 
 #[cfg(all(test, unix))]
@@ -940,11 +951,11 @@ mod tests {
         let root = AgentRoot::new(std::path::Path::new("/p"));
         let outcome = ForgetOutcome::new(&root, &report, IndexOutcome::Absent, &GitScan::NoRepo);
 
-        let text = render_receipt(&eid('A'), &report, &outcome, &clean(), &ledger);
+        let text = render_receipt(&eid('A'), &report, &outcome, &clean(), &ledger, None);
 
         assert!(text.ends_with('\n') && !text.ends_with("\n\n"));
         assert!(!text.contains("\"signature\""), "{text}");
-        assert!(text.starts_with("{\"schema_version\":\"forget-receipt/1.1\",\"event_id\""));
+        assert!(text.starts_with("{\"schema_version\":\"forget-receipt/1.2\",\"event_id\""));
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["schema_version"], FORGET_RECEIPT_SCHEMA);
         assert_eq!(v["event_id"], eid('A').as_str());
@@ -977,6 +988,7 @@ mod tests {
             &outcome,
             &clean(),
             &ledger,
+            None,
         ))
         .unwrap();
         assert_eq!(
@@ -1035,6 +1047,7 @@ mod tests {
             &outcome,
             &clean(),
             &ledger,
+            None,
         ))
         .unwrap();
         assert_eq!(v["verification"]["status"], "complete_in_store");
@@ -1072,6 +1085,7 @@ mod tests {
             &outcome,
             &partial,
             &ledger,
+            None,
         ))
         .unwrap();
         assert_eq!(v["verification"]["status"], "partial");
@@ -1109,7 +1123,7 @@ mod tests {
             &GitScan::Failed("no".to_string()),
         );
 
-        let text = render_receipt(&eid('A'), &report, &outcome, &clean(), &ledger);
+        let text = render_receipt(&eid('A'), &report, &outcome, &clean(), &ledger, None);
 
         let keys: Vec<&str> = [
             "schema_version",
@@ -1139,6 +1153,50 @@ mod tests {
                 {"place": "index", "reason": "merge_pending"},
             ])
         );
+    }
+
+    #[test]
+    fn a_signed_receipt_puts_signature_last_and_an_edit_fails_the_check() {
+        use crate::signing::{check_object, Check, ProvenanceKey};
+        let report = ForgetReport::untouched(StoreCopies::default());
+        let ledger = crate::provenance::ProvenanceReport {
+            root: "ab".repeat(32),
+            orphans: Vec::new(),
+            missing: Vec::new(),
+            corrupt_lines: Vec::new(),
+            skipped_unknown_kind: 0,
+        };
+        let root = AgentRoot::new(std::path::Path::new("/p"));
+        let outcome = ForgetOutcome::new(
+            &root,
+            &report,
+            IndexOutcome::Cleared,
+            &GitScan::Failed("no".to_string()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let key = ProvenanceKey::load_or_create(&dir.path().join("key.json")).unwrap();
+
+        let unsigned = render_receipt(&eid('A'), &report, &outcome, &clean(), &ledger, None);
+        let signed = render_receipt(&eid('A'), &report, &outcome, &clean(), &ledger, Some(&key));
+        assert!(signed.ends_with("}}\n"));
+        let v: serde_json::Value = serde_json::from_str(&signed).unwrap();
+        assert_eq!(v["schema_version"], "forget-receipt/1.2");
+        assert_eq!(v["signature"]["alg"], "ed25519");
+        assert_eq!(v["signature"]["public_key"], key.public_key_hex());
+        // The signed receipt is the unsigned one plus a last key.
+        let cut = signed.rfind(",\"signature\":").unwrap();
+        assert_eq!(format!("{}}}\n", &signed[..cut]), unsigned);
+
+        assert!(matches!(
+            check_object(signed.as_bytes()),
+            Check::Valid { .. }
+        ));
+        assert_eq!(check_object(unsigned.as_bytes()), Check::Unsigned);
+        let edited = signed.replace("\"removed\":false", "\"removed\":true");
+        assert!(matches!(
+            check_object(edited.as_bytes()),
+            Check::Invalid { .. }
+        ));
     }
 
     /// A store whose live log holds A (with `MARK`) and B, `LESSONS.md` built

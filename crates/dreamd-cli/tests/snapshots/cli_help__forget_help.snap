@@ -23,7 +23,7 @@ Options:
           Print what would be removed, and the memory files, branch objects and refs that would change, without writing anything
 
       --proof <PATH>
-          Write a forget-receipt/1.1 JSON file to PATH after a removal: the event id, lesson effect, ledger root and orphan edges, `cleared` and `remaining` (where copies are still kept, git history included), and `verification` (what the rescan of .agent/ found). It holds no memory content. Unsigned; not a proof
+          Write a forget-receipt/1.2 JSON file to PATH after a removal: the event id, lesson effect, ledger root and orphan edges, `cleared` and `remaining` (where copies are still kept, git history included), `verification` (what the rescan of .agent/ found), and a `signature` by your provenance key in ~/.agent/provenance_key.json. It holds no memory content. It is a signed record, not a membership proof
 
   -h, --help
           Print help (see a summary with '-h')
