@@ -367,6 +367,7 @@ pub fn run(
         all_ok &= check_score_range(lines, events, out)?;
         all_ok &= check_duplicate_ids(lines, events, out)?;
         all_ok &= check_future_timestamps(lines, events, now_sec, out)?;
+        all_ok &= check_future_ids(lines, events, now_sec, out)?;
         if config.redaction {
             all_ok &= check_stored_secrets(lines, events, out)?;
         }
@@ -407,6 +408,7 @@ pub fn run(
     }
 
     all_ok &= check_dream_cycle_wal(agent_root, flags.repair, out)?;
+    all_ok &= check_state_json(agent_root, flags.repair, out)?;
 
     if flags.repair {
         all_ok &= run_repair(agent_root, socket, flags.allow_empty_log, out, err)?;
@@ -598,6 +600,31 @@ fn check_future_timestamps(
         out,
         "future_timestamp: {}  [WARNING: timestamp more than 24 h ahead of the clock in \
          AGENT_LEARNINGS.jsonl; recall scores these lines as new until the clock reaches them]",
+        lines_head(&flagged)
+    )?;
+    Ok(false)
+}
+
+/// Records whose id is stamped more than 24 h ahead of the clock (DMD-88). The
+/// id minter does not seed from such an id (BZR-1233), so ids minted until the
+/// clock reaches it sort below it. Doctor only reports them.
+fn check_future_ids(
+    lines: &[usize],
+    events: &[AgentLearning],
+    now_sec: i64,
+    out: &mut impl Write,
+) -> io::Result<bool> {
+    let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now_sec.max(0) as u64);
+    let flagged = flagged_lines(lines, events, |record| {
+        dreamd_core::id_minter::is_ahead_of_clock(&record.id, now)
+    });
+    if flagged.is_empty() {
+        return Ok(true);
+    }
+    writeln!(
+        out,
+        "future_id: {}  [WARNING: event id more than 24 h ahead of the clock in \
+         AGENT_LEARNINGS.jsonl; new ids sort below it until the clock reaches it]",
         lines_head(&flagged)
     )?;
     Ok(false)
@@ -1199,6 +1226,63 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
 
 /// Read the dream-cycle WAL without taking the project writer lock.
 ///
+/// The config doctor runs with, and whether it loaded (DMD-88). A config that
+/// does not load is one `config:` line, and the other checks run with the
+/// default settings, so a broken `config.toml` does not hide the rest of the
+/// report. The caller fails the run when the second value is `false`.
+pub(crate) fn config_or_default(
+    loaded: Result<Config, dreamd_core::config::ConfigError>,
+    out: &mut impl Write,
+) -> io::Result<(Config, bool)> {
+    match loaded {
+        Ok(config) => Ok((config, true)),
+        Err(e) => {
+            let one_line = e
+                .to_string()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            writeln!(
+                out,
+                "config: {one_line}  [ERROR: fix the file it names; the checks below use the default settings]"
+            )?;
+            Ok((Config::default(), false))
+        }
+    }
+}
+
+/// Whether `state.json` parses (DMD-88). Every writer reads it when it takes
+/// the lock, so a file that does not parse stops the daemon and every cycle.
+/// As with the WAL, `--repair` resets it, so the error alone does not fail a
+/// repair run; an I/O error always does.
+fn check_state_json(
+    agent_root: &AgentRoot,
+    repair: bool,
+    out: &mut impl Write,
+) -> io::Result<bool> {
+    use dreamd_core::daemon_state::{read_daemon_state, DaemonStateError};
+
+    let path = agent_root.state_json();
+    let shown = path.display();
+    match read_daemon_state(agent_root) {
+        Ok(_) => {
+            writeln!(out, "state_json: ok")?;
+            Ok(true)
+        }
+        Err(DaemonStateError::Json(e)) => {
+            writeln!(
+                out,
+                "state_json: not valid ({e})  [ERROR: {shown}; run `dreamd doctor --repair` to move it aside and reset it]"
+            )?;
+            Ok(repair)
+        }
+        Err(DaemonStateError::Io(e)) => {
+            writeln!(out, "state_json: unreadable ({e})  [ERROR: {shown}]")?;
+            Ok(false)
+        }
+    }
+}
+
 /// A lock acquire would run recovery and this line would never print. With
 /// `--repair`, a WAL with an unknown format, a bad redo path or invalid JSON
 /// does not by itself fail the run: repair quarantines it, and a repair that
@@ -1396,6 +1480,13 @@ fn run_repair(
     };
 
     let mut actions: Vec<String> = Vec::new();
+    // DMD-88: the acquire above moved an unparseable state.json aside.
+    if let Some(sidecar) = lock.quarantined_state() {
+        actions.push(format!(
+            "moved the unparseable state.json to {} and wrote a fresh one",
+            sidecar.display()
+        ));
+    }
 
     #[cfg(not(unix))]
     {
@@ -3239,6 +3330,135 @@ mod tests {
         };
         let (_, output, _) = run_default(&off, &root, None);
         assert!(!output.contains("stored_secrets"), "got:\n{output}");
+    }
+
+    /// An `evt_` id whose ULID carries `ms`, with a fixed random tail.
+    fn evt_id_at_ms(ms: u64) -> String {
+        const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        let time: String = (0..10)
+            .rev()
+            .map(|i| CROCKFORD[((ms >> (5 * i)) & 31) as usize] as char)
+            .collect();
+        format!("evt_{time}SV4RRFFQ69G5FAV0")
+    }
+
+    /// DMD-88 (T131-13): an id more than 24 h ahead of the clock is flagged,
+    /// by the rule the id minter seeds by; exactly 24 h is not.
+    #[test]
+    fn future_id_lists_ids_more_than_a_day_ahead() {
+        let (root, _dir) = setup_agent_root("future-id");
+        let day_ms = 86_400_000u64;
+        let now_ms = NOW_SEC as u64 * 1000;
+        let with_id = |suffix: char, id: String| clean_record(suffix).replace(&evt_id(suffix), &id);
+        write_log(
+            &root,
+            &[
+                clean_record('0'),
+                with_id('1', evt_id_at_ms(now_ms + day_ms)),
+                with_id('2', evt_id_at_ms(now_ms + day_ms + 1)),
+            ],
+        );
+
+        let (ok, output, _) = run_default(&Config::default(), &root, None);
+
+        assert_only_warning(
+            &output,
+            "future_id: 1 line(s) (first at line(s) 3)  [WARNING: event id more than 24 h \
+             ahead of the clock in AGENT_LEARNINGS.jsonl; new ids sort below it until the \
+             clock reaches it]",
+        );
+        assert!(!ok, "got:\n{output}");
+    }
+
+    /// DMD-88 (T131-05): doctor names an unparseable state.json and fails;
+    /// a valid one reads `ok`.
+    #[test]
+    fn state_json_that_does_not_parse_fails_the_run() {
+        let (root, _dir) = setup_agent_root("state-json-corrupt");
+        write_log(&root, &[clean_record('0')]);
+        let (_, healthy, _) = run_default(&Config::default(), &root, None);
+        assert_has_line(&healthy, "state_json: ok");
+
+        fs::create_dir_all(root.dreamd_dir()).unwrap();
+        fs::write(root.state_json(), b"{1: 2}").unwrap();
+        let (ok, output, _) = run_default(&Config::default(), &root, None);
+        let line = output
+            .lines()
+            .find(|l| l.starts_with("state_json: "))
+            .unwrap_or_else(|| panic!("no state_json line\n{output}"));
+        assert!(line.starts_with("state_json: not valid ("), "{line}");
+        assert!(
+            line.ends_with(
+                "state.json; run `dreamd doctor --repair` to move it aside and reset it]"
+            ),
+            "{line}"
+        );
+        assert_has_line(&output, "dream_cycle_wal: ok");
+        assert!(!ok, "got:\n{output}");
+    }
+
+    /// DMD-88 (T131-05): `--repair` resets an unparseable state.json under
+    /// the writer lock and says where the old file went.
+    #[test]
+    fn repair_moves_an_unparseable_state_json_aside() {
+        let (root, _dir) = setup_agent_root("state-json-repair");
+        write_log(&root, &[clean_record('0')]);
+        fs::create_dir_all(root.dreamd_dir()).unwrap();
+        fs::write(root.state_json(), b"{1: 2}").unwrap();
+
+        let flags = DoctorFlags {
+            repair: true,
+            ..DoctorFlags::default()
+        };
+        let (_, output, err) = run_with(&Config::default(), &root, None, None, flags);
+
+        let repair = output
+            .lines()
+            .find(|l| l.starts_with("repair: "))
+            .unwrap_or_else(|| panic!("no repair line\nstdout:\n{output}\nstderr:\n{err}"));
+        assert!(
+            repair.starts_with("repair: moved the unparseable state.json to "),
+            "{repair}"
+        );
+        assert!(
+            dreamd_core::daemon_state::read_daemon_state(&root).is_ok(),
+            "state.json parses after repair"
+        );
+        let (_, after, _) = run_default(&Config::default(), &root, None);
+        assert_has_line(&after, "state_json: ok");
+    }
+
+    /// DMD-88 (T131-09): a config that does not load is one `config:` line,
+    /// and doctor runs with the defaults.
+    #[test]
+    fn a_config_that_does_not_load_is_one_line() {
+        let (root, _dir) = setup_agent_root("config-broken");
+        fs::create_dir_all(root.dreamd_dir()).unwrap();
+        fs::write(
+            root.dreamd_dir().join("config.toml"),
+            "redaction = \"maybe\"\n[[[\n",
+        )
+        .unwrap();
+        let loaded = load_config(root.project_root());
+        assert!(loaded.is_err(), "fixture must not load");
+
+        let mut out = Vec::new();
+        let (config, ok) = config_or_default(loaded, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!ok);
+        assert_eq!(out.lines().count(), 1, "{out}");
+        assert!(out.starts_with("config: config parse error"), "{out}");
+        assert!(
+            out.trim_end().ends_with(
+                "[ERROR: fix the file it names; the checks below use the default settings]"
+            ),
+            "{out}"
+        );
+        assert_eq!(config.redaction, Config::default().redaction);
+
+        let mut out = Vec::new();
+        let (_, ok) = config_or_default(Ok(Config::default()), &mut out).unwrap();
+        assert!(ok && out.is_empty());
     }
 
     /// BZR-1302 test 3b.
