@@ -180,23 +180,116 @@ fn yes_bypasses_the_tty_gate_and_ignores_piped_answers() {
     );
 }
 
+/// DMD-89 (T131-06): `--dry-run` writes nothing and asks nothing, so it
+/// needs neither a TTY nor `--yes`.
 #[test]
-fn non_tty_dry_run_without_yes_exits_two() {
+fn non_tty_dry_run_needs_no_yes() {
     let (project, home) = project_and_home();
 
-    // The tty gate precedes the dry-run branch: --dry-run alone still refuses.
-    let out = run_setup_with_stdin(project.path(), home.path(), &["--dry-run"], "");
+    let out = run_setup_with_stdin(project.path(), home.path(), &["--dry-run"], "2\ny\n");
 
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "--dry-run without --yes on a non-TTY must still be gated; stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out);
+    let stdout = stdout_of(&out);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("error: stdin is not a tty; pass --yes to confirm"),
-        "stderr must carry the refusal line; got: {stderr}"
+        !stderr.contains("stdin is not a tty"),
+        "--dry-run must not hit the tty gate; stderr={stderr}"
+    );
+    for marker in PROMPT_MARKERS {
+        assert!(
+            !stdout.contains(marker) && !stderr.contains(marker),
+            "--dry-run must not ask the {marker:?} prompt; stdout={stdout:?} stderr={stderr:?}"
+        );
+    }
+    assert!(stdout.contains("dry-run: no changes made"), "got: {stdout}");
+    assert!(
+        !project.path().join(".agent").exists(),
+        "--dry-run must not scaffold .agent/"
+    );
+}
+
+/// Stops any daemon under `home` when the test ends, pass or fail.
+#[cfg(unix)]
+struct StopDaemonOnDrop<'a>(&'a Path);
+
+#[cfg(unix)]
+impl Drop for StopDaemonOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new(dreamd_bin())
+            .args(["uninstall", "--keep-caches", "--yes", "--quiet"])
+            .env("HOME", self.0)
+            .env_remove("DREAMD_SOCK")
+            .env_remove("DREAMD_LAUNCHER")
+            .stdin(Stdio::null())
+            .output();
+    }
+}
+
+/// DMD-89 (T131-04): `--start-watch` that started the daemon names, in its
+/// Undo lines, the command that stops it. Running that command stops it, and
+/// it comes before the line that deletes `.agent/`.
+#[cfg(unix)]
+#[test]
+fn start_watch_undo_names_the_command_that_stops_the_daemon() {
+    let (project, home) = project_and_home();
+    let _guard = StopDaemonOnDrop(home.path());
+    let socket = home.path().join(".agent").join("dreamd.sock");
+
+    let out = run_setup(
+        project.path(),
+        home.path(),
+        &["--yes", "--harness", "none", "--start-watch"],
+    );
+
+    assert_ok(&out);
+    let stdout = stdout_of(&out);
+    assert!(stdout.contains("  daemon       running"), "got: {stdout}");
+    let undo: Vec<&str> = stdout
+        .lines()
+        .skip_while(|l| *l != "  Undo:")
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .map(str::trim)
+        .collect();
+    let stop_line = "Run `dreamd uninstall --keep-caches` to stop the daemon setup started and remove the registry entry.";
+    let stop = undo
+        .iter()
+        .position(|l| *l == stop_line)
+        .unwrap_or_else(|| panic!("Undo must name the stop command; got: {undo:?}"));
+    let delete = undo
+        .iter()
+        .position(|l| l.starts_with("Delete .agent/"))
+        .expect("a first run names deleting .agent/");
+    assert!(stop < delete, "{undo:?}");
+    assert!(
+        std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+        "setup reported the daemon running at {}",
+        socket.display()
+    );
+
+    // Follow that line as a user would, from the project root.
+    let undo_run = Command::new(dreamd_bin())
+        .args(["uninstall", "--keep-caches", "--yes"])
+        .current_dir(project.path())
+        .env("HOME", home.path())
+        .env_remove("DREAMD_SOCK")
+        .env_remove("DREAMD_LAUNCHER")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run dreamd uninstall");
+    assert_ok(&undo_run);
+    let mut stopped = false;
+    for _ in 0..50 {
+        if std::os::unix::net::UnixStream::connect(&socket).is_err() {
+            stopped = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        stopped,
+        "the Undo line must stop the daemon; uninstall said: {}",
+        stdout_of(&undo_run)
     );
 }
 
