@@ -1593,6 +1593,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = AgentRoot::new(dir.path().join("project"));
         fs::create_dir_all(root.agent_dir()).unwrap();
+        fs::create_dir_all(dir.path().join("home/.agent")).unwrap();
         let ledger = Ledger::open_signed(
             root.provenance_ledger(),
             dir.path().join("home/.agent/provenance_key.json"),

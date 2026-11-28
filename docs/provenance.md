@@ -120,7 +120,7 @@ A line of `roots.jsonl` that does not parse, or has another `schema_version`, is
 
 ## Signatures
 
-**The key.** One Ed25519 key per user, in the daemon home: `~/.agent/provenance_key.json`. It is never under a project's `.agent/`, so it is never in git, in a branch object or in a copy of the store. It is not the bearer token in `~/.agent/auth.json`. The first signature creates it: 32 random bytes from the operating system, written to a temporary file readable by its owner only (mode `0600` on Unix), synced, then linked into place, so two processes that race keep the one that landed first. The file is one line of compact JSON:
+**The key.** One Ed25519 key per user, in the daemon home: `~/.agent/provenance_key.json`. It is never under a project's `.agent/`, so it is never in git, in a branch object or in a copy of the store. It is not the bearer token in `~/.agent/auth.json`. The first signature creates it, if `~/.agent/` exists (`dreamd init` creates that folder; signing never does, and without it records are written unsigned with a warning): 32 random bytes from the operating system, written to a temporary file readable by its owner only (mode `0600` on Unix), synced, then linked into place, so two processes that race keep the one that landed first. The file is one line of compact JSON:
 
 ```json
 {"schema_version":"provenance-key/1.0","alg":"ed25519","seed":"<64 lowercase hex>","public_key":"<64 lowercase hex>"}

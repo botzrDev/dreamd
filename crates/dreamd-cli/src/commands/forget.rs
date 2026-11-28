@@ -695,8 +695,12 @@ mod tests {
         assert!(ledger.contains(line.trim_end()), "{ledger}");
 
         let text = fs::read_to_string(&proof).unwrap();
-        // Signed with the key in this process's home (DMD-38).
-        if dreamd_core::layout::home_dir().is_some() {
+        // Signed with the key in this process's daemon home when that
+        // folder exists (DMD-38); signing never creates it.
+        if dreamd_core::signing::default_key_path()
+            .and_then(|p| p.parent().map(|d| d.is_dir()))
+            .unwrap_or(false)
+        {
             assert!(
                 matches!(
                     dreamd_core::signing::check_object(text.as_bytes()),

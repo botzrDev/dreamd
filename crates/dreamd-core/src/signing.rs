@@ -139,7 +139,10 @@ impl ProvenanceKey {
         Self::load_or_create(&path)
     }
 
-    /// The key at `path`, created if missing. A new key is written to a
+    /// The key at `path`, created if missing. The directory that holds it,
+    /// the daemon home `~/.agent/`, must already exist (`dreamd init`
+    /// creates it): creating a key never creates `~/.agent/` as a side
+    /// effect. A new key is written to a
     /// temporary file in the same directory, synced, and then hard-linked
     /// into place, so a reader never sees half a key and two processes that
     /// race both end up with the one that landed first. An existing file
@@ -167,7 +170,6 @@ impl ProvenanceKey {
         text.push(b'\n');
 
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(dir).map_err(io_err)?;
         let tmp = dir.join(format!(
             ".provenance_key.{}.{}.tmp",
             std::process::id(),
@@ -344,6 +346,7 @@ mod tests {
     fn create_then_load_gives_the_same_key() {
         let dir = tmp();
         let path = dir.path().join("home/.agent/provenance_key.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         let a = ProvenanceKey::load_or_create(&path).unwrap();
         let b = ProvenanceKey::load_or_create(&path).unwrap();
         assert_eq!(a.public_key_hex(), b.public_key_hex());
@@ -366,6 +369,17 @@ mod tests {
         ProvenanceKey::load_or_create(&path).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_missing_daemon_home_is_not_created() {
+        let dir = tmp();
+        let path = dir.path().join("home/.agent/provenance_key.json");
+        assert!(matches!(
+            ProvenanceKey::load_or_create(&path),
+            Err(KeyError::Io { .. })
+        ));
+        assert!(!dir.path().join("home").exists());
     }
 
     #[test]
