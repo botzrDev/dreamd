@@ -6,6 +6,7 @@
 
 pub mod cli;
 pub mod commands;
+pub mod pipe;
 
 pub use cli::run;
 

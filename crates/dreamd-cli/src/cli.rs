@@ -814,8 +814,8 @@ fn run_archive(args: ArchiveArgs) -> ExitCode {
     // it emits no tracing, and the wait is bounded by LIVENESS_PROBE_TIMEOUT —
     // so it cannot wait on a thread that wants the stderr lock held here.
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
+    let stdout = crate::pipe::stdout();
+    let stderr = crate::pipe::stderr();
     let mut out = stdout.lock();
     let mut err = stderr.lock();
     match commands::archive::run(
@@ -858,8 +858,8 @@ fn run_blame(args: BlameArgs) -> ExitCode {
     let now_sec = chrono::Utc::now().timestamp();
     // Unlocked handles (AILAB-583): blame opens the Tantivy index the same way
     // recall does; see the comment on `run_recall`.
-    let mut out = std::io::stdout();
-    let mut err = std::io::stderr();
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     match commands::blame::run(
         &cwd,
         &args.query,
@@ -932,8 +932,8 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
     // updater's commit, and `dreamd doctor --repair` never exits
     // (AILAB-575 / AILAB-561). Each `writeln!` below locks and releases on its
     // own, so no lock is ever held across `TantivyIndexHandle::open`.
-    let mut out = std::io::stdout();
-    let mut err = std::io::stderr();
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     let flags = commands::doctor::DoctorFlags {
         repair: args.repair,
         allow_empty_log: args.allow_empty_log,
@@ -995,8 +995,8 @@ fn run_forget(args: ForgetArgs) -> ExitCode {
     // Tantivy index, whose writer thread logs to stderr. A hoisted lock would
     // deadlock the same way `run_doctor` did. See AGENTS.md
     // no-hoisted-stdio-lock-across-tantivy.
-    let mut out = std::io::stdout();
-    let mut err = std::io::stderr();
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     match commands::forget::run(
         &cwd,
         socket.as_deref(),
@@ -1070,7 +1070,7 @@ fn run_dream(args: DreamArgs) -> ExitCode {
         // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
         let outcome = commands::dream::run_dry(
             agent_root.project_root(),
-            &mut std::io::stdout(),
+            &mut crate::pipe::stdout(),
             args.no_llm,
             // AILAB-199: `--dry` skips the proxy, so consent cannot arrive as a
             // header on this path and is taken in-process instead.
@@ -1093,13 +1093,13 @@ fn run_dream(args: DreamArgs) -> ExitCode {
         };
     }
 
-    // lock-ok (AILAB-583 / AILAB-204): `&mut std::io::stdout()` stays unlocked.
+    // lock-ok (AILAB-583 / AILAB-204): `&mut crate::pipe::stdout()` stays unlocked.
     // The cycle opens a Tantivy index and may sit on a model call for up to
     // 90s; holding a std stream lock across either is the
     // documented deadlock. See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
     match commands::dream::run(
         agent_root.project_root(),
-        &mut std::io::stdout(),
+        &mut crate::pipe::stdout(),
         args.no_commit,
         args.no_llm,
         args.share_personal,
@@ -1125,8 +1125,8 @@ fn run_init(args: InitArgs) -> ExitCode {
     // lock-ok (AILAB-583): init never opens a Tantivy index — it scaffolds or
     // removes `.agent/` files and the registry entry.
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
+    let stdout = crate::pipe::stdout();
+    let stderr = crate::pipe::stderr();
     let mut out = stdout.lock();
     let mut err = stderr.lock();
     let result = if args.uninstall_project {
@@ -1205,8 +1205,8 @@ fn run_migrate(args: MigrateArgs) -> ExitCode {
     // lock-ok (AILAB-583): migrate never opens a Tantivy index — it reads the
     // index manifest JSON only (`dreamd_core::index::check_manifest_version`).
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
+    let stdout = crate::pipe::stdout();
+    let stderr = crate::pipe::stderr();
     let mut out = stdout.lock();
     let mut err = stderr.lock();
     match commands::migrate::run(&cwd, &args.from, &args.to, &mut out, &mut err) {
@@ -1241,8 +1241,8 @@ fn run_recall(args: RecallArgs) -> ExitCode {
     // watcher thread). It opens no writer, but per AGENTS.md
     // `no-hoisted-stdio-lock-across-tantivy` an index-opening arm never holds a
     // hoisted lock that a logging index thread could deadlock on (AILAB-575).
-    let mut out = std::io::stdout();
-    let mut err = std::io::stderr();
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     // Counterfactual recall (BZR-194): drop before top-k, index untouched.
     let exclusion = RecallExclusion {
         ids: args.without,
@@ -1286,8 +1286,8 @@ fn run_score(args: ScoreArgs) -> ExitCode {
     // watcher thread). Per AGENTS.md `no-hoisted-stdio-lock-across-tantivy` an
     // index-opening arm never holds a hoisted lock that a logging index thread
     // could deadlock on (AILAB-575).
-    let mut out = std::io::stdout();
-    let mut err = std::io::stderr();
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     match commands::score::run(&cwd, args.n, args.explain, now_sec, &mut out, &mut err) {
         Ok(()) => ExitCode::SUCCESS,
         Err(commands::score::ScoreError::NotFound) => ExitCode::from(2),
@@ -1321,7 +1321,7 @@ fn run_report(args: ReportArgs) -> ExitCode {
     } else {
         commands::report::Format::Text
     };
-    let mut out = std::io::stdout();
+    let mut out = crate::pipe::stdout();
     match commands::report::run(&cwd, &settings, format, chrono::Utc::now(), &mut out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -1339,8 +1339,8 @@ fn run_salience_drift(args: SalienceDriftArgs) -> ExitCode {
     let now_sec = chrono::Utc::now().timestamp();
     // Unlocked handles (AILAB-583): opens the Tantivy index read-only, same as
     // `run_score` (`no-hoisted-stdio-lock-across-tantivy`).
-    let mut out = std::io::stdout();
-    let mut err = std::io::stderr();
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     match commands::salience::run(&cwd, args.json, now_sec, &mut out, &mut err) {
         Ok(()) => ExitCode::SUCCESS,
         Err(commands::salience::SalienceError::NotFound) => ExitCode::from(2),
@@ -1394,7 +1394,7 @@ fn run_memory(command: MemoryCommand) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let mut out = std::io::stdout();
+    let mut out = crate::pipe::stdout();
     let result = match command {
         MemoryCommand::Branch { name } => {
             memory::run_branch(&cwd, &name, chrono::Utc::now().timestamp(), &mut out)
@@ -1468,8 +1468,8 @@ fn run_reset_workspace(yes: bool) -> ExitCode {
     // across a blocking stdin read: safe only while nothing under reset logs
     // from another thread, so keep it index-free.
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
+    let stdout = crate::pipe::stdout();
+    let stderr = crate::pipe::stderr();
     let mut out = stdout.lock();
     let mut err = stderr.lock();
     match commands::reset::run_workspace(&cwd, yes, &mut out, &mut err) {
@@ -1525,8 +1525,8 @@ fn run_setup(args: SetupArgs, interactive: commands::setup::Interactive) -> Exit
     // `repair: false`. Doctor buffers its own output, but `StderrLock` is
     // process-wide — a hoisted lock here would still deadlock against Tantivy's
     // logging threads if any check under setup ever opens the index (AILAB-575).
-    let mut out = std::io::stdout();
-    let mut err = std::io::stderr();
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     let req = commands::setup::SetupRequest {
         cwd: &cwd,
         daemon_home: &daemon_home,
@@ -1594,7 +1594,7 @@ fn run_status() -> ExitCode {
     // lock-ok (AILAB-583): status never opens a Tantivy index — it probes the
     // daemon socket and reads registry.toml, state.json, and the daemon log tail.
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
+    let stdout = crate::pipe::stdout();
     let mut out = stdout.lock();
     let result = commands::status::run(
         &cwd,
@@ -1701,8 +1701,8 @@ fn run_uninstall(args: UninstallArgs) -> ExitCode {
     // lock-ok (AILAB-583): uninstall never opens a Tantivy index — it signals
     // this user's local servers and removes home/cache files.
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
+    let stdout = crate::pipe::stdout();
+    let stderr = crate::pipe::stderr();
     let mut out = stdout.lock();
     let mut err = stderr.lock();
     let req = commands::uninstall::UninstallRequest {
@@ -1772,8 +1772,8 @@ fn run_update(args: UpdateArgs) -> ExitCode {
     // lock-ok (AILAB-583): update never opens a Tantivy index — it signals this
     // user's local servers and removes the other versions' cached binaries.
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
+    let stdout = crate::pipe::stdout();
+    let stderr = crate::pipe::stderr();
     let mut out = stdout.lock();
     let mut err = stderr.lock();
     let req = commands::update::UpdateRequest {
@@ -1938,14 +1938,14 @@ fn run_vectors_enable() -> ExitCode {
     // log through tracing to stderr. See AGENTS.md
     // no-hoisted-stdio-lock-across-tantivy.
     eprintln!("{}", commands::deprecation::VECTORS_ENABLE);
-    commands::vectors::run(&mut std::io::stdout(), &mut std::io::stderr())
+    commands::vectors::run(&mut crate::pipe::stdout(), &mut crate::pipe::stderr())
 }
 
 fn run_version() -> ExitCode {
     // lock-ok (AILAB-583): version never opens a Tantivy index — it prints
     // compile-time build metadata only.
     // See AGENTS.md no-hoisted-stdio-lock-across-tantivy.
-    let stdout = std::io::stdout();
+    let stdout = crate::pipe::stdout();
     let mut out = stdout.lock();
     match commands::version::run(&mut out) {
         Ok(()) => ExitCode::SUCCESS,
@@ -1961,6 +1961,8 @@ fn run_version() -> ExitCode {
 /// Returns [`ExitCode`] directly so `main` stays a one-liner.
 /// Exit `2` for usage errors; exit `1` for I/O / runtime errors.
 pub fn run() -> ExitCode {
+    // A print macro that fails on a closed pipe exits 0, silently (DMD-96).
+    crate::pipe::install_panic_hook();
     // Same parse as `Cli::parse()`, split in two so the `ArgMatches` survives:
     // `setup`'s wizard needs `value_source` to tell a typed flag from a default
     // (AILAB-551), which the derived struct alone cannot express.

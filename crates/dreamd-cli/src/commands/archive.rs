@@ -215,16 +215,17 @@ pub fn run(
         cleared.push(entry.id.as_str().to_string());
     }
 
-    // Audit trail: one WARN per cleared id.
-    for cleared_id in &cleared {
-        tracing::warn!(event_id = %cleared_id, "archive: force-unpinned episodic entry");
-    }
-
     // Only touch the file when something changed. `rewrite_atomic`: a one-shot
     // CLI rewrite opens no stage and no WAL (those are the dream cycle's).
     if !cleared.is_empty() {
         let contents = episodic::patch_lines(&raw, &pins, &HashSet::new())?;
         episodic::rewrite_atomic(&jsonl, &contents)?;
+    }
+
+    // Audit trail: one WARN per cleared id, only once the rewrite has landed,
+    // so a failed rewrite logs no unpin that did not happen (DMD-96, T131-10).
+    for cleared_id in &cleared {
+        tracing::warn!(event_id = %cleared_id, "archive: force-unpinned episodic entry");
     }
 
     let n = cleared.len();
@@ -320,6 +321,69 @@ mod tests {
             "stderr must name the holder; got {err:?}"
         );
         assert_eq!(crate::commands::store_bytes(&root), before);
+    }
+
+    /// A force-unpin whose rewrite fails logs no unpin (DMD-96, T131-10).
+    /// A read-only log directory makes the rewrite fail; root ignores the
+    /// mode, so the test checks that first and skips under root.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_unpin_rewrite_logs_no_unpin() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Captured(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (tmp, jsonl) = seed(&[learning('A', true)]);
+        let dir = jsonl.parent().unwrap().to_path_buf();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(dir.join("probe"), b"x").is_ok() {
+            // Root writes anyway; the rewrite would not fail.
+            fs::remove_file(dir.join("probe")).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let captured = Captured::default();
+        let sink = captured.clone();
+        let subscriber = dreamd_core::observability::build_subscriber(
+            Some("warn"),
+            dreamd_core::observability::ConsoleFormat::Text { ansi: false },
+            move || sink.clone(),
+            None::<fn() -> std::io::Sink>,
+        );
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let result = tracing::subscriber::with_default(subscriber, || {
+            run(
+                tmp.path(),
+                None,
+                true,
+                Some(&evt_id('A')),
+                false,
+                &mut out,
+                &mut err,
+            )
+        });
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(result.is_err(), "the rewrite must fail in a read-only dir");
+        let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            !logged.contains("force-unpinned"),
+            "no unpin may be logged when the rewrite failed; got {logged:?}"
+        );
+        assert!(pinned_of(&jsonl, 'A'), "the entry stays pinned");
     }
 
     #[test]
