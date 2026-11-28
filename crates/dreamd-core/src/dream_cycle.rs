@@ -553,6 +553,9 @@ pub fn commit(
                 gate_at_commit(body, composed_for, selected)
             })
             .map_err(LessonPhaseError::from)?;
+            // DMD-127: the lesson history line commits with `LESSONS.md`.
+            crate::report::stage_history(stage, &plan, now_sec, CycleKind::Dream)
+                .map_err(WalError::Io)?;
             stage.apply_plan(&plan, cycle_date).map_err(WalError::Io)?;
             // BZR-1240: the redo WAL carries the plan's ledger edges, and the commit
             // appends them after the renames; a roll-forward appends them again, and

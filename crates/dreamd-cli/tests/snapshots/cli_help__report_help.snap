@@ -1,0 +1,35 @@
+---
+source: crates/dreamd-cli/tests/cli_help.rs
+expression: "subcommand_help(\"report\")"
+---
+Report repeat failures per cluster, before and after its lesson, against clusters that got none.
+
+Reads the store and changes nothing in it: takes no lock, needs no daemon, makes no network call. `--share` prints the file to send back, with hashed cluster keys and no content; the one file it writes is its salt, `.agent/.dreamd/report/salt`. The metric is in docs/report.md.
+
+Usage: report [OPTIONS]
+
+Options:
+      --window <WINDOW>
+          Window before and after each lesson start: days, as `28d`, `4w` or `28`
+          
+          [default: 28d]
+
+      --since <SINCE>
+          Leave out clusters whose lesson (or first promotion) started before this date (YYYY-MM-DD, UTC)
+
+      --min-pain <MIN_PAIN>
+          Count only events with at least this pain (0 to 10)
+          
+          [default: 0]
+
+      --harness <NAME>
+          Count only events from this harness (`source_harness`). Repeat for more; default all
+
+      --json
+          Print the report as JSON (`dreamd-report/1.0`)
+
+      --share
+          Print the JSON with every cluster key and harness replaced by an HMAC under this project's salt, and no project name
+
+  -h, --help
+          Print help (see a summary with '-h')

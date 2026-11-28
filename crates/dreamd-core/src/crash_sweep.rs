@@ -21,6 +21,7 @@ use crate::index::RecurrenceSidecar;
 use crate::invariants::check_store;
 use crate::layout::AgentRoot;
 use crate::lessons::{self, Lesson, LessonsFile};
+use crate::report::Change;
 use crate::retention::AUTOSNAP_KEEP;
 use crate::snapshot::{self, autosnap_ref_name};
 use crate::stage::{arm_crash, arm_error, crash_fired};
@@ -168,6 +169,15 @@ fn seeded_snap(i: i64) -> String {
     autosnap_ref_name(NOW - (SEEDED_SNAPS - i) * 60).unwrap()
 }
 
+/// The lesson history's lines, as `(cluster_key, change)`.
+fn history(root: &AgentRoot) -> Vec<(String, Change)> {
+    crate::report::read_history(root)
+        .unwrap()
+        .into_iter()
+        .map(|l| (l.cluster_key, l.change))
+        .collect()
+}
+
 fn date() -> String {
     cycle_date_from_now_sec(NOW)
 }
@@ -202,6 +212,9 @@ fn image(root: &AgentRoot) -> Image {
         root.lessons_md(),
         root.semantic_dir().join("recurrence_counts.json"),
         root.provenance_ledger(),
+        // DMD-127: the lesson history commits with `LESSONS.md`, so a crash
+        // leaves both pre-cycle or both post-cycle.
+        crate::report::history_path(root),
     ] {
         add(&agent, &path, &mut out);
     }
@@ -347,6 +360,13 @@ fn clean_post(scenario: Scenario) -> Image {
             let ledger = fs::read_to_string(root.provenance_ledger()).unwrap();
             assert!(ledger.contains("\"lesson_citation\""), "{ledger}");
             assert!(ledger.contains("\"recurrence\""), "{ledger}");
+            assert_eq!(
+                history(&root),
+                vec![
+                    ("rust::eh".to_string(), Change::Started),
+                    ("rust::eh".to_string(), Change::Promoted),
+                ]
+            );
         }
         Scenario::Retiring => {
             assert!(!root.lessons_md().exists());
@@ -356,13 +376,20 @@ fn clean_post(scenario: Scenario) -> Image {
                 archive.into_iter().map(|e| e.id).collect::<Vec<_>>(),
                 vec![eid('D')]
             );
+            assert_eq!(
+                history(&root),
+                vec![("rust::stale".to_string(), Change::Ended)]
+            );
         }
         Scenario::ForgetCitation => {
             assert_eq!(lessons().citations, vec![eid('X').to_string()]);
+            assert!(history(&root).is_empty(), "the cluster keeps its lesson");
             assert!(!log_ids(&root).contains(&eid('Y')));
         }
         Scenario::ForgetExemplar => {
             assert!(!root.lessons_md().exists());
+            assert_eq!(history(&root).len(), 1, "one ended line");
+            assert_eq!(history(&root)[0].1, Change::Ended);
             assert!(!log_ids(&root).contains(&eid('X')));
         }
         Scenario::ForgetCopies => {

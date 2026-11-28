@@ -203,6 +203,14 @@ pub enum Command {
     /// Scores every episodic doc with salience alone (no BM25) and writes
     /// today's snapshot under `.agent/.dreamd/observability/`.
     SalienceDrift(SalienceDriftArgs),
+    /// Report repeat failures per cluster, before and after its lesson, against clusters that got none.
+    ///
+    /// Reads the store and changes nothing in it: takes no lock, needs no
+    /// daemon, makes no network call. `--share` prints the file to send
+    /// back, with hashed cluster keys and no content; the one file it
+    /// writes is its salt, `.agent/.dreamd/report/salt`. The metric is in
+    /// docs/report.md.
+    Report(ReportArgs),
     /// Reset scratch state; `workspace` is the only target.
     Reset(ResetArgs),
     /// Manage the per-user service that runs `dreamd watch` (Linux systemd --user unit / macOS LaunchAgent / Windows scheduled task).
@@ -373,6 +381,31 @@ pub struct ScoreArgs {
     /// Print per-hit salience factor breakdown (same blocks as `dreamd recall --explain`).
     #[arg(long)]
     pub explain: bool,
+}
+
+/// Args for `dreamd report` (DMD-127). A partner fixes `--window`,
+/// `--min-pain` and `--harness` before their baseline week; every output
+/// prints them.
+#[derive(Args)]
+pub struct ReportArgs {
+    /// Window before and after each lesson start: days, as `28d`, `4w` or `28`.
+    #[arg(long, default_value = "28d", value_parser = commands::report::parse_window)]
+    pub window: u32,
+    /// Leave out clusters whose lesson (or first promotion) started before this date (YYYY-MM-DD, UTC).
+    #[arg(long, value_parser = commands::report::parse_since)]
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Count only events with at least this pain (0 to 10).
+    #[arg(long, default_value = "0", value_parser = commands::report::parse_min_pain)]
+    pub min_pain: f32,
+    /// Count only events from this harness (`source_harness`). Repeat for more; default all.
+    #[arg(long = "harness", value_name = "NAME")]
+    pub harness: Vec<String>,
+    /// Print the report as JSON (`dreamd-report/1.0`).
+    #[arg(long)]
+    pub json: bool,
+    /// Print the JSON with every cluster key and harness replaced by an HMAC under this project's salt, and no project name.
+    #[arg(long, conflicts_with = "json")]
+    pub share: bool,
 }
 
 /// Args for `dreamd salience-drift` (BZR-195).
@@ -1267,6 +1300,34 @@ fn run_score(args: ScoreArgs) -> ExitCode {
     }
 }
 
+fn run_report(args: ReportArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let settings = dreamd_core::report::Settings {
+        window_days: args.window,
+        since: args.since,
+        min_pain: args.min_pain,
+        harnesses: args.harness,
+    };
+    let format = if args.share {
+        commands::report::Format::Share
+    } else if args.json {
+        commands::report::Format::Json
+    } else {
+        commands::report::Format::Text
+    };
+    let mut out = std::io::stdout();
+    match commands::report::run(&cwd, &settings, format, chrono::Utc::now(), &mut out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_salience_drift(args: SalienceDriftArgs) -> ExitCode {
     let cwd = match current_dir_or_exit() {
         Ok(p) => p,
@@ -1949,6 +2010,7 @@ pub fn run() -> ExitCode {
         Command::Migrate(args) => run_migrate(args),
         Command::Recall(args) => run_recall(args),
         Command::Score(args) => run_score(args),
+        Command::Report(args) => run_report(args),
         Command::SalienceDrift(args) => run_salience_drift(args),
         Command::Reset(args) => match args.command {
             ResetCommand::Workspace { yes } => run_reset_workspace(yes),

@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod memory;
 pub mod migrate;
 pub mod recall;
+pub mod report;
 pub mod reset;
 pub mod salience;
 pub mod score;
