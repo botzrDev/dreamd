@@ -14,7 +14,7 @@
 
 ### Every memory, traced. Every removal, on record.
 
-dreamd is the self-hosted record of what your AI agents learn. It runs on your hardware, works across every vendor's agents, and shows where each memory came from.
+dreamd is the audit and trust layer for what your AI agents learn. It is self-hosted, so the record stays on your hardware, it works across every vendor's agents, and it shows where each memory came from.
 
 Want to shape what comes next? Talk to us about a design partnership in [Discussions](https://github.com/botzrDev/dreamd/discussions).
 
@@ -23,7 +23,7 @@ Want to shape what comes next? Talk to us about a design partnership in [Discuss
 **What dreamd does today.** dreamd records the source of every memory your agents write and logs every removal, all on your own machines. The core is open source under Apache-2.0. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo:
 
 - **Trace it.** `dreamd blame <query>` shows the stored memories behind an answer. Every lesson cites the events it came from.
-- **Remove it.** `dreamd forget <event-id>` takes a memory and the lesson state built from it out of the live record and search, and writes a receipt. Earlier git commits keep a copy until you rewrite them.
+- **Remove it.** `dreamd forget <event-id>` takes a memory and the lesson state built from it out of the live record and search, and writes a receipt. It does not remove every copy: earlier git commits keep one until you rewrite them, and [What works today](#what-works-today) lists the other places a copy can stay.
 - **Review it.** Memory is plain JSONL and Markdown, committed with your code, so you review what agents learned in a pull request and undo it with `git revert`.
 
 **What's next.** Signed records your auditors can check, and a managed plan where we keep your dreamd servers healthy while your data never leaves the building. Neither has shipped yet; see [What's next](#whats-next).
@@ -117,7 +117,7 @@ Released in **v1.4.1**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, m
 
 To undo a whole dream cycle, stop the daemon and commit or stash any pending `.agent/` changes (appends since the cycle leave the log modified, and `git revert` refuses), then `git revert` its `dreamd: cycle` commit and run `npx -y dreamd-mcp doctor --repair` to rebuild the recall index. A clone or a worktree of the project has the committed memory; with a daemon running, run `dreamd init` once in it ([GUIDE §9](./GUIDE.md#9-clones-and-worktrees)).
 
-**What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)). `source_harness` is asserted by the caller, not verified. The provenance ledger and the forget receipt are unsigned, and there are no trust labels yet. dreamd makes bad memory traceable and removable; it does not make it impossible.
+**What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)). `source_harness` is asserted by the caller, not verified. The provenance ledger and the forget receipt are unsigned, and there are no trust labels yet. `forget` does not remove every copy of a memory: git history, dream cycle commit messages, clones and remotes, agent transcripts, model providers that received the text, logs and backups can keep it, and the receipt records the removal, not that every copy is gone ([docs/provenance.md](./docs/provenance.md#dreamd-forget-event_id)). dreamd makes bad memory traceable and removable; it does not make it impossible.
 
 **Benchmarks.** **WasTrue** tests whether a memory system updates a fact that later changes; the harness here is a scaffold and no results are published yet ([scripts/benchmark/README.md](./scripts/benchmark/README.md)). The **coding recall oracle** is a 12-episode in-repo check, not a general benchmark and not a study result. `python3 scripts/benchmark/coding_oracle.py` prints `dreamd_only=12 both=0 stuffing_only=0 neither=0 n=12`: after one `dreamd dream --no-llm`, k=32 recall packed to the same token budget found the 12 episodes that context stuffing missed.
 
@@ -129,7 +129,7 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
 **Next release (1.4.5, on `main` now, not tagged yet):**
 
-- `forget` also clears the copies dreamd keeps under `.agent/` (decay archive, autosnaps and memory branches, index segments), then reads every file under `.agent/` again and prints `verified: complete_in_store`, or `verified: partial` with each file that still holds the event (exit 3). It lists the git commits that still hold the event with a command you can run to rewrite them; dreamd never rewrites history itself. The receipt becomes `forget-receipt/1.2`, listing what was cleared and what remains, signed with your provenance key.
+- `forget` also clears the copies dreamd keeps under `.agent/` (decay archive, autosnaps and memory branches, index segments), then reads every file under `.agent/` again and prints `verified: complete_in_store`, or `verified: partial` with each file that still holds the event (exit 3). It lists the git commits whose memory files still hold the event, with a `git filter-repo` command you can run to rewrite them; dreamd never rewrites history itself. That command has not been tested against a real repository yet, and it leaves the event's id in dream cycle commit messages. The receipt becomes `forget-receipt/1.2`, listing what was cleared, what remains and the places the rescan does not read (git commit messages, clones and remotes, agent transcripts, model providers, the daemon log, backups), signed with your provenance key.
 - Each dream cycle and `forget` store the provenance ledger's root, so `doctor --provenance` catches a hand edit of the ledger.
 - Stored roots and forget receipts are signed with a per-user key in `~/.agent/provenance_key.json`, and `doctor --provenance` flags a stored root whose signature is missing or does not verify. A signature shows who wrote a record, not that it is true: the key holder can rewrite and sign again.
 - `dreamd report` counts repeat failures per cluster before and after its lesson ([docs/report.md](./docs/report.md)).

@@ -1026,9 +1026,11 @@ fn report_next_cycle_cost(
 /// `skipped_unknown_kind` is printed and does not. Reads only.
 fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<bool> {
     let verified = dreamd_core::provenance::verify(agent_root).and_then(|report| {
-        dreamd_core::provenance::verify_roots(agent_root).map(|roots| (report, roots))
+        let roots = dreamd_core::provenance::verify_roots(agent_root)?;
+        let removals = dreamd_core::provenance::verify_removals(agent_root)?;
+        Ok((report, roots, removals))
     });
-    let (report, roots) = match verified {
+    let (report, roots, removals) = match verified {
         Ok(both) => both,
         Err(e) => {
             writeln!(
@@ -1039,7 +1041,10 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
         }
     };
     let edge_faults = report.orphans.len() + report.missing.len() + report.corrupt_lines.len();
-    let root_faults = roots.faults.len() + roots.corrupt_lines.len();
+    let root_faults = roots.faults.len()
+        + roots.corrupt_lines.len()
+        + removals.faults.len()
+        + removals.corrupt_lines.len();
     let faults = edge_faults + root_faults;
     if faults == 0 {
         writeln!(out, "provenance: ok root={}", report.root)?;
@@ -1095,6 +1100,12 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
         for line in &roots.corrupt_lines {
             writeln!(out, "provenance: corrupt_stored_root roots_line={line}")?;
         }
+        for (line, fault) in &removals.faults {
+            writeln!(out, "provenance: {} removals_line={line}", fault.as_str())?;
+        }
+        for line in &removals.corrupt_lines {
+            writeln!(out, "provenance: corrupt_removal removals_line={line}")?;
+        }
         let signature_faults = roots
             .faults
             .iter()
@@ -1105,7 +1116,21 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
                 )
             })
             .count();
-        let warning = if signature_faults > 0 {
+        let removal_faults = removals.faults.len()
+            + removals.corrupt_lines.len()
+            + roots
+                .faults
+                .iter()
+                .filter(|f| {
+                    matches!(
+                        f.reason,
+                        RootMismatch::RemovalsShorter | RootMismatch::RemovalsChanged
+                    )
+                })
+                .count();
+        let warning = if removal_faults > 0 {
+            "a removal record was edited, deleted or does not match the stored roots"
+        } else if signature_faults > 0 {
             "a stored root's signature is missing or does not verify; it may have been edited"
         } else if root_faults > 0 {
             "the ledger changed after a stored root; it may have been edited"
@@ -1138,6 +1163,23 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
             roots.signed,
             roots.stored - roots.signed
         )?;
+    }
+    // DMD-143: every removal on record, oldest first. Ids only, never content.
+    for entry in &removals.records {
+        let r = &entry.record;
+        writeln!(
+            out,
+            "provenance: removal removals_line={} at={} event={} key={}",
+            entry.line,
+            r.at,
+            r.event_id,
+            r.signature
+                .as_ref()
+                .map_or_else(|| "unsigned".to_owned(), |s| s.key_id())
+        )?;
+    }
+    if !removals.records.is_empty() {
+        writeln!(out, "provenance: removals={}", removals.records.len())?;
     }
     if report.skipped_unknown_kind > 0 {
         writeln!(

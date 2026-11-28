@@ -1,6 +1,6 @@
 # Provenance ledger format (`provenance/1.0`)
 
-**Status: recording, a library check, signed stored roots, a signed forget receipt, and `dreamd forget` are implemented; the membership proof and a verifier program are not.** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan; `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
+**Status: recording, a library check, signed stored roots, a signed forget receipt, and `dreamd forget` are implemented; the membership proof and a verifier program are not.** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan; `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. Every forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` (DMD-143), with or without `--proof`. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
 
 This page specifies how dreamd records which derived artifacts each episodic event feeds, how that set is committed to with a Merkle root, and how one event's membership is proved with a signed proof. It is the format. The membership proof and the verifier program are still later work (DMD-128). `dreamd forget --proof` writes the forget receipt named in the status paragraph and does not write the Proof object below.
 
@@ -12,6 +12,7 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | `embedding` edge kind | Reserved. Nothing writes it, and the checker counts such a line as corrupt. |
 | Merkle root | Recomputed on demand by `dreamd doctor --provenance` and `dreamd forget --proof`. |
 | Stored roots (`provenance-root/1.1`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines; they are still read. |
+| Removal records (`removal/1.0`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. |
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
 | Proof object (membership path + Ed25519 signature) | Reserved. Not implemented: no command writes this object. |
 | Verification procedure for a proof | Reserved. No verifier program or crate ships. |
@@ -32,6 +33,7 @@ The ledger MUST NOT live under `.agent/.dreamd/snapshots/`, which is the decay a
 <project>/.agent/.dreamd/provenance/
   ledger.jsonl
   roots.jsonl
+  removals.jsonl
 ```
 
 ## Edge records
@@ -87,7 +89,7 @@ The implemented checker (`provenance::verify`) takes its leaves from well-formed
 `roots.jsonl` is the root history: append-only lines, one per stored root. A writer MUST NOT rewrite or reorder existing lines. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
 
 ```json
-{"schema_version":"provenance-root/1.1","at":"2026-11-28T16:50:00Z","ledger_lines":5,"ledger_bytes":612,"ledger_sha256":"<64 lowercase hex>","root":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
+{"schema_version":"provenance-root/1.1","at":"2026-11-28T16:50:00Z","ledger_lines":5,"ledger_bytes":612,"ledger_sha256":"<64 lowercase hex>","root":"<64 lowercase hex>","removals_lines":1,"removals_bytes":402,"removals_sha256":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
 ```
 
 - `schema_version` is `provenance-root/1.1`. A writer MUST NOT write `provenance-root/1.0`, which dreamd before DMD-38 wrote: the same keys with no `signature`. A reader accepts both. A 1.0 line with a `signature`, or a line of either version with any other key, is corrupt.
@@ -95,6 +97,7 @@ The implemented checker (`provenance::verify`) takes its leaves from well-formed
 - `ledger_bytes` and `ledger_lines` say how much of `ledger.jsonl` the line covers: its first `ledger_bytes` bytes, which end at a `\n` and hold `ledger_lines` complete lines. A torn final ledger line is never covered.
 - `ledger_sha256` is the SHA-256 of those bytes.
 - `root` is the Merkle root of those bytes, computed as above.
+- `removals_lines`, `removals_bytes` and `removals_sha256` cover `removals.jsonl` the same way: its first `removals_bytes` bytes, ending at a `\n`, holding `removals_lines` complete lines, and their SHA-256. A missing file is covered as 0 bytes. The three keys are written together; a 1.1 line stored before removal records has none of them and covers nothing there. A 1.0 line never has them.
 - `signature` is the provenance key's signature over the line without it ([Signatures](#signatures)). It is absent when the writer could not read or create the key: the line is stored anyway, a warning is logged, and the cycle or forget still commits.
 
 **When a root is stored.** Every commit of a dream cycle or `dreamd forget` (and a roll-forward of one after a crash) appends a line after it appends its ledger edges, whether or not it added any. Nothing is stored while the ledger is missing or empty, or when the last stored line already covers the same bytes, so a retried roll-forward stores one line. `index_doc` edges appended after the last stored root are covered by the next one.
@@ -112,11 +115,41 @@ Every signed line's signature is checked too, in file order:
 | Fault | Meaning |
 |---|---|
 | `bad_signature` | The line carries a `signature` that does not verify over it: the line was edited after it was signed (for example, its hashes rewritten to match an edited ledger), or the signature is not valid. |
+| `removals_shorter` | `removals.jsonl` is shorter than the bytes the line covers: a removal record was deleted, or the file was cut or removed. |
+| `removals_changed` | The covered bytes of `removals.jsonl` no longer hash to `removals_sha256`: a removal record was edited, removed or inserted. |
 | `unsigned_after_signed` | A line without a `signature` comes after a signed one: a root was stored while the key could not be read, or a line was added by hand. Unsigned lines before the first signed line (written by an older dreamd) are not faults. |
 
 A line of `roots.jsonl` that does not parse, or has another `schema_version`, is reported as `corrupt_stored_root`. An unterminated final line is a torn write: `doctor` skips it, and the next writer to take the project lock cuts it. A store with no `roots.jsonl` (no dream cycle or forget has committed since the upgrade to a dreamd that stores roots) has nothing to compare and is not a fault.
 
 **What it does not show.** A signed root shows that the holder of that key stored it, and that neither the line nor the ledger bytes it covers changed since. It does not show that the key holder was honest: the user who owns `~/.agent/provenance_key.json` can rewrite the ledger and every line of `roots.jsonl` and sign them again, and that is not detected. Nothing is anchored off the machine. Deleting `roots.jsonl`, or cutting its last lines, removes that history without a fault. A signed receipt or root that someone else holds is the outside check.
+
+## Removal records
+
+`removals.jsonl` holds one line per `dreamd forget` that cleared anything, whether or not `--proof` was passed (DMD-143). A writer MUST NOT rewrite or reorder lines. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
+
+```json
+{"schema_version":"removal/1.0","at":"2026-11-28T17:02:11Z","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","ledger_root":"<64 lowercase hex>","receipt_sha256":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
+```
+
+- `schema_version` MUST be exactly `removal/1.0`. A line with another version, or with any other key, is corrupt.
+- `at` is when the forget ran, RFC 3339 UTC to the second.
+- `event_id` is the forgotten event's id. It is kept on purpose: the record says what was removed. A record never holds the event's content.
+- `ledger_root` is the ledger's Merkle root after the forget, the receipt's `root`.
+- `receipt_sha256` is the SHA-256 of the forget receipt's bytes, trailing newline included. The receipt is rendered and signed on every forget; `--proof` only decides whether it is also written to a file. A receipt someone kept can be matched to its record by this hash.
+- `signature` is as in [Signatures](#signatures). It is absent when the key could not be read or created.
+
+**When a record is written.** After the forget's commit, index pass and rescan, `dreamd forget` renders the receipt, appends the record, and then stores a root (see [Stored roots](#stored-roots)) that covers both the ledger and the new record. So the forget leaves two stored roots: one at its commit, as every commit does, and one after the record. A crash after the commit and before the record leaves a forget with no record, and nothing reports it.
+
+**What `doctor --provenance` checks.** It lists every record, oldest first, and checks each one:
+
+| Fault | Meaning |
+|---|---|
+| `bad_signature` | The record's signature does not verify over it. |
+| `unsigned_after_signed` | The record has no signature and comes after a signed one. |
+| `removal_root_mismatch` | No stored root has the record's `ledger_root`. |
+| `corrupt_removal` | The line is not a removal record. An unterminated final line is a torn write: `doctor` skips it, and the next writer to take the project lock cuts it. |
+
+A record that is deleted or edited after a root covering it was stored is reported on that root as `removals_shorter` or `removals_changed`.
 
 ## Signatures
 
@@ -136,7 +169,7 @@ A file that does not parse, or whose `public_key` does not match its `seed`, is 
 
 `sig` is the 64-byte Ed25519 signature over the record's compact JSON with the `signature` key left out and no trailing newline. `signature` is always the record's last key. A checker verifies with strict Ed25519 verification against the `public_key` in the object, so it never needs the key file.
 
-- A stored root's signed bytes are the line's keys in the order of [Stored roots](#stored-roots), without `signature`. `doctor` re-serializes the parsed line to get them.
+- A stored root's signed bytes are the line's keys in the order of [Stored roots](#stored-roots), without `signature`. `doctor` re-serializes the parsed line to get them. A removal record is signed the same way, with the keys of [Removal records](#removal-records).
 - A forget receipt's signed bytes are the receipt with its last key removed: cut the bytes at the last `,"signature":` and close the object with `}`. A JSON string cannot hold an unescaped `"`, so that sequence can only be the top-level key. `signing::check_object` in `dreamd-core` does this.
 - Ledger edge lines are not signed. The signed root covers them.
 
@@ -226,6 +259,9 @@ provenance: stored_roots=1
 | `provenance: corrupt_stored_root roots_line=<n>` | Line `<n>` of `roots.jsonl` is not a stored root. |
 | `provenance: bad_signature roots_line=<n> at=… key=<key id>` | Line `<n>` of `roots.jsonl` is signed, and the signature does not verify. |
 | `provenance: unsigned_after_signed roots_line=<n> at=…` | Line `<n>` of `roots.jsonl` has no signature and comes after a signed line. |
+| `provenance: bad_signature removals_line=<n>`, `unsigned_after_signed removals_line=<n>`, `removal_root_mismatch removals_line=<n>`, `corrupt_removal removals_line=<n>` | Line `<n>` of `removals.jsonl` is flagged; see [Removal records](#removal-records). |
+| `provenance: removal removals_line=<n> at=… event=<id> key=<key id or unsigned>` | One removal record. Printed for every record, oldest first. Not a fault. |
+| `provenance: removals=<count>` | How many removal records there are. Printed when there is at least one. Not a fault. |
 | `provenance: signed_roots=<n> unsigned_roots=<n> keys=<ids>` | How many stored roots carry a signature, how many do not, and the id of each key that signed one (`none` if no line is signed). Printed when any root is stored. Not a fault. |
 | `provenance: stored_roots=<count> …` | How many roots are stored and, when none mismatches, the last one. Not a fault. |
 | `provenance: skipped_unknown_kind=<count>` | Lines with an unknown `kind` were skipped. Printed only when the count is above 0. Not a fault. |
@@ -254,7 +290,7 @@ removed=true lesson=unlinked proof=receipt.json
 cleared: live_log lessons recurrence_sidecar branch_objects index
 remaining: git_history commits=2 first=a7cde9d… last=461bf14… paths=.agent/episodic/AGENT_LEARNINGS.jsonl
 verified: complete_in_store files=41 index_documents=212 text=checked
-not_checked: git_history_contents git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home backups_and_sync freed_disk_blocks
+not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks
 ```
 
 These lines go to stdout (commit ids are shortened here; the command prints them in full). The note about git history goes to stderr.
@@ -297,7 +333,7 @@ The same rule decides what happens to the `LESSONS.md` inside each branch object
 
 After the index pass, the command checks its own work instead of trusting its plan. It reads every regular file under `.agent/` (symlinks are not followed) except `.agent/.dreamd/writer.lock`, which the forget holds and which names only the holder's pid and kind, and every stored document of every index segment, deleted documents included, because segment files are compressed and their bytes alone do not show what they hold. It looks for two things: the event id, and the event's text (its `content`, read before the forget, held in memory only, and matched both raw and JSON-escaped). Text shorter than 16 bytes is not matched, because a short phrase matches unrelated files; then only the id is checked and `text=too_short` says so. `text=not_captured` means no copy of the record was found to read the text from.
 
-`verified: complete_in_store` means the rescan read all of that and found neither the id nor the text, apart from the provenance ledger, which keeps the id in its old edges by design so the forget stays traceable (the receipt lists those files under `kept_by_design`; the ledger's text is still checked). `verified: partial` means at least one file still holds one of them, or could not be read. Then there is one line per file:
+`verified: complete_in_store` means the rescan read all of that and found neither the id nor the text, apart from the provenance files (the ledger keeps the id in its old edges, and a removal record names it), which keep the id by design so the forget stays traceable (the receipt lists those files under `kept_by_design`; the ledger's text is still checked). `verified: partial` means at least one file still holds one of them, or could not be read. Then there is one line per file:
 
 ```text
 still_present: agent_files .agent/working/WORKSPACE.md match=text
@@ -315,18 +351,19 @@ still_present: agent_files .agent/working/WORKSPACE.md match=text
 
 `match` is `id`, `text`, `index_document`, `unreferenced_segment_file` or `unreadable`. A line can hold the text without the id: another event whose content repeats it is reported with `match=text`, though `forget` removes only the one event.
 
-`not_checked:` names, every time, what the rescan does not read: the contents of git history (counted separately, see [Git history](#git-history)), reflogs and unreachable git objects, remotes and clones, MCP client transcripts, model providers that received the text, the daemon home `~/.agent/`, backups and sync, and freed disk blocks. `complete_in_store` is a statement about `.agent/` only.
+`not_checked:` names, every time, what the rescan does not read: the contents of git history (counted separately, see [Git history](#git-history)), the messages of dream cycle commits, reflogs and unreachable git objects, remotes and clones, MCP client transcripts, model providers that received the text, the daemon home `~/.agent/` (with the daemon log), the stderr of `dreamd mcp` at debug or trace level, backups and sync, and freed disk blocks. `complete_in_store` is a statement about `.agent/` only.
 
 The rescan finds exact text. It does not find a paraphrase, such as a model or an agent rewording the memory into another file. It does not stop the event from coming back: a `git checkout`, revert or merge of an older commit can restore the line, and nothing records that the id was forgotten.
 
 - `--dry-run` prints `would_remove=`, `would_clear:` and one `would_touch:` line per file, object or ref it would change, plus the `remaining:` lines and, on stderr, the git note and `dreamd: dry run; nothing written`. It does not rescan. It writes nothing and does not check for a running daemon. It cannot be combined with `--proof`. `would_touch:` lists memory files, copies, objects and refs; every forget also updates `state.json`, and may append ledger edges for a lesson that stays.
 - `--proof <PATH>` writes a forget receipt to `PATH` after a forget that cleared anything.
+- With or without `--proof`, a forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` and stores a root over it ([Removal records](#removal-records)). A dry run, and a forget that found the id nowhere, write no record.
 - Stop `dreamd watch` first. With a live daemon the command refuses: `dreamd: error — daemon is running; stop it first`.
 
 | Exit | When |
 |---|---|
 | 0 | Something was cleared and the rescan says `complete_in_store`, the id was found nowhere (`removed=false` and no `cleared:` line), or a dry run. Git history listed as `remaining` does not change the exit code. |
-| 1 | Daemon running, a dream cycle is marked in progress, or an I/O, index refresh, or receipt-write failure. An index or receipt failure is reported after the result lines; the removal itself is not rolled back. |
+| 1 | Daemon running, a dream cycle is marked in progress, or an I/O, index refresh, receipt-write or removal-record failure. An index or receipt failure is reported after the result lines; the removal itself is not rolled back. |
 | 2 | The argument is not an event id (`evt_` + 26 Crockford base32 characters), no `.agent/` store was found, or a usage error. |
 | 3 | The forget committed, and the rescan says `partial`: a file under `.agent/` still holds the id or the text, or could not be read. The `still_present:` lines name them. Exit 1 takes precedence. |
 
@@ -334,7 +371,7 @@ The rescan finds exact text. It does not find a paraphrase, such as a model or a
 
 #### Git history
 
-`dreamd forget` never rewrites git history. When the project is in a git repository, it reads every commit reachable from `HEAD` and from every ref (branches, tags, remote-tracking branches, the stash) and counts the ones whose `.agent/episodic/AGENT_LEARNINGS.jsonl` or `.agent/semantic/LESSONS.md` holds the event id. A dream cycle commits both files after each cycle, so an event that lived through one cycle is usually in at least one commit. The count, the first and last of those commits (by ancestry), and the paths go to stdout and the receipt. Reflogs and unreachable objects are not read.
+`dreamd forget` never rewrites git history. When the project is in a git repository, it reads every commit reachable from `HEAD` and from every ref (branches, tags, remote-tracking branches, the stash) and counts the ones whose `.agent/episodic/AGENT_LEARNINGS.jsonl` or `.agent/semantic/LESSONS.md` holds the event id. A dream cycle commits both files after each cycle, so an event that lived through one cycle is usually in at least one commit. The count, the first and last of those commits (by ancestry), and the paths go to stdout and the receipt. Reflogs and unreachable objects are not read. Other files in those commits are not read, and neither are commit messages: a dream cycle commit message names the ids it cited and pinned, so a commit can name the id when its files no longer do. The receipt lists both under `not_checked`.
 
 On stderr it prints a command you can run yourself:
 
@@ -354,7 +391,7 @@ The receipt never states that the event is gone from git. `remaining` lists the 
 **The forget receipt.** One line of compact JSON with a trailing newline. The `forget-receipt/1.0` keys come first, in their 1.0 order and meaning, then the 1.1 keys `cleared`, `remaining` and `verification`, then the 1.2 key `signature` (shown here with the hex cut short):
 
 ```json
-{"schema_version":"forget-receipt/1.2","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","removed":true,"lesson":"untouched","root":"947fd36f0f499ed5c8264760bed5f7dc24ee2dd216c5334946e5981897e04969","orphans":[{"line":2,"kind":"index_doc","from":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","to":"evt_01M3YEGYTBD28RKHZKAEDN1BVD"}],"cleared":["live_log","recurrence_sidecar","branch_objects","index"],"remaining":[{"place":"git_history","commits":2,"first":"a7cde9dc6e15a637a3264dc9abf0964b6aa4a6a2","last":"461bf14c8ec229de9cc9e429784eab056f0fb9a0","paths":[".agent/episodic/AGENT_LEARNINGS.jsonl"]}],"verification":{"status":"complete_in_store","files_read":41,"index_documents_read":212,"text":"checked","still_present":[],"kept_by_design":[{"area":"ledger","path":".agent/.dreamd/provenance/ledger.jsonl","match":"id"}],"not_checked":["git_history_contents","git_reflogs_and_unreachable_objects","git_remotes_and_clones","mcp_client_transcripts","llm_providers","daemon_home","backups_and_sync","freed_disk_blocks"]},"signature":{"alg":"ed25519","public_key":"3d4017c3…","sig":"92a009a9…"}}
+{"schema_version":"forget-receipt/1.2","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","removed":true,"lesson":"untouched","root":"947fd36f0f499ed5c8264760bed5f7dc24ee2dd216c5334946e5981897e04969","orphans":[{"line":2,"kind":"index_doc","from":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","to":"evt_01M3YEGYTBD28RKHZKAEDN1BVD"}],"cleared":["live_log","recurrence_sidecar","branch_objects","index"],"remaining":[{"place":"git_history","commits":2,"first":"a7cde9dc6e15a637a3264dc9abf0964b6aa4a6a2","last":"461bf14c8ec229de9cc9e429784eab056f0fb9a0","paths":[".agent/episodic/AGENT_LEARNINGS.jsonl"]}],"verification":{"status":"complete_in_store","files_read":41,"index_documents_read":212,"text":"checked","still_present":[],"kept_by_design":[{"area":"ledger","path":".agent/.dreamd/provenance/ledger.jsonl","match":"id"}],"not_checked":["git_history_contents","git_commit_messages","git_reflogs_and_unreachable_objects","git_remotes_and_clones","mcp_client_transcripts","llm_providers","daemon_home","debug_stderr","backups_and_sync","freed_disk_blocks"]},"signature":{"alg":"ed25519","public_key":"3d4017c3…","sig":"92a009a9…"}}
 ```
 
 `root` is the Merkle root recomputed from the ledger after the removal. `orphans` lists the ledger lines whose `from` is the forgotten id. `removed` is `false` only when the id was not in the live log and only copies of it were cleared (for example, an event the decay pruner had archived). `cleared` holds the tokens of the first table above. Each `remaining` entry is an object with a `place` key and the fields of the second table: `git_history` has `commits`, `first`, `last` and `paths` (or `unchecked`); `branch_object` has `object`, `refs`, `head` and `reason`; `decay_archive` and `migrate_backup` have `file`; `index` has `reason`. `verification` is the [Rescan](#rescan): `status`, `files_read`, `index_documents_read` (`null` without an index), `text`, `still_present` and `kept_by_design` (objects with `area`, `path` and `match`), and `not_checked`. The receipt holds ids, commit ids, paths relative to the project and counts. It never holds the memory's content. It is a record of what the command did and found. `signature` is the provenance key's signature over the receipt without that key ([Signatures](#signatures)), so an edit to any byte of the receipt makes it fail `signing::check_object` (no command checks a receipt yet; the verifier is DMD-128); if the key could not be read or created, the receipt is written without `signature` and a warning is logged. The receipt is not the Proof object above: it does not prove membership under a root by itself. Because ledger lines are never removed, the forgotten id is still a leaf under `root`; the receipt shows the id's edges are now orphans, not that the id left the ledger.
@@ -363,7 +400,7 @@ The receipt never states that the event is gone from git. `remaining` lists the 
 
 - Git history, until you rewrite it, and every clone, fork and remote until each one rewrites too.
 - The messages of dream cycle commits, which list cited and pinned ids (`cited:`, `pinned:`). The printed command does not rewrite messages. They hold ids, not content.
-- The ledger keeps the event id in its old edge lines (ids only, never content).
+- The ledger keeps the event id in its old edge lines, and the removal record names it (ids only, never content).
 - Anything listed under `remaining` or `still_present`. Files under `working/`, `personal/`, `skills/` and `protocols/` are reported, never edited.
 - The logs. The daemon log (`~/.agent/dreamd.log`, and `dreamd.log.1`) can hold the id in warning lines. With `DREAMD_LOG=debug` or `trace`, `dreamd mcp` logs each request in full, content included, to its stderr, which your harness may keep ([SECURITY.md](../SECURITY.md)).
 - Another event whose own content repeats the text. `forget` removes one event, by id.

@@ -235,13 +235,24 @@ pub fn run(
     let verification = verify::rescan(&root, &event_id, content.as_deref());
     drop(content);
 
+    // DMD-143: every forget that cleared anything renders and signs the
+    // receipt, writes it if `--proof` asked, and appends a signed removal
+    // record holding the receipt's hash, then a stored root that covers it.
     let mut proof_err = None;
     let mut proof_written = None;
-    if let Some(path) = proof {
-        match write_receipt(&root, &event_id, &report, &outcome, &verification, path) {
-            Ok(()) => proof_written = Some(path),
-            Err(e) => proof_err = Some(e),
+    match render_receipt(&root, &event_id, &report, &outcome, &verification) {
+        Ok((text, ledger_root)) => {
+            if let Some(path) = proof {
+                match dreamd_core::io::write_atomic(path, text.as_bytes()) {
+                    Ok(()) => proof_written = Some(path),
+                    Err(e) => proof_err = Some(ForgetCliError::Io(e)),
+                }
+            }
+            if let Err(e) = record_removal(&lock, now_sec, &event_id, &ledger_root, &text) {
+                proof_err.get_or_insert(e);
+            }
         }
+        Err(e) => proof_err = Some(e),
     }
 
     write!(
@@ -440,16 +451,16 @@ fn touched_paths(root: &AgentRoot, report: &ForgetReport, index_present: bool) -
     paths
 }
 
-/// Recompute the ledger root and write the `forget-receipt/1.2` file, signed
-/// with the provenance key when it can be loaded or created (DMD-38).
-fn write_receipt(
+/// Recompute the ledger root and render the `forget-receipt/1.2` file,
+/// signed with the provenance key when it can be loaded or created (DMD-38).
+/// Returns the receipt's text and the root it names.
+fn render_receipt(
     root: &AgentRoot,
     event_id: &EventId,
     report: &ForgetReport,
     outcome: &ForgetOutcome,
     verification: &Verification,
-    path: &Path,
-) -> Result<(), ForgetCliError> {
+) -> Result<(String, String), ForgetCliError> {
     let provenance = dreamd_core::provenance::verify(root)
         .map_err(|e| ForgetCliError::Io(std::io::Error::other(e.to_string())))?;
     let key = match dreamd_core::signing::ProvenanceKey::load_or_create_default() {
@@ -467,8 +478,27 @@ fn write_receipt(
         &provenance,
         key.as_ref(),
     );
-    dreamd_core::io::write_atomic(path, text.as_bytes())?;
-    Ok(())
+    Ok((text, provenance.root))
+}
+
+/// Append the signed removal record for this forget (DMD-143), then store a
+/// root that covers it.
+fn record_removal(
+    lock: &WriterLock,
+    now_sec: i64,
+    event_id: &EventId,
+    ledger_root: &str,
+    receipt: &str,
+) -> Result<(), ForgetCliError> {
+    let receipt_sha256 = dreamd_core::provenance::sha256_hex(receipt.as_bytes());
+    let io = |e: dreamd_core::provenance::ProvenanceError| {
+        ForgetCliError::Io(std::io::Error::other(e.to_string()))
+    };
+    let ledger = lock.ledger();
+    ledger
+        .record_removal(now_sec, event_id.as_str(), ledger_root, &receipt_sha256)
+        .map_err(io)?;
+    ledger.record_root(now_sec).map_err(io)
 }
 
 /// Refresh the index, then merge away the deleted documents' bytes. A failed
@@ -649,7 +679,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar\n\
              verified: complete_in_store files=3 index_documents=none text=too_short\n\
-             not_checked: git_history_contents git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
         assert_eq!(ids(&jsonl), vec![evt_id('B')]);
         assert!(!root.wal_path().exists());
@@ -687,7 +717,7 @@ mod tests {
             format!(
                 "removed=true lesson=untouched proof={}\ncleared: live_log recurrence_sidecar\n\
                  verified: complete_in_store files=5 index_documents=none text=too_short\n\
-                 not_checked: git_history_contents git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home backups_and_sync freed_disk_blocks\n",
+                 not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n",
                 proof.display()
             )
         );
@@ -808,7 +838,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar\n\
              verified: complete_in_store files=3 index_documents=none text=too_short\n\
-             not_checked: git_history_contents git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
         assert_eq!(ids(&jsonl), vec![evt_id('B')]);
         assert_ne!(
@@ -861,7 +891,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar index\n\
              verified: complete_in_store files=18 index_documents=1 text=checked\n\
-             not_checked: git_history_contents git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
 
         assert!(!hits(&root).contains(&evt_id('A')));

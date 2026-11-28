@@ -547,8 +547,10 @@ struct ReceiptOrphan<'a> {
 /// (`not_checked`, always listed). `complete_in_store` speaks of `.agent/`
 /// only: git history and the places in `not_checked` can still hold copies.
 ///
-/// The receipt never holds the memory's content. It is unsigned: it carries
-/// no inclusion path and no signature.
+/// The receipt never holds the memory's content. It records what the forget
+/// did and found; it does not state that every copy is gone. `remaining` and
+/// `not_checked` name the places that can still hold one. It carries no
+/// inclusion path, and without `key` it carries no signature.
 pub fn render_receipt(
     event_id: &EventId,
     report: &ForgetReport,

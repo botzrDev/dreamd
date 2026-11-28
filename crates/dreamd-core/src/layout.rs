@@ -234,6 +234,14 @@ impl AgentRoot {
             .join(crate::provenance::ROOTS_FILE_NAME)
     }
 
+    /// `<project>/.agent/.dreamd/provenance/removals.jsonl`: append-only
+    /// signed removal records, one per `dreamd forget` that cleared anything
+    /// (DMD-143).
+    pub fn provenance_removals(&self) -> PathBuf {
+        self.provenance_dir()
+            .join(crate::provenance::REMOVALS_FILE_NAME)
+    }
+
     /// `<project>/.agent/.dreamd/snapshots/<date>.jsonl`
     /// `date` is caller-supplied as `"YYYY-MM-DD"` — no wall-clock calls here.
     pub fn snapshot_file(&self, date: &str) -> PathBuf {

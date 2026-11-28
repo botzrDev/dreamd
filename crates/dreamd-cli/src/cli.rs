@@ -172,7 +172,9 @@ pub enum Command {
     /// It never rewrites git history. When committed `.agent/` files hold the
     /// event, it prints how many commits, the first and last, and a
     /// `git filter-repo` command you can run. Until you run it, and until
-    /// every clone and remote rewrites too, those commits keep the text.
+    /// every clone and remote rewrites too, those commits keep the text. The
+    /// messages of dream cycle commits name the id, and that command does not
+    /// rewrite them.
     ///
     /// Stop a live `dreamd watch` first; the command refuses while the daemon
     /// is running.
