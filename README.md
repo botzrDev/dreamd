@@ -14,7 +14,7 @@
 
 ### Every memory, traced. Every removal, on record.
 
-dreamd is the self-hosted record of what your AI agents learn. It runs on your hardware, works across every vendor's agents, and shows where each memory came from.
+dreamd is the audit and trust layer for what your AI agents learn. It is self-hosted, so the record stays on your hardware, it works across every vendor's agents, and it shows where each memory came from.
 
 Want to shape what comes next? Talk to us about a design partnership in [Discussions](https://github.com/botzrDev/dreamd/discussions).
 
