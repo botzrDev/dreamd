@@ -1,7 +1,7 @@
 {
   "name": "dreamd",
   "version": "1.4.1",
-  "description": "Shared memory for Claude Code, Cursor, and Cline, in files you can trace and roll back. A bad memory can be removed with a receipt. Local-first and open source.",
+  "description": "Every memory, traced. Every removal, on record. The self-hosted record of what your agents learn: trace a bad memory and remove it with a receipt. Open source.",
   "author": { "name": "botzrDev", "url": "https://github.com/botzrDev" },
   "homepage": "https://dreamd.dev",
   "repository": "https://github.com/botzrDev/dreamd",

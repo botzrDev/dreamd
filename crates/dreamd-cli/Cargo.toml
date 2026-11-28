@@ -1,6 +1,6 @@
 [package]
 name = "dreamd"
-description = "Local-first memory for AI coding agents. One binary, files you can git diff, and an MCP server."
+description = "The self-hosted record of what AI coding agents learn. Every memory traced, every removal on record. One binary and an MCP server."
 keywords = ["ai", "mcp", "agents", "memory", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 documentation = "https://docs.rs/dreamd"

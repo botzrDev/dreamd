@@ -1,4 +1,4 @@
-# dreamd — LLM-oriented index (llms.txt)
+# dreamd: LLM-oriented index (llms.txt)
 #
 # Purpose: Curated link list for AI crawlers and tools that consume llms.txt.
 # Audience: External LLMs discovering the project (not the in-repo AGENTS.md).
@@ -7,25 +7,27 @@
 
 # dreamd
 
-> dreamd is shared memory for Claude Code, Cursor, and Cline: one `.agent/`
-> folder in the repo, plain files in git. When a memory goes bad, `blame` finds
-> it and `forget` removes it.
+> Every memory, traced. Every removal, on record. dreamd is the self-hosted
+> record of what your AI agents learn: one `.agent/` folder in the repo, plain
+> files in git, shared by Claude Code, Cursor, Cline and any MCP agent. Every
+> lesson cites the events it came from. When a memory goes bad, `blame` finds it
+> and `forget` removes it with a receipt.
 >
 > In your project, AGENTS.md is what you wrote down. dreamd is what your agent learned.
 > `SKILL.md` is how an agent calls the two MCP tools.
 >
 > Memory is plain files a person owns, with provenance. No trust label ships
-> today; see ROADMAP.md, "Direction".
+> today; see ROADMAP.md, "Direction: provenance and trust".
 >
 > Version: 1.4.1 (GitHub release `v1.4.1` and npm `dreamd-mcp` 1.4.1). Recall is
-> lexical BM25 × salience — no vector or hybrid recall.
+> lexical BM25 × salience, with no vector or hybrid recall.
 
 ## Documentation
 
 - [README](https://github.com/botzrDev/dreamd/blob/main/README.md): Overview, install, and quick start
-- [GUIDE.md](https://github.com/botzrDev/dreamd/blob/main/GUIDE.md): 20-minute linear tutorial — setup, learn, recall, dream cycle, daemon, forget. Branch `.agent/` with git; `dreamd memory` is deprecated and removed in 2.0
+- [GUIDE.md](https://github.com/botzrDev/dreamd/blob/main/GUIDE.md): 20-minute linear tutorial: setup, learn, recall, dream cycle, daemon, forget. Branch `.agent/` with git; `dreamd memory` is deprecated and removed in 2.0
 - [SPEC.md](https://github.com/botzrDev/dreamd/blob/main/SPEC.md): `.agent/` folder layout, JSON schema, salience formula, dream-cycle contract
-- [SKILL.md](https://github.com/botzrDev/dreamd/blob/main/SKILL.md): Agent memory skill — MCP tool usage, `skill_action` naming, session patterns
+- [SKILL.md](https://github.com/botzrDev/dreamd/blob/main/SKILL.md): Agent memory skill: MCP tool usage, `skill_action` naming, session patterns
 - [ARCHITECTURE.md](https://github.com/botzrDev/dreamd/blob/main/ARCHITECTURE.md): Engineering invariants for the reference implementation
 - [AGENTS.md](https://github.com/botzrDev/dreamd/blob/main/AGENTS.md): Project context for coding agents working in this repo
 - [CONTRIBUTING.md](https://github.com/botzrDev/dreamd/blob/main/CONTRIBUTING.md): Dev setup and contribution guide
@@ -45,8 +47,8 @@
 - [Claude Code](https://github.com/botzrDev/dreamd/blob/main/adapters/claude-code/.mcp.json.example): `.mcp.json` config for Claude Code
 - [Cursor](https://github.com/botzrDev/dreamd/blob/main/adapters/cursor/README.md): MCP config and agent recall rule for Cursor
 - [Cline](https://github.com/botzrDev/dreamd/blob/main/adapters/cline/README.md): MCP config for Cline
-- [Aider](https://github.com/botzrDev/dreamd/blob/main/adapters/aider/README.md): Documentation-pattern adapter (no MCP) — append via the daemon's HTTP API
+- [Aider](https://github.com/botzrDev/dreamd/blob/main/adapters/aider/README.md): Documentation-pattern adapter (no MCP); append via the daemon's HTTP API
 
 ## Package
 
-- [npm: dreamd-mcp](https://www.npmjs.com/package/dreamd-mcp): `npx -y dreamd-mcp` — downloads the right prebuilt binary (Linux x86_64, macOS x86_64/arm64), no Rust required
+- [npm: dreamd-mcp](https://www.npmjs.com/package/dreamd-mcp): `npx -y dreamd-mcp` downloads the right prebuilt binary (Linux x86_64, macOS x86_64/arm64), no Rust required
