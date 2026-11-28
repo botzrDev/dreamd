@@ -138,7 +138,7 @@ pub fn history_lines(
 
 /// The cluster keys of a `LESSONS.md`, one per section (DMD-145); empty when
 /// absent or unparsable.
-fn lesson_clusters(bytes: Option<&[u8]>) -> BTreeSet<String> {
+pub(crate) fn lesson_clusters(bytes: Option<&[u8]>) -> BTreeSet<String> {
     bytes
         .and_then(|b| std::str::from_utf8(b).ok())
         .and_then(|text| lessons::parse_lessons_doc(text).ok())
