@@ -665,7 +665,7 @@ Every call a dreamd client makes to the daemon has one deadline, which covers th
 | `search_nodes`, `append_node` (daemon mode) | 30 s |
 | `dreamd dream`, proxied to the daemon | 120 s: the model's whole retry budget (3 attempts × 30 s), plus 30 s for the cycle |
 | The version check, `GET /api/v1/health`, before a process's first call: `dreamd mcp`'s first tool call and every proxied `dreamd dream` | 30 s. A daemon that never answers therefore fails a proxied `dreamd dream` after 30 s, before the cycle starts |
-| `dreamd status` | 2 s, for its one `GET /api/v1/health` with no `X-Agent-Root`. The daemon answers that `400` without opening a project. Any answer is `daemon: running`; none is `daemon: not responding`, and `status` exits 1 |
+| `dreamd status` | 2 s, for its one `GET /api/v1/health` with no `X-Agent-Root`. The daemon answers that `400` without opening a project. An answer from this version is `daemon: running`. An answer from another version, or with no version, is `daemon: running, but version mismatch: …`, and none is `daemon: not responding`; both exit 1 |
 
 `DREAMD_CLIENT_TIMEOUT`, a whole number of seconds (1 or more), replaces the 30 s and 120 s deadlines; `status` keeps its 2 s. A timed-out `append_node` is `-32603` and may have been written: the daemon may have stored it before the deadline ran out. Retry it with the same `client_dedup_key`, and the daemon will not store it twice.
 

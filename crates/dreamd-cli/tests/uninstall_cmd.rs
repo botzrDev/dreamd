@@ -30,6 +30,7 @@ fn no_op_stop(_: &mut dyn std::io::Write) -> StopReport {
         attempted: true,
         matched: false,
         spared: false,
+        stopped_watch: false,
     }
 }
 
@@ -212,6 +213,7 @@ fn uninstall_reports_spared_processes_instead_of_claiming_none_were_found() {
         attempted: true,
         matched: false,
         spared: true,
+        stopped_watch: false,
     };
     let req = uninstall_req(&f, &socket, &cache_tree, false, false);
     let mut out = Cursor::new(Vec::new());
@@ -327,6 +329,7 @@ fn update_dry_run_mutates_nothing_and_prints_version() {
             attempted: true,
             matched: false,
             spared: false,
+            stopped_watch: false,
         }
     };
 
@@ -380,6 +383,7 @@ fn update_real_path_clears_cache_and_socket() {
             attempted: true,
             matched: false,
             spared: false,
+            stopped_watch: false,
         }
     };
 
@@ -588,6 +592,7 @@ fn uninstall_without_yes_on_non_tty_mutates_nothing() {
                 attempted: true,
                 matched: false,
                 spared: false,
+                stopped_watch: false,
             }
         };
         let mut read_line = || panic!("non-tty must not read a line");
@@ -734,6 +739,7 @@ fn uninstall_declined_on_tty_mutates_nothing_and_y_proceeds() {
             attempted: true,
             matched: false,
             spared: false,
+            stopped_watch: false,
         }
     };
     let mut read_line = || Ok("n\n".to_string());
