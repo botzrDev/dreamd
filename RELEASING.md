@@ -72,6 +72,12 @@ cargo test --all-features --workspace            # cli_help version snaps must b
 ( cd packages/dreamd-mcp && node --test )        # will FAIL on PENDING shas — expected until step 4
 ```
 
+The workspace run includes the rebuild equivalence test,
+`server::tantivy_handle::tests::recall_is_unchanged_after_a_rebuild_from_the_log`
+in `dreamd-core`. It deletes the derived index files, rebuilds them from the log, and
+checks that default recall answers are byte for byte the same. Do not release with it
+red or skipped: a release that changes how the index is rebuilt must keep it green.
+
 Commit on a `release/vX.Y.Z` branch (keep it OFF `main` until the step-4 PR merges, so
 `main` never holds a `PENDING` manifest). If the bump is pushed to `main` instead, the
 `mcp-shim` CI job is red on `main` from that push until step 4 lands:

@@ -2511,6 +2511,154 @@ mod tests {
         handle.shutdown().await.expect("shutdown");
     }
 
+    /// DMD-66: default recall gives the same answers after every derived
+    /// file is deleted and the index is rebuilt from the log.
+    ///
+    /// The store holds lessons, a pinned event and an archived event (in a
+    /// decay snapshot, which is not the log). Recall runs a fixed query set
+    /// at a pinned clock, and the oracle is byte equality of the recall
+    /// body, so ids, order and scores must all match. The query set reaches
+    /// every indexed document, so a rebuild that drops one changes an answer.
+    ///
+    /// Derived files are deleted by name, after the first handle has shut
+    /// its indexer down: the index directory, `index_manifest.json`,
+    /// `index_progress.json` and `semantic_pass.json`. That is what
+    /// `dreamd doctor --repair` removes, plus the semantic pass record. The
+    /// writer lock, the WAL, the provenance ledger and the logs stay.
+    /// `LESSONS.md` and `semantic/recurrence_counts.json` stay too: a dream
+    /// cycle writes them, the open path does not, and recall reads only
+    /// `LESSONS.md`.
+    #[tokio::test]
+    async fn recall_is_unchanged_after_a_rebuild_from_the_log() {
+        // 2026-06-01T00:00:00Z, after every fixture timestamp.
+        const NOW_SEC: i64 = 1_780_272_000;
+        const QUERIES: [&str; 6] = [
+            "quokka",
+            "axum handler",
+            "tokio runtime",
+            "pinned anchor",
+            "archived marmot",
+            "prefer",
+        ];
+
+        let dir = unique_tmpdir("rebuild-equivalence");
+        let _g = DirGuard(dir.clone());
+        let agent_root = AgentRoot::new(&dir);
+
+        let id = |c: char| make_event_id(c);
+        let at = |rfc: &str| {
+            DateTime::parse_from_rfc3339(rfc)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut events = vec![
+            sample_learning(
+                id('0'),
+                "rust::eh::unwrap",
+                "quokka unwrap in the axum handler",
+            ),
+            sample_learning(id('1'), "rust::eh::unwrap", "quokka unwrap again"),
+            sample_learning(id('2'), "rust::eh::expect", "quokka expect message"),
+            sample_learning(id('3'), "rust::axum", "axum handler needs IntoResponse"),
+            sample_learning(id('4'), "rust::tokio", "tokio runtime blocks on sync io"),
+            sample_learning(
+                id('5'),
+                "rust::tokio",
+                "tokio runtime spawn_blocking for files",
+            ),
+            sample_learning(
+                id('6'),
+                "ops::anchor",
+                "pinned anchor: never force push main",
+            ),
+        ];
+        events[1].timestamp = at("2026-05-20T08:00:00Z");
+        events[3].pain = 8.0;
+        events[4].importance = 2.0;
+        events[5].timestamp = at("2026-04-01T08:00:00Z");
+        events[6].pinned = true;
+        prime_jsonl(&dir, &events);
+        write_lessons(
+            &agent_root,
+            "rust::eh",
+            vec![lesson(
+                events[0].id.as_str(),
+                "quokka: prefer ? over unwrap",
+            )],
+        );
+        // Archived: in a decay snapshot, not the log, so recall never sees it.
+        let archived = sample_learning(
+            id('7'),
+            "rust::old",
+            "archived marmot quokka axum tokio prefer",
+        );
+        let snapshot = agent_root.snapshot_file("2026-05-01");
+        std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+        std::fs::write(
+            &snapshot,
+            format!("{}\n", serde_json::to_string(&archived).unwrap()),
+        )
+        .unwrap();
+
+        let answers = |handle: &TantivyIndexHandle| -> Vec<String> {
+            QUERIES
+                .iter()
+                .map(|q| {
+                    crate::memory_store::recall_to_json(handle.reader(), q, 100, NOW_SEC)
+                        .expect("recall_to_json")
+                })
+                .collect()
+        };
+
+        let lock = writer_lock(&agent_root);
+        let handle =
+            TantivyIndexHandle::open(&agent_root, &lock, DEFAULT_COMMIT_CADENCE).expect("open");
+        let before = answers(&handle);
+        handle.shutdown().await.expect("shutdown");
+
+        // Every log event and the lesson come back for some query, and the
+        // archived event for none, so the comparison sees every document.
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for body in &before {
+            let value: serde_json::Value = serde_json::from_str(body).expect("json");
+            for hit in value["results"].as_array().expect("results") {
+                seen.insert(hit["id"].as_str().expect("id").to_owned());
+            }
+        }
+        let mut want: std::collections::BTreeSet<String> =
+            events.iter().map(|e| e.id.as_str().to_owned()).collect();
+        want.insert(semantic_event_id(events[0].id.as_str()));
+        assert_eq!(
+            seen, want,
+            "the query set must reach every indexed document"
+        );
+
+        let dreamd_dir = agent_root.dreamd_dir();
+        let index_dir = dreamd_dir.join(INDEX_DIR_NAME);
+        assert!(index_dir.is_dir(), "the first open built an index");
+        std::fs::remove_dir_all(&index_dir).expect("delete index/");
+        for name in [
+            INDEX_MANIFEST_FILENAME,
+            INDEX_PROGRESS_FILENAME,
+            SEMANTIC_PASS_FILENAME,
+        ] {
+            match std::fs::remove_file(dreamd_dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => panic!("delete {name}: {e}"),
+            }
+        }
+
+        let handle = TantivyIndexHandle::open(&agent_root, &lock, DEFAULT_COMMIT_CADENCE)
+            .expect("reopen rebuilds from the log");
+        let after = answers(&handle);
+        handle.shutdown().await.expect("shutdown");
+
+        for ((q, b), a) in QUERIES.iter().zip(&before).zip(&after) {
+            assert_eq!(b, a, "recall for {q:?} changed after the rebuild");
+        }
+    }
+
     #[test]
     fn semantic_event_id_namespaces_the_exemplar_id() {
         let raw = make_event_id('0');
