@@ -724,17 +724,20 @@ pub fn verify(agent_root: &AgentRoot) -> Result<ProvenanceReport, ProvenanceErro
         .map(|(_, l)| (l.kind.as_str(), l.from.as_str(), l.to.as_str()))
         .collect();
     let mut expected: Vec<(Kind, String, String)> = Vec::new();
-    if let Ok(file) = lessons::read_lessons_file(&agent_root.lessons_md()) {
+    if let Ok(doc) = lessons::read_lessons_doc(&agent_root.lessons_md()) {
         let sidecar_path = agent_root.semantic_dir().join("recurrence_counts.json");
         let sidecar = fs::read_to_string(&sidecar_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<RecurrenceSidecar>(&raw).ok());
-        let listed = sidecar.is_some_and(|s| {
-            s.clusters
-                .iter()
-                .any(|c| c.skill_action == file.cluster_key)
-        });
-        expected = lesson_edges(&file, listed);
+        // One section per lesson cluster (DMD-145), each with its own edges.
+        for file in &doc.sections {
+            let listed = sidecar.as_ref().is_some_and(|s| {
+                s.clusters
+                    .iter()
+                    .any(|c| c.skill_action == file.cluster_key)
+            });
+            expected.extend(lesson_edges(file, listed));
+        }
     }
     let missing = expected
         .into_iter()

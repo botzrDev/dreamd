@@ -54,6 +54,24 @@ pub struct Config {
     /// prompt before the model call, and an over-cap estimate skips the call
     /// and writes the deterministic exemplar body.
     pub cost_cap_usd: f64,
+    /// How many promoted clusters a dream cycle writes a lesson for (DMD-145):
+    /// the top ones by salience, at most [`MAX_LESSON_CLUSTERS`]. Default 1,
+    /// the one-lesson behavior of every release before it. A value of 0 is
+    /// read as 1 and one above the maximum as the maximum
+    /// ([`Config::lesson_cluster_limit`]). With the LLM on, each lesson is its
+    /// own model call, and `cost_cap_usd` caps the cycle's total.
+    pub lesson_clusters: usize,
+}
+
+/// The most lesson clusters one dream cycle serves (DMD-145).
+pub const MAX_LESSON_CLUSTERS: usize = 64;
+
+impl Config {
+    /// [`Config::lesson_clusters`] held to `1..=MAX_LESSON_CLUSTERS`.
+    #[must_use]
+    pub fn lesson_cluster_limit(&self) -> usize {
+        self.lesson_clusters.clamp(1, MAX_LESSON_CLUSTERS)
+    }
 }
 
 /// Dream-cycle scheduling mode. Flat key `dream_cycle_mode` with values
@@ -79,6 +97,7 @@ impl Default for Config {
             model: "claude-haiku-4-5".to_string(),
             endpoint: String::new(),
             cost_cap_usd: 0.10,
+            lesson_clusters: 1,
         }
     }
 }
@@ -115,6 +134,7 @@ pub const CONFIG_TEMPLATE: &str = "\
 # redaction = true              # redact known secret shapes on every append
 # log_level = \"info\"            # parsed but unused; logs follow the DREAMD_LOG env var
 # dream_cycle_mode = \"manual\"   # \"manual\" | \"auto\" — manual only; auto is rejected
+# lesson_clusters = 1           # promoted clusters that get a lesson each cycle, 1 to 64
 
 # --- LLM keys: read by the dream cycle ---
 # provider = \"\"                 # \"anthropic\" | \"openai\"; empty infers from model
@@ -181,6 +201,28 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn lesson_clusters_defaults_to_one_and_is_held_to_its_range() {
+        let tmp = tempdir().unwrap();
+        let project_path = tmp.path().join("project.toml");
+        assert_eq!(
+            load_config_from(None, &project_path)
+                .unwrap()
+                .lesson_cluster_limit(),
+            1
+        );
+        for (value, limit) in [(0, 1), (5, 5), (64, 64), (500, MAX_LESSON_CLUSTERS)] {
+            fs::write(&project_path, format!("lesson_clusters = {value}\n")).unwrap();
+            let cfg = load_config_from(None, &project_path).unwrap();
+            assert_eq!(cfg.lesson_clusters, value);
+            assert_eq!(
+                cfg.lesson_cluster_limit(),
+                limit,
+                "lesson_clusters = {value}"
+            );
+        }
+    }
 
     #[test]
     fn unit_tests_never_read_the_runners_user_config() {

@@ -35,7 +35,7 @@ use dreamd_protocol::{AgentLearning, EventId, RECORD_SCHEMA_VERSION};
 use lru::LruCache;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::consolidation::{LessonBodySource, SelectedLesson};
+use crate::consolidation::{ComposedBodies, SelectedLesson};
 use crate::decay::DecayResult;
 use crate::dream_cycle::{self, DreamCycleError};
 use crate::episodic::{self, EpisodicError, RawLine};
@@ -132,8 +132,8 @@ pub enum MemoryCoordinatorMsg {
         client_dedup_key: Option<String>,
         response_tx: oneshot::Sender<Result<AppendOutcome, CoordinatorError>>,
     },
-    /// Start a dream cycle (BZR-1241): read the log once, select the lesson, and
-    /// keep both until `CommitCycle`. The caller composes the body with no actor
+    /// Start a dream cycle (BZR-1241): read the log once, select up to
+    /// `max_lessons` lessons (DMD-145), and keep both until `CommitCycle`. The caller composes the body with no actor
     /// involved, so appends keep landing during the model call. Refused with
     /// [`CoordinatorError::CycleInProgress`] while another cycle's ticket is alive
     /// or `state.json` says `in_progress`.
@@ -143,6 +143,8 @@ pub enum MemoryCoordinatorMsg {
     /// same value, so one cycle has one clock.
     PrepareCycle {
         now_sec: i64,
+        /// The most lessons the cycle writes; the commit plans with the same.
+        max_lessons: usize,
         response_tx: oneshot::Sender<Result<PreparedCycle, CoordinatorError>>,
     },
     /// Finish the cycle `ticket` names: plan over the lines Prepare read plus
@@ -156,7 +158,9 @@ pub enum MemoryCoordinatorMsg {
     CommitCycle {
         ticket: CycleTicket,
         cycle_date: String,
-        body: LessonBodySource,
+        /// The bodies composed for the prepared selection. A body for a
+        /// cluster Prepare did not select is dropped.
+        bodies: ComposedBodies,
         /// The cycle keeps `LESSONS.md` as it is (DRM-115): the start check
         /// found bytes no cycle wrote. Passed to the plan, not re-checked here.
         held: bool,
@@ -169,8 +173,8 @@ pub enum MemoryCoordinatorMsg {
 /// What `PrepareCycle` returns.
 #[derive(Debug)]
 pub struct PreparedCycle {
-    /// The lesson to compose for. `None`: nothing promotes.
-    pub selected: Option<SelectedLesson>,
+    /// The lessons to compose for, top first. Empty: nothing promotes.
+    pub selected: Vec<SelectedLesson>,
     /// Hand it back in `CommitCycle`. Dropping it abandons the cycle.
     pub ticket: CycleTicket,
 }
@@ -190,7 +194,9 @@ struct OpenCycle {
     lease: Weak<()>,
     now_sec: i64,
     raw: Vec<RawLine>,
-    composed_for: Option<String>,
+    max_lessons: usize,
+    /// The clusters Prepare selected: the ones a body may be composed for.
+    composed_for: Vec<String>,
     /// The identity and `outside_changes` the lines were read under. `None`
     /// when the read did not match `identity` (BZR-1241).
     read_under: Option<(LogIdentity, u64)>,
@@ -349,20 +355,21 @@ impl MemoryCoordinator {
                 }
                 MemoryCoordinatorMsg::PrepareCycle {
                     now_sec,
+                    max_lessons,
                     response_tx,
                 } => {
                     // A dropped receiver hands the ticket back here, and
                     // dropping it frees the next PrepareCycle.
-                    let _ = response_tx.send(self.handle_prepare_cycle(now_sec));
+                    let _ = response_tx.send(self.handle_prepare_cycle(now_sec, max_lessons));
                 }
                 MemoryCoordinatorMsg::CommitCycle {
                     ticket,
                     cycle_date,
-                    body,
+                    bodies,
                     held,
                     response_tx,
                 } => {
-                    let result = self.handle_commit_cycle(ticket, &cycle_date, body, held);
+                    let result = self.handle_commit_cycle(ticket, &cycle_date, bodies, held);
                     let _ = response_tx.send(result);
                 }
                 MemoryCoordinatorMsg::Shutdown { response_tx } => {
@@ -480,7 +487,7 @@ impl MemoryCoordinator {
         })
     }
 
-    /// BZR-1241: read the log once, select the lesson, and keep both as the
+    /// BZR-1241: read the log once, select the lessons, and keep both as the
     /// open cycle until `CommitCycle`. No model call: the caller composes.
     ///
     /// Refused while another cycle's ticket is alive, and while `state.json`
@@ -488,7 +495,11 @@ impl MemoryCoordinator {
     /// `failed` itself (BZR-1532), so in this process `in_progress` means a
     /// commit whose roll-forward failed twice: its WAL waits for the next lock
     /// acquisition.
-    fn handle_prepare_cycle(&mut self, now_sec: i64) -> Result<PreparedCycle, CoordinatorError> {
+    fn handle_prepare_cycle(
+        &mut self,
+        now_sec: i64,
+        max_lessons: usize,
+    ) -> Result<PreparedCycle, CoordinatorError> {
         if self.ledger.is_none() {
             return Err(CoordinatorError::DreamCycle(
                 "this coordinator was opened without the project writer lock".to_string(),
@@ -516,7 +527,7 @@ impl MemoryCoordinator {
             && bytes.last().is_none_or(|b| *b == b'\n'))
         .then_some((self.identity, self.outside_changes));
         let raw = episodic::raw_lines(&bytes);
-        let selected = dream_cycle::select(&raw, now_sec);
+        let selected = dream_cycle::select(&raw, now_sec, max_lessons);
 
         let id = self.next_cycle_id;
         self.next_cycle_id += 1;
@@ -526,7 +537,8 @@ impl MemoryCoordinator {
             lease: Arc::downgrade(&lease),
             now_sec,
             raw,
-            composed_for: selected.as_ref().map(|s| s.cluster_key.clone()),
+            max_lessons,
+            composed_for: selected.iter().map(|s| s.cluster_key.clone()).collect(),
             read_under,
         });
         Ok(PreparedCycle {
@@ -552,7 +564,7 @@ impl MemoryCoordinator {
         &mut self,
         ticket: CycleTicket,
         cycle_date: &str,
-        body: LessonBodySource,
+        bodies: ComposedBodies,
         held: bool,
     ) -> Result<DecayResult, CoordinatorError> {
         let Some(ledger) = self.ledger.clone() else {
@@ -565,7 +577,7 @@ impl MemoryCoordinator {
                 "no prepared dream cycle for this ticket".to_string(),
             ));
         };
-        let result = self.commit_open_cycle(open, &ledger, cycle_date, body, held);
+        let result = self.commit_open_cycle(open, &ledger, cycle_date, bodies, held);
         // Every exit path reopens: the commit can fail after its rename has
         // already replaced the log.
         let reopened = self.reopen();
@@ -591,12 +603,19 @@ impl MemoryCoordinator {
         mut open: OpenCycle,
         ledger: &Ledger,
         cycle_date: &str,
-        body: LessonBodySource,
+        bodies: ComposedBodies,
         held: bool,
     ) -> Result<DecayResult, CoordinatorError> {
         ledger.check_store()?;
-        let (raw, body) = match self.log_since(&mut open)? {
-            Some(raw) => (raw, body),
+        // Only a body for a cluster Prepare selected can be written.
+        let mut prepared_bodies = ComposedBodies::default();
+        for (key, body) in bodies.iter() {
+            if open.composed_for.iter().any(|k| k == key) {
+                prepared_bodies.insert(key, body.clone());
+            }
+        }
+        let (raw, bodies) = match self.log_since(&mut open)? {
+            Some(raw) => (raw, prepared_bodies),
             None => {
                 tracing::warn!(
                     path = %self.jsonl_path.display(),
@@ -608,7 +627,7 @@ impl MemoryCoordinator {
                 // flag the resync.
                 self.ensure_live_log()?;
                 let bytes = self.read_log()?;
-                (episodic::raw_lines(&bytes), LessonBodySource::Deterministic)
+                (episodic::raw_lines(&bytes), ComposedBodies::default())
             }
         };
         let decay = dream_cycle::commit(
@@ -617,8 +636,8 @@ impl MemoryCoordinator {
             open.now_sec,
             cycle_date,
             &raw,
-            open.composed_for.as_deref(),
-            body,
+            open.max_lessons,
+            &bodies,
             held,
         )
         .map_err(|e| CoordinatorError::DreamCycle(e.to_string()))?;
@@ -932,6 +951,7 @@ fn learning_fingerprint(learning: &AgentLearning) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consolidation::LessonBodySource;
     use crate::writer_lock::{WriterKind, WriterLock};
     use chrono::{DateTime, Utc};
     use std::path::PathBuf;
@@ -1530,11 +1550,11 @@ mod tests {
         let (mut c, _tx, _lock) = open_coordinator(&root);
         let before = ino(&c.file.metadata().unwrap());
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         let result = c.handle_commit_cycle(
             prepared.ticket,
             "2026-05-28",
-            LessonBodySource::Deterministic,
+            ComposedBodies::default(),
             false,
         );
         assert!(
@@ -1616,16 +1636,16 @@ mod tests {
             .unwrap()
             .as_secs() as i64
             + 10 * 365 * 86_400;
-        let prepared = coord.handle_prepare_cycle(later).expect("prepare");
+        let prepared = coord.handle_prepare_cycle(later, 1).expect("prepare");
         assert!(
-            prepared.selected.is_none(),
+            prepared.selected.is_empty(),
             "precondition: nothing promotes"
         );
         let decay = coord
             .handle_commit_cycle(
                 prepared.ticket,
                 CYCLE_DATE,
-                LessonBodySource::Deterministic,
+                ComposedBodies::default(),
                 false,
             )
             .expect("commit");
@@ -1677,6 +1697,7 @@ mod tests {
         let (response_tx, response_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::PrepareCycle {
             now_sec: CYCLE_NOW_SEC,
+            max_lessons: 1,
             response_tx,
         })
         .await
@@ -1731,12 +1752,17 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn llm_body(content: &str, citations: &[&EventId]) -> LessonBodySource {
-        LessonBodySource::Llm {
-            content: content.to_string(),
-            prompt_version: crate::llm::VERSIONED_PROMPT_ID.to_string(),
-            citations: citations.iter().map(|id| id.as_str().to_string()).collect(),
-        }
+    /// A model body composed for `rust::eh`, the cluster [`seed_eh_store`]
+    /// promotes.
+    fn llm_body(content: &str, citations: &[&EventId]) -> ComposedBodies {
+        ComposedBodies::single(
+            "rust::eh",
+            LessonBodySource::Llm {
+                content: content.to_string(),
+                prompt_version: crate::llm::VERSIONED_PROMPT_ID.to_string(),
+                citations: citations.iter().map(|id| id.as_str().to_string()).collect(),
+            },
+        )
     }
 
     /// A record `handle_append` will stamp with the wall clock, which is after
@@ -1803,15 +1829,15 @@ mod tests {
         seed_eh_store(&in_process_root);
 
         let (mut c, _tx, _lock) = open_coordinator(&actor_root);
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         assert!(
-            prepared.selected.is_some(),
+            !prepared.selected.is_empty(),
             "precondition: the store promotes"
         );
         c.handle_commit_cycle(
             prepared.ticket,
             CYCLE_DATE,
-            LessonBodySource::Deterministic,
+            ComposedBodies::default(),
             false,
         )
         .expect("commit");
@@ -1846,9 +1872,9 @@ mod tests {
         let ids = seed_eh_store(&root);
         let (mut c, _tx, _lock) = open_coordinator(&root);
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         assert_eq!(
-            prepared.selected.as_ref().map(|s| s.cluster_key.as_str()),
+            prepared.selected.first().map(|s| s.cluster_key.as_str()),
             Some("rust::eh"),
             "precondition: the store promotes rust::eh"
         );
@@ -1904,6 +1930,7 @@ mod tests {
         for response_tx in [first_tx, second_tx] {
             tx.send(MemoryCoordinatorMsg::PrepareCycle {
                 now_sec: CYCLE_NOW_SEC,
+                max_lessons: 1,
                 response_tx,
             })
             .await
@@ -1931,10 +1958,10 @@ mod tests {
         let (mut c, _tx, _lock) = open_coordinator(&root);
 
         let first = c
-            .handle_prepare_cycle(CYCLE_NOW_SEC)
+            .handle_prepare_cycle(CYCLE_NOW_SEC, 1)
             .expect("first prepare");
         drop(first);
-        let second = c.handle_prepare_cycle(CYCLE_NOW_SEC);
+        let second = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1);
         assert!(
             second.is_ok(),
             "a dropped ticket frees the next prepare: {second:?}"
@@ -1950,12 +1977,12 @@ mod tests {
         std::fs::create_dir_all(root.lessons_md()).unwrap();
         let (mut c, _tx, _lock) = open_coordinator(&root);
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         let err = c
             .handle_commit_cycle(
                 prepared.ticket,
                 CYCLE_DATE,
-                LessonBodySource::Deterministic,
+                ComposedBodies::default(),
                 false,
             )
             .expect_err("a directory at LESSONS.md fails the commit");
@@ -1967,12 +1994,12 @@ mod tests {
 
         std::fs::remove_dir(root.lessons_md()).unwrap();
         let prepared = c
-            .handle_prepare_cycle(CYCLE_NOW_SEC + 1)
+            .handle_prepare_cycle(CYCLE_NOW_SEC + 1, 1)
             .expect("the next prepare runs");
         c.handle_commit_cycle(
             prepared.ticket,
             CYCLE_DATE,
-            LessonBodySource::Deterministic,
+            ComposedBodies::default(),
             false,
         )
         .expect("the next commit runs");
@@ -1997,7 +2024,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = c.handle_prepare_cycle(CYCLE_NOW_SEC);
+        let result = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1);
         assert!(
             matches!(result, Err(CoordinatorError::CycleInProgress)),
             "got {result:?}"
@@ -2012,7 +2039,7 @@ mod tests {
         let ids = seed_eh_store(&root);
         let (mut c, _tx, _lock) = open_coordinator(&root);
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         // A `git checkout` while the model runs: the same records plus one
         // more in the selected cluster.
         let extra = eh_id("FA3");
@@ -2064,7 +2091,7 @@ mod tests {
         let (mut c, _tx, _lock) = open_coordinator(&root);
         let path = root.episodic_jsonl();
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         let before = std::fs::metadata(&path).unwrap();
         // While the model runs, an outside writer rewrites the log in place:
         // FA0 is gone and FX1 and FX2 are new, so the file is longer than
@@ -2145,13 +2172,12 @@ mod tests {
         seed_eh_store(&root);
         let (mut c, _tx, _lock) = open_coordinator(&root);
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         let other = CycleTicket {
             id: prepared.ticket.id + 1,
             _lease: Arc::new(()),
         };
-        let refused =
-            c.handle_commit_cycle(other, CYCLE_DATE, LessonBodySource::Deterministic, false);
+        let refused = c.handle_commit_cycle(other, CYCLE_DATE, ComposedBodies::default(), false);
         assert!(
             refused.is_err(),
             "another ticket must not commit this cycle: {refused:?}"
@@ -2160,7 +2186,7 @@ mod tests {
         let committed = c.handle_commit_cycle(
             prepared.ticket,
             CYCLE_DATE,
-            LessonBodySource::Deterministic,
+            ComposedBodies::default(),
             false,
         );
         assert!(
@@ -2178,7 +2204,7 @@ mod tests {
         seed_eh_store(&root);
         let (mut c, _tx, _lock) = open_coordinator(&root);
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         let x = c
             .handle_append(appended("go::fmt", "landed mid-compose", 6.0, 7.0), None)
             .await
@@ -2187,7 +2213,7 @@ mod tests {
         c.handle_commit_cycle(
             prepared.ticket,
             CYCLE_DATE,
-            LessonBodySource::Deterministic,
+            ComposedBodies::default(),
             false,
         )
         .expect("commit");
@@ -2217,6 +2243,7 @@ mod tests {
         let (prepare_tx, prepare_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::PrepareCycle {
             now_sec: CYCLE_NOW_SEC,
+            max_lessons: 1,
             response_tx: prepare_tx,
         })
         .await
@@ -2237,7 +2264,7 @@ mod tests {
             .send(MemoryCoordinatorMsg::CommitCycle {
                 ticket: prepared.ticket,
                 cycle_date: CYCLE_DATE.to_string(),
-                body: LessonBodySource::Deterministic,
+                bodies: ComposedBodies::default(),
                 held: false,
                 response_tx: commit_tx,
             })
@@ -2267,7 +2294,7 @@ mod tests {
             MemoryCoordinator::open_at(&root.episodic_jsonl(), root.project_root(), rx, None)
                 .expect("open coord");
 
-        let result = c.handle_prepare_cycle(CYCLE_NOW_SEC);
+        let result = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1);
         assert!(result.is_err(), "got {result:?}");
         assert!(c.open_cycle.is_none(), "a refused prepare keeps no cycle");
     }
@@ -2280,9 +2307,9 @@ mod tests {
         let a_ids = seed_eh_store(&root);
         let (mut c, _tx, _lock) = open_coordinator(&root);
 
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         assert_eq!(
-            prepared.selected.as_ref().map(|s| s.cluster_key.as_str()),
+            prepared.selected.first().map(|s| s.cluster_key.as_str()),
             Some("rust::eh"),
             "precondition: A is the top cluster at prepare"
         );
@@ -2531,7 +2558,7 @@ mod tests {
 
         let _new = replace_store(&root);
         let before = agent_tree(&root);
-        let result = c.handle_prepare_cycle(CYCLE_NOW_SEC);
+        let result = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1);
 
         match &result {
             Err(err) => assert!(is_store_replaced(err, &root), "got {err:?}"),
@@ -2550,9 +2577,9 @@ mod tests {
         let root = AgentRoot::new(dir.path());
         seed_eh_store(&root);
         let (mut c, _tx, _old) = open_coordinator(&root);
-        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC).expect("prepare");
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         assert!(
-            prepared.selected.is_some(),
+            !prepared.selected.is_empty(),
             "precondition: the store promotes"
         );
 
@@ -2561,7 +2588,7 @@ mod tests {
         let result = c.handle_commit_cycle(
             prepared.ticket,
             CYCLE_DATE,
-            LessonBodySource::Deterministic,
+            ComposedBodies::default(),
             false,
         );
 
@@ -2574,5 +2601,84 @@ mod tests {
         assert!(!root.stage_dir().exists(), "no stage");
         assert!(!root.state_json().exists(), "no status");
         assert!(!root.lessons_md().exists(), "no lesson");
+    }
+
+    // ── DMD-145: several lessons per cycle ──────────────────────────────────
+
+    /// [`seed_eh_store`] plus three `go::fmt` records, which promote too.
+    #[cfg(unix)]
+    fn seed_two_cluster_store(root: &AgentRoot) -> (Vec<EventId>, Vec<EventId>) {
+        let eh = seed_eh_store(root);
+        let mut body = std::fs::read_to_string(root.episodic_jsonl()).unwrap();
+        let mut fmt = Vec::new();
+        for (tail, hours) in [("FB0", 3), ("FB1", 2), ("FB2", 1)] {
+            let id = eh_id(tail);
+            body.push_str(&jsonl_line(&learning_with(
+                &id,
+                "go::fmt",
+                "gofmt was not run",
+                CYCLE_NOW_SEC - hours * 3600,
+            )));
+            fmt.push(id);
+        }
+        std::fs::write(root.episodic_jsonl(), body).unwrap();
+        (eh, fmt)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prepared_cycle_of_two_lessons_commits_a_section_for_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path());
+        let (eh, fmt) = seed_two_cluster_store(&root);
+        let (mut c, _tx, _lock) = open_coordinator(&root);
+
+        let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 2).expect("prepare");
+        let mut keys: Vec<&str> = prepared
+            .selected
+            .iter()
+            .map(|s| s.cluster_key.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["go::fmt", "rust::eh"]);
+
+        let mut bodies = llm_body("Return `?` instead of unwrapping.", &[&eh[0], &eh[1]]);
+        bodies.insert(
+            "go::fmt",
+            LessonBodySource::Llm {
+                content: "Run gofmt on save.".to_string(),
+                prompt_version: crate::llm::VERSIONED_PROMPT_ID.to_string(),
+                citations: vec![fmt[0].as_str().to_string()],
+            },
+        );
+        // A body for a cluster Prepare did not select is dropped.
+        bodies.insert(
+            "py::io",
+            LessonBodySource::Llm {
+                content: "never written".to_string(),
+                prompt_version: crate::llm::VERSIONED_PROMPT_ID.to_string(),
+                citations: Vec::new(),
+            },
+        );
+        c.handle_commit_cycle(prepared.ticket, CYCLE_DATE, bodies, false)
+            .expect("commit");
+
+        let doc = crate::lessons::read_lessons_doc(&root.lessons_md()).expect("LESSONS.md reads");
+        let mut contents: Vec<(&str, &str)> = doc
+            .sections
+            .iter()
+            .map(|f| (f.cluster_key.as_str(), f.lessons[0].content.as_str()))
+            .collect();
+        contents.sort_unstable();
+        assert_eq!(
+            contents,
+            vec![
+                ("go::fmt", "Run gofmt on save."),
+                ("rust::eh", "Return `?` instead of unwrapping."),
+            ]
+        );
+        for id in [&eh[0], &eh[1], &fmt[0]] {
+            assert!(is_pinned(&root, id), "{id} is cited and pinned");
+        }
     }
 }

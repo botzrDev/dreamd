@@ -22,7 +22,7 @@ use dreamd_protocol::AgentLearning;
 use crate::daemon_state::read_daemon_state;
 use crate::index::{build_schema, Layer};
 use crate::layout::AgentRoot;
-use crate::lessons::{read_lessons_file, LessonsFile};
+use crate::lessons::read_lessons_doc;
 use crate::recurrence::{ClusterCounts, RecallReader};
 use crate::server::indexer_actor::semantic_event_id;
 
@@ -125,8 +125,8 @@ pub fn check_store(
     out.extend(duplicate_event_ids(&events));
 
     // Read once; the semantic and citation checks both use it.
-    let lessons = match read_lessons_file(&agent_root.lessons_md()) {
-        Ok(file) => Ok(Some(file)),
+    let lessons = match read_lessons_doc(&agent_root.lessons_md()) {
+        Ok(doc) => Ok(Some(doc)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     };
@@ -165,6 +165,7 @@ pub fn check_store(
         if let Ok(file) = &lessons {
             let expected: BTreeSet<String> = file
                 .iter()
+                .flat_map(|doc| &doc.sections)
                 .flat_map(|f| &f.lessons)
                 .filter(|l| log_counts.contains_key(l.id.as_str()))
                 .map(|l| semantic_event_id(&l.id))
@@ -219,8 +220,8 @@ pub fn check_store(
     }
 
     // Citations.
-    if let Ok(Some(file)) = &lessons {
-        for id in cited_ids(file) {
+    if let Ok(Some(doc)) = &lessons {
+        for id in doc.cited_ids() {
             if unpinned.contains(id) {
                 out.push(Violation::UnpinnedCitation { id: id.to_owned() });
             }
@@ -308,19 +309,10 @@ fn read_index_docs(reader: &RecallReader) -> Result<IndexDocs, TantivyError> {
     Ok(docs)
 }
 
-/// `lessons[].id` ∪ `citations`, sorted. This is the set the dream cycle pins.
-fn cited_ids(file: &LessonsFile) -> BTreeSet<&str> {
-    file.lessons
-        .iter()
-        .map(|l| l.id.as_str())
-        .chain(file.citations.iter().map(String::as_str))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lessons::{render_lessons_file, Lesson};
+    use crate::lessons::{render_lessons_file, Lesson, LessonsFile};
     use crate::test_support::{unique_tmpdir, DirGuard};
     use chrono::DateTime;
     use dreamd_protocol::{AgentLearning, EventId};

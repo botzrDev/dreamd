@@ -161,7 +161,7 @@ impl Stage {
             LessonsChange::Keep => {}
             LessonsChange::Write(file) => self.put(
                 &agent_root.lessons_md(),
-                lessons::render_lessons_file(file).as_bytes(),
+                lessons::render_lessons_doc(file).as_bytes(),
             )?,
             LessonsChange::Unlink => self.unlink(&agent_root.lessons_md())?,
         }

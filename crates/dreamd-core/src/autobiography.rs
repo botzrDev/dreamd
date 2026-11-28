@@ -498,11 +498,12 @@ pub fn commit_message(cycle_date: &str, citations: &[String]) -> String {
     format!("dreamd: cycle {cycle_date}\n\ncited: {ids}\npinned: {ids}")
 }
 
-/// Citations on the cycle's `LESSONS.md`, or none when the file is absent or
-/// not a lesson file (a hand-written stub still commits).
+/// Citations on the cycle's `LESSONS.md`, every section's in section order
+/// (DMD-145), or none when the file is absent or not a lesson file (a
+/// hand-written stub still commits).
 fn lesson_citations(agent_root: &AgentRoot) -> Vec<String> {
-    crate::lessons::read_lessons_file(&agent_root.lessons_md())
-        .map(|file| file.citations)
+    crate::lessons::read_lessons_doc(&agent_root.lessons_md())
+        .map(|doc| doc.citations())
         .unwrap_or_default()
 }
 

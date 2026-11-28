@@ -34,7 +34,7 @@ Clusters are listed under `excluded` when:
 
 ## Lesson history
 
-Every dream cycle and `dreamd forget` appends to `.agent/.dreamd/report/lessons.jsonl`, inside the same commit as `LESSONS.md`, so a crash leaves both or neither. Each line is `{"schema_version":"lesson-history/1.0","at":"…","cluster_key":"…","change":"started|ended|promoted"}`. Lines hold no event id and no text, so `dreamd forget`'s rescan has nothing to find there.
+Every dream cycle and `dreamd forget` appends to `.agent/.dreamd/report/lessons.jsonl`, inside the same commit as `LESSONS.md`, so a crash leaves both or neither. Each line is `{"schema_version":"lesson-history/1.0","at":"…","cluster_key":"…","change":"started|ended|promoted"}`. With `lesson_clusters` above 1, a commit can start and end several clusters at once: each cluster that gains a section starts, each that loses one ends, and one that keeps its section writes nothing. Lines hold no event id and no text, so `dreamd forget`'s rescan has nothing to find there.
 
 Stores that ran before this file existed are rebuilt from git: each `dreamd: cycle` commit's `LESSONS.md` gives starts and ends, and promotions are replayed from the log and the decay archive as of each commit. Git marks are used only for time before the file's first line. With neither, the report says so and lists the clusters as history unknown.
 

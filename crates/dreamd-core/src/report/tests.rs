@@ -85,7 +85,7 @@ fn fixture() -> Inputs {
     Inputs {
         events,
         marks,
-        current_lesson: Some("rust::clippy".to_string()),
+        current_lessons: ["rust::clippy".to_string()].into(),
         current_promoted: ["go::fmt", "py::imports"]
             .iter()
             .map(|s| s.to_string())
@@ -98,20 +98,37 @@ fn fixture() -> Inputs {
 #[test]
 fn history_lines_write_on_change_only() {
     let none = BTreeSet::new();
+    let set = |keys: &[&str]| -> BTreeSet<String> { keys.iter().map(|k| k.to_string()).collect() };
     let t = at(0);
-    assert!(history_lines(Some("a"), Some("a"), &none, &none, t).is_empty());
-    assert!(history_lines(None, None, &none, &none, t).is_empty());
+    assert!(history_lines(&set(&["a"]), &set(&["a"]), &none, &none, t).is_empty());
+    assert!(history_lines(&none, &none, &none, &none, t).is_empty());
 
-    let lines = history_lines(Some("a"), Some("b"), &none, &none, t);
+    let lines = history_lines(&set(&["a"]), &set(&["b"]), &none, &none, t);
     let got: Vec<_> = lines
         .iter()
         .map(|l| (l.cluster_key.as_str(), l.change))
         .collect();
     assert_eq!(got, vec![("a", Change::Ended), ("b", Change::Started)]);
 
+    // DMD-145: a lesson is a set of clusters. A cluster that keeps its lesson
+    // writes nothing; one that loses it ends; one that gains it starts.
+    let lines = history_lines(&set(&["a", "b"]), &set(&["b", "c", "d"]), &none, &none, t);
+    let got: Vec<_> = lines
+        .iter()
+        .map(|l| (l.cluster_key.as_str(), l.change))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("a", Change::Ended),
+            ("c", Change::Started),
+            ("d", Change::Started)
+        ]
+    );
+
     let prior: BTreeSet<String> = ["x".to_string()].into();
     let next: BTreeSet<String> = ["x".to_string(), "y".to_string(), "w".to_string()].into();
-    let lines = history_lines(None, None, &prior, &next, t);
+    let lines = history_lines(&none, &none, &prior, &next, t);
     let got: Vec<_> = lines
         .iter()
         .map(|l| (l.cluster_key.as_str(), l.change))
@@ -264,7 +281,7 @@ fn a_new_store_has_no_rows() {
 #[test]
 fn a_lesson_with_no_start_is_history_unknown() {
     let inputs = Inputs {
-        current_lesson: Some("rust::eh".to_string()),
+        current_lessons: ["rust::eh".to_string()].into(),
         marks: vec![mark(3, "go::old", Change::Ended)],
         now: at(10),
         ..Inputs::default()
