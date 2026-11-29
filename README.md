@@ -161,6 +161,10 @@ cargo install dreamd --version ^1.4
 
 That requirement installs the newest 1.4 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
 
+### No outbound network
+
+For an on-premises or air-gapped host, copy the release tarball across, check its checksum and signed provenance, and point the agent harness at the binary instead of `npx`. [docs/air-gapped.md](./docs/air-gapped.md) has the steps, tested in CI with the network cut.
+
 ---
 
 ## Privacy
@@ -272,6 +276,7 @@ Full notes: [CHANGELOG.md](./CHANGELOG.md).
 |---|---|
 | [GUIDE.md](./GUIDE.md) | 20-minute walkthrough, including inspect and undo |
 | [docs/README.md](./docs/README.md) | Full documentation index |
+| [docs/air-gapped.md](./docs/air-gapped.md) | Self-hosted and air-gapped install, with no outbound network |
 | [docs/provenance.md](./docs/provenance.md) | Provenance ledger format and what `doctor --provenance` checks |
 | [docs/observability.md](./docs/observability.md) | Recall citations, `blame`, counterfactual recall and salience drift |
 | [SECURITY.md](./SECURITY.md) | Threat model, including the lesson-injection surface |
