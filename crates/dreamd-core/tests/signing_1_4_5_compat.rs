@@ -68,8 +68,15 @@ fn stored_roots_signed_by_1_4_5_verify_and_re_sign_to_the_same_bytes() {
     assert_eq!(stored.len(), 3);
     for (line, root) in stored {
         let sig = root.signature.clone().expect("signed");
-        assert!(sig.verifies(&root.signed_bytes()), "roots.jsonl line {line}");
-        assert_eq!(key.sign(&root.signed_bytes()), sig, "roots.jsonl line {line}");
+        assert!(
+            sig.verifies(&root.signed_bytes()),
+            "roots.jsonl line {line}"
+        );
+        assert_eq!(
+            key.sign(&root.signed_bytes()),
+            sig,
+            "roots.jsonl line {line}"
+        );
     }
 }
 
