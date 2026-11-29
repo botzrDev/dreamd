@@ -1,0 +1,18 @@
+---
+source: crates/dreamd-cli/tests/cli_help.rs
+expression: "subcommand_help(\"holdout\")"
+---
+Start or inspect a holdout pilot: lessons for new clusters are served or held back at random, 1:1.
+
+`start` writes `.agent/.dreamd/holdout/pilot.json` and prints the seed's SHA-256, which you record before the first dream cycle. During the pilot, each cluster that gets a lesson for the first time is assigned on or held; a held lesson is written to `.agent/.dreamd/holdout/LESSONS.md`, which is not indexed or served, until the pilot ends. `dreamd report` compares the two arms.
+
+Usage: holdout <COMMAND>
+
+Commands:
+  start   Start a pilot now. Refuses when one exists
+  status  Print the pilot's dates, its seed commitment and how many clusters each arm holds
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')

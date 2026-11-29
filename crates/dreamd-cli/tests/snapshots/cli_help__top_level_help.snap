@@ -12,6 +12,7 @@ Commands:
   doctor          Run health checks and print status (dream-cycle mode, etc.)
   dream           Run a dream cycle: write LESSONS.md and prune decayed episodic events. Uses a configured LLM, or the deterministic exemplar when there is no key
   forget          Remove one episodic event, the lesson state built from it, and the copies dreamd keeps of it
+  holdout         Start or inspect a holdout pilot: lessons for new clusters are served or held back at random, 1:1
   init            Scaffold a new per-project .agent/ store and register it
   mcp             Start the MCP server, bridged to the running daemon or, on Unix, in-process when none is running
   memory          Deprecated, removed in 2.0. Name memory snapshots as branches and check them out

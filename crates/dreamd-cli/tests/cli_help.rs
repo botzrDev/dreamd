@@ -133,6 +133,11 @@ fn snapshot_watch_help() {
 }
 
 #[test]
+fn snapshot_holdout_help() {
+    assert_snapshot!("holdout_help", subcommand_help("holdout"));
+}
+
+#[test]
 fn snapshot_report_help() {
     assert_snapshot!("report_help", subcommand_help("report"));
 }

@@ -599,7 +599,7 @@ pub fn commit(
                 Err(e) => retention::warn_skipped(&e, "autosnap retention skipped; no ref pruned"),
             }
             let prior = stage.read(&agent_root.lessons_md()).map_err(WalError::Io)?;
-            let plan = plan::plan_cycle_with(
+            let mut plan = plan::plan_cycle_with(
                 raw,
                 prior.as_deref(),
                 now_sec,
@@ -608,6 +608,9 @@ pub fn commit(
                 |selected| body_at_commit(bodies, selected),
             )
             .map_err(LessonPhaseError::from)?;
+            // DMD-146: during a holdout pilot, held lessons leave LESSONS.md
+            // for the held file, in this same stage.
+            crate::holdout::stage_route(stage, &mut plan, raw, now_sec).map_err(WalError::Io)?;
             // DMD-127: the lesson history line commits with `LESSONS.md`.
             crate::report::stage_history(stage, &plan, now_sec, CycleKind::Dream)
                 .map_err(WalError::Io)?;
@@ -2946,6 +2949,141 @@ mod tests {
                 pin_notice(&doc.citations()),
             ]
         );
+    }
+
+    /// DMD-146: during a pilot, two new clusters in one stratum form one
+    /// block, so one lesson is served and the other is held back. Both keep
+    /// their pins and ledger edges, and a second cycle assigns nothing new.
+    #[tokio::test]
+    async fn a_pilot_holds_back_one_of_two_new_clusters_and_keeps_its_trace() {
+        let (_dir, root) = store_with(&two_cluster_events());
+        write_project_config(&root, "lesson_clusters = 2\n");
+        let start = chrono::DateTime::from_timestamp(NOW_SEC - 3600, 0).unwrap();
+        crate::holdout::start(&root, start, 28, [7u8; 32]).expect("pilot starts");
+
+        run_deterministic(&root).await;
+
+        let assigned = crate::holdout::read_assignments(&root).expect("assignments");
+        let keys: Vec<&str> = assigned.iter().map(|a| a.cluster_key.as_str()).collect();
+        assert_eq!(keys, vec!["rust::eh", "go::fmt"]);
+        assert!(assigned.iter().all(|a| a.stratum == "freq=1-3"));
+        assert_ne!(assigned[0].arm, assigned[1].arm, "one block of two");
+        let on = assigned
+            .iter()
+            .find(|a| a.arm == crate::holdout::Arm::On)
+            .unwrap();
+        let held = assigned
+            .iter()
+            .find(|a| a.arm == crate::holdout::Arm::Held)
+            .unwrap();
+
+        let served = crate::lessons::read_lessons_doc(&root.lessons_md()).expect("LESSONS.md");
+        assert_eq!(
+            served.cluster_keys().collect::<Vec<_>>(),
+            vec![on.cluster_key.as_str()]
+        );
+        let held_doc = crate::holdout::read_held(&root).expect("held file");
+        assert_eq!(
+            held_doc.cluster_keys().collect::<Vec<_>>(),
+            vec![held.cluster_key.as_str()]
+        );
+
+        // Both arms' exemplars are pinned, and the ledger is whole.
+        let mut pinned = pinned_ids(&root);
+        pinned.sort();
+        let mut exemplars = vec![
+            served.sections[0].lessons[0].id.clone(),
+            held_doc.sections[0].lessons[0].id.clone(),
+        ];
+        exemplars.sort();
+        assert_eq!(pinned, exemplars);
+        let report = crate::provenance::verify(&root).expect("verify");
+        assert!(report.missing.is_empty(), "missing: {:?}", report.missing);
+        assert!(report.orphans.is_empty(), "orphans: {:?}", report.orphans);
+
+        // Only the served cluster starts in the lesson history.
+        let history = crate::report::read_history(&root).expect("history");
+        let started: Vec<&str> = history
+            .iter()
+            .filter(|l| l.change == crate::report::Change::Started)
+            .map(|l| l.cluster_key.as_str())
+            .collect();
+        assert_eq!(started, vec![on.cluster_key.as_str()]);
+
+        // A second cycle keeps both arms and assigns nothing new.
+        run_filesystem_phases(
+            &root,
+            writer_lock(&root).ledger(),
+            NOW_SEC + 60,
+            &cycle_date_from_now_sec(NOW_SEC + 60),
+            true,
+            false,
+            false,
+        )
+        .await
+        .expect("second cycle");
+        assert_eq!(
+            crate::holdout::read_assignments(&root).unwrap().len(),
+            2,
+            "no new assignment lines"
+        );
+        let served = crate::lessons::read_lessons_doc(&root.lessons_md()).unwrap();
+        assert_eq!(
+            served.cluster_keys().collect::<Vec<_>>(),
+            vec![on.cluster_key.as_str()]
+        );
+        assert_eq!(
+            crate::holdout::read_held(&root)
+                .unwrap()
+                .cluster_keys()
+                .collect::<Vec<_>>(),
+            vec![held.cluster_key.as_str()]
+        );
+    }
+
+    /// DMD-146: forgetting a held lesson's exemplar removes it from the held
+    /// file, as it would from `semantic/LESSONS.md`.
+    #[tokio::test]
+    async fn forget_removes_an_event_from_a_held_lesson() {
+        let (_dir, root) = store_with(&two_cluster_events());
+        write_project_config(&root, "lesson_clusters = 2\n");
+        let start = chrono::DateTime::from_timestamp(NOW_SEC - 3600, 0).unwrap();
+        crate::holdout::start(&root, start, 28, [7u8; 32]).expect("pilot starts");
+        run_deterministic(&root).await;
+        let held = crate::holdout::read_held(&root).expect("held file");
+        let exemplar = held.sections[0].lessons[0].id.clone();
+        let served_before = fs::read(root.lessons_md()).unwrap();
+
+        let id = dreamd_protocol::EventId::parse(&exemplar).unwrap();
+        crate::forget::cascade(&root, writer_lock(&root).ledger(), &id, NOW_SEC + 60)
+            .expect("forget");
+
+        assert!(
+            !crate::holdout::held_lessons_path(&root).exists(),
+            "its only lesson is gone, so the held file is removed"
+        );
+        assert_eq!(
+            fs::read(root.lessons_md()).unwrap(),
+            served_before,
+            "the served lesson is untouched"
+        );
+        assert!(!pinned_ids(&root).contains(&exemplar));
+    }
+
+    /// DMD-146: once the pilot has ended, a cycle routes nothing, so every
+    /// cluster is served again.
+    #[tokio::test]
+    async fn after_the_pilot_ends_every_lesson_is_served() {
+        let (_dir, root) = store_with(&two_cluster_events());
+        write_project_config(&root, "lesson_clusters = 2\n");
+        let start = chrono::DateTime::from_timestamp(NOW_SEC - 2 * 86_400, 0).unwrap();
+        crate::holdout::start(&root, start, 1, [7u8; 32]).expect("pilot starts");
+
+        run_deterministic(&root).await;
+
+        let served = crate::lessons::read_lessons_doc(&root.lessons_md()).expect("LESSONS.md");
+        assert_eq!(served.sections.len(), 2);
+        assert!(crate::holdout::read_assignments(&root).unwrap().is_empty());
     }
 
     #[tokio::test]

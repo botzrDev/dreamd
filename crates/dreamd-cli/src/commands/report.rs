@@ -215,6 +215,87 @@ pub fn render_text(report: &Report) -> String {
     if !report.history_file && !report.lesson_clusters.is_empty() {
         out.push_str("history: rebuilt from git (no .agent/.dreamd/report/lessons.jsonl yet)\n");
     }
+    if let Some(h) = &report.holdout {
+        out.push_str(&holdout_text(h));
+    }
+    out
+}
+
+/// The holdout section (DMD-146): each arm's totals, raw counts next to every
+/// rate, and, once the pilot has ended, each cluster.
+fn holdout_text(h: &report::HoldoutReport) -> String {
+    let state = if h.running { "running" } else { "ended" };
+    let mut out = format!(
+        "holdout pilot ({state})  {} to {}  seed_sha256={}\n",
+        h.started_at.format("%Y-%m-%d"),
+        h.ends_at.format("%Y-%m-%d"),
+        h.seed_sha256,
+    );
+    out.push_str(
+        "  arm   clusters  repeats  cluster_days  repeats/cluster-wk  at_risk_sessions  served_lesson_tokens\n",
+    );
+    for arm in [&h.on, &h.held] {
+        out.push_str(&format!(
+            "  {:<4}  {:<8}  {:<7}  {:<12}  {:<18}  {:<16}  {}\n",
+            arm.arm.as_str(),
+            arm.clusters,
+            arm.repeats,
+            format!("{:.1}", arm.cluster_days),
+            rate(arm.repeats_per_cluster_week, arm.repeats),
+            arm.at_risk_sessions
+                .map_or_else(|| "not recorded".to_string(), |n| n.to_string()),
+            arm.served_lesson_tokens,
+        ));
+    }
+    match h.rate_ratio {
+        Some(r) => out.push_str(&format!(
+            "  rate ratio, on over held, per cluster-week: {r:.2} ({} / {} repeats)\n",
+            h.on.repeats, h.held.repeats
+        )),
+        None => out.push_str("  rate ratio: n/a (no held repeats yet)\n"),
+    }
+    out.push_str(&format!(
+        "  whole store during the pilot: {} events, {} new clusters\n",
+        h.pilot_events, h.pilot_new_clusters
+    ));
+    if h.held_unlisted > 0 {
+        let noun = if h.held_unlisted == 1 {
+            "cluster is"
+        } else {
+            "clusters are"
+        };
+        out.push_str(&format!(
+            "  {} held-back {noun} left out of the comparison group until the pilot ends\n",
+            h.held_unlisted
+        ));
+    }
+    if !h.clusters.is_empty() {
+        let width = h
+            .clusters
+            .iter()
+            .map(|c| escape_controls(&c.cluster_key).chars().count())
+            .max()
+            .unwrap_or(0)
+            .max("cluster".len());
+        out.push_str(&format!(
+            "  {:<width$}  arm   {:<8}  assigned    repeats  cluster_days\n",
+            "cluster", "stratum"
+        ));
+        for c in &h.clusters {
+            out.push_str(&format!(
+                "  {:<width$}  {:<4}  {:<8}  {}  {:<7}  {:.1}\n",
+                escape_controls(&c.cluster_key),
+                c.arm.as_str(),
+                c.stratum,
+                c.assigned_at.format("%Y-%m-%d"),
+                c.repeats,
+                c.cluster_days,
+            ));
+        }
+    }
+    out.push_str(
+        "  a repeat is a new event in the cluster after assignment; rates per at-risk session need session capture (DMD-105, DMD-87)\n",
+    );
     out
 }
 
@@ -336,6 +417,7 @@ mod tests {
             }],
             history_file: true,
             history_git: false,
+            holdout: None,
         }
     }
 

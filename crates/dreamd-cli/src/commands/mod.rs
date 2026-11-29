@@ -12,6 +12,7 @@ pub mod deprecation;
 pub mod doctor;
 pub mod dream;
 pub mod forget;
+pub mod holdout;
 pub mod init;
 pub mod lifecycle_cleanup;
 pub mod mcp;

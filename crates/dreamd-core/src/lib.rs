@@ -23,6 +23,7 @@ pub mod decay;
 pub mod dream_cycle;
 pub mod episodic;
 pub mod forget;
+pub mod holdout;
 pub mod id_minter;
 pub mod index;
 pub mod ingress;

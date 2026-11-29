@@ -217,6 +217,15 @@ pub enum Command {
     /// Stop a live `dreamd watch` first; the command refuses while the daemon
     /// is running.
     Forget(ForgetArgs),
+    /// Start or inspect a holdout pilot: lessons for new clusters are served or held back at random, 1:1.
+    ///
+    /// `start` writes `.agent/.dreamd/holdout/pilot.json` and prints the
+    /// seed's SHA-256, which you record before the first dream cycle. During
+    /// the pilot, each cluster that gets a lesson for the first time is
+    /// assigned on or held; a held lesson is written to
+    /// `.agent/.dreamd/holdout/LESSONS.md`, which is not indexed or served,
+    /// until the pilot ends. `dreamd report` compares the two arms.
+    Holdout(HoldoutArgs),
     /// Scaffold a new per-project .agent/ store and register it.
     ///
     /// An existing .agent/ is left unchanged, and is registered if the
@@ -482,6 +491,29 @@ pub struct ReportArgs {
     /// Print the JSON with every cluster key and harness replaced by an HMAC under this project's salt, and no project name.
     #[arg(long, conflicts_with = "json")]
     pub share: bool,
+}
+
+/// Args for `dreamd holdout` (DMD-146).
+#[derive(Args)]
+pub struct HoldoutArgs {
+    #[command(subcommand)]
+    pub command: HoldoutCommand,
+}
+
+/// `dreamd holdout` verbs.
+#[derive(Subcommand)]
+pub enum HoldoutCommand {
+    /// Start a pilot now. Refuses when one exists.
+    Start {
+        /// How many days the pilot runs (1 to 365).
+        #[arg(long, default_value_t = dreamd_core::holdout::DEFAULT_PILOT_DAYS)]
+        days: u32,
+        /// The 32-byte seed as 64 hex digits; default 32 bytes from the OS.
+        #[arg(long, value_parser = dreamd_core::holdout::parse_seed_arg)]
+        seed: Option<[u8; 32]>,
+    },
+    /// Print the pilot's dates, its seed commitment and how many clusters each arm holds.
+    Status,
 }
 
 /// Args for `dreamd salience-drift` (BZR-195).
@@ -1445,6 +1477,39 @@ fn run_report(args: ReportArgs) -> ExitCode {
     }
 }
 
+fn run_holdout(args: HoldoutArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = std::io::stdout();
+    let now = chrono::Utc::now();
+    let result = match args.command {
+        HoldoutCommand::Start { days, seed } => {
+            let seed = match seed {
+                Some(s) => s,
+                None => {
+                    let mut buf = [0u8; 32];
+                    if let Err(e) = getrandom::getrandom(&mut buf) {
+                        eprintln!("dreamd: error — no seed from the OS: {e}");
+                        return ExitCode::from(1);
+                    }
+                    buf
+                }
+            };
+            commands::holdout::start(&cwd, days, seed, now, &mut out)
+        }
+        HoldoutCommand::Status => commands::holdout::status(&cwd, now, &mut out),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dreamd: error — {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_proof(args: ProofArgs) -> ExitCode {
     let cwd = match current_dir_or_exit() {
         Ok(p) => p,
@@ -2158,6 +2223,7 @@ pub fn run() -> ExitCode {
         Command::Doctor(args) => run_doctor(args),
         Command::Dream(args) => run_dream(args),
         Command::Forget(args) => run_forget(args),
+        Command::Holdout(args) => run_holdout(args),
         Command::Init(args) => run_init(args),
         Command::Mcp(args) => run_mcp(args),
         Command::Memory(args) => run_memory(args.command),
