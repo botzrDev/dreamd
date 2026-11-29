@@ -1,0 +1,5 @@
+{"schema_version":"provenance/1.0","kind":"lesson_citation","from":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA0","to":"lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0"}
+{"schema_version":"provenance/1.0","kind":"recurrence","from":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA0","to":"rust::clippy"}
+{"schema_version":"provenance/1.0","kind":"index_doc","from":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA0","to":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA0"}
+{"schema_version":"provenance/1.0","kind":"index_doc","from":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA1","to":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA1"}
+{"schema_version":"provenance/1.0","kind":"index_doc","from":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA2","to":"evt_01ARZ3NDEKTSV4RRFFQ69G5FA2"}
