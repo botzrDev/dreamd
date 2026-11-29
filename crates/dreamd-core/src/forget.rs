@@ -279,6 +279,14 @@ pub fn cascade(
                     .read(&agent_root.lessons_md())
                     .map_err(ForgetError::Lessons)?;
                 let (plan, effect) = plan::plan_forget(&raw, prior.as_deref(), id, now_sec)?;
+                // DMD-146: a held-back lesson follows the same rule.
+                let skill_action = raw
+                    .iter()
+                    .filter_map(|line| line.parsed.as_ref())
+                    .find(|ev| ev.id == *id)
+                    .map(|ev| ev.skill_action.clone());
+                crate::holdout::stage_forget(stage, id.as_str(), skill_action.as_deref(), now_sec)
+                    .map_err(ForgetError::Lessons)?;
                 // DMD-127: a lesson this forget unlinks gets an `ended` line.
                 crate::report::stage_history(stage, &plan, now_sec, CycleKind::Forget)
                     .map_err(WalError::Io)?;

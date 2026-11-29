@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 use crate::autobiography;
 use crate::consolidation;
 use crate::episodic;
+use crate::holdout::{self, Arm, Assignment, Pilot};
 use crate::index::RecurrenceSidecar;
 use crate::layout::AgentRoot;
 use crate::lessons;
@@ -46,6 +47,9 @@ use crate::wal::CycleKind;
 pub const HISTORY_SCHEMA_VERSION: &str = "lesson-history/1.0";
 /// `schema_version` of the `--json` and `--share` report.
 pub const REPORT_SCHEMA_VERSION: &str = "dreamd-report/1.0";
+/// `schema_version` of a report with a holdout section (DMD-146): 1.0 and
+/// `holdout`.
+pub const REPORT_SCHEMA_VERSION_HOLDOUT: &str = "dreamd-report/1.1";
 /// The default window, in days.
 pub const DEFAULT_WINDOW_DAYS: u32 = 28;
 /// A cluster whose after window is shorter than this many days (or than the
@@ -530,6 +534,68 @@ pub struct Report {
     pub history_file: bool,
     /// Whether any history came from git.
     pub history_git: bool,
+    /// The holdout pilot's comparison (DMD-146), when a pilot exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<HoldoutReport>,
+}
+
+/// One arm of a holdout pilot, summed over its clusters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HoldoutArm {
+    pub arm: Arm,
+    pub clusters: usize,
+    /// Events in the arm's clusters after each one's assignment, inside the
+    /// window and the pilot.
+    pub repeats: u64,
+    /// Days each cluster was observed for, summed.
+    pub cluster_days: f64,
+    /// `repeats` per 7 cluster-days.
+    pub repeats_per_cluster_week: f64,
+    /// Sessions at risk of a repeat. `None` until events carry a session
+    /// (DMD-105, DMD-87).
+    pub at_risk_sessions: Option<u64>,
+    /// Rough tokens of the arm's lessons that agents are served now: bytes
+    /// over 4. A held lesson is not served, so the held arm's is 0 while the
+    /// pilot runs.
+    pub served_lesson_tokens: u64,
+}
+
+/// One assigned cluster. Listed only once the pilot has ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HoldoutCluster {
+    pub cluster_key: String,
+    pub arm: Arm,
+    pub stratum: String,
+    pub assigned_at: DateTime<Utc>,
+    pub repeats: u64,
+    pub cluster_days: f64,
+}
+
+/// `dreamd report`'s holdout section (DMD-146).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HoldoutReport {
+    pub started_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    /// Whether the pilot is still running at `generated_at`.
+    pub running: bool,
+    /// The commitment recorded before the pilot started.
+    pub seed_sha256: String,
+    pub on: HoldoutArm,
+    pub held: HoldoutArm,
+    /// `on.repeats_per_cluster_week / held.repeats_per_cluster_week`; `None`
+    /// when the held rate is 0.
+    pub rate_ratio: Option<f64>,
+    /// Every event in the store during the pilot, both arms and the rest.
+    pub pilot_events: u64,
+    /// Clusters whose first event falls inside the pilot.
+    pub pilot_new_clusters: usize,
+    /// Every stratum with an assignment.
+    pub strata: Vec<String>,
+    /// Held-back clusters the comparison group leaves out while the pilot
+    /// runs, so the report does not show which patterns are held.
+    pub held_unlisted: usize,
+    /// Each assigned cluster; empty while the pilot runs.
+    pub clusters: Vec<HoldoutCluster>,
 }
 
 /// What [`compute`] reads, already loaded.
@@ -543,10 +609,22 @@ pub struct Inputs {
     pub current_promoted: BTreeSet<String>,
     pub now: DateTime<Utc>,
     pub project: Option<String>,
+    /// The holdout pilot, when one exists (DMD-146).
+    pub holdout: Option<HoldoutInputs>,
+}
+
+/// What the holdout section reads.
+#[derive(Debug, Clone)]
+pub struct HoldoutInputs {
+    pub pilot: Pilot,
+    pub assignments: Vec<Assignment>,
+    /// Bytes of each served lesson section in `semantic/LESSONS.md`, by
+    /// cluster.
+    pub served_bytes: BTreeMap<String, usize>,
 }
 
 /// Whether `key` is `cluster` or below it (`cluster::...`).
-fn in_cluster(key: &str, cluster: &str) -> bool {
+pub(crate) fn in_cluster(key: &str, cluster: &str) -> bool {
     key == cluster
         || key
             .strip_prefix(cluster)
@@ -581,10 +659,19 @@ pub fn load(root: &AgentRoot, now: DateTime<Utc>) -> io::Result<Inputs> {
         }
     };
     let marks = merge_marks(&file, &git);
-    let current_lessons = match fs::read(root.lessons_md()) {
-        Ok(b) => lesson_clusters(Some(&b)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+    let lessons_bytes = match fs::read(root.lessons_md()) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
+    };
+    let current_lessons = lesson_clusters(lessons_bytes.as_deref());
+    let holdout = match holdout::read_pilot(root)? {
+        None => None,
+        Some(pilot) => Some(HoldoutInputs {
+            pilot,
+            assignments: holdout::read_assignments(root)?,
+            served_bytes: section_bytes(lessons_bytes.as_deref()),
+        }),
     };
     let current_promoted = match fs::read(root.semantic_dir().join("recurrence_counts.json")) {
         Ok(b) => sidecar_keys(Some(&b)),
@@ -602,7 +689,22 @@ pub fn load(root: &AgentRoot, now: DateTime<Utc>) -> io::Result<Inputs> {
         current_promoted,
         now,
         project,
+        holdout,
     })
+}
+
+/// The rendered size of each section of a `LESSONS.md`, by cluster.
+fn section_bytes(bytes: Option<&[u8]>) -> BTreeMap<String, usize> {
+    bytes
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|text| lessons::parse_lessons_doc(text).ok())
+        .map(|doc| {
+            doc.sections
+                .iter()
+                .map(|s| (s.cluster_key.clone(), lessons::render_lessons_file(s).len()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// [`load`] then [`compute`].
@@ -714,9 +816,23 @@ pub fn compute(inputs: &Inputs, settings: &Settings) -> Report {
         }
     }
 
+    // DMD-146: while a pilot runs, held-back clusters are not listed, so the
+    // report does not show which patterns are held.
+    let hidden: BTreeSet<&str> = match &inputs.holdout {
+        Some(h) if h.pilot.is_active(now) => h
+            .assignments
+            .iter()
+            .filter(|a| a.arm == Arm::Held)
+            .map(|a| a.cluster_key.as_str())
+            .collect(),
+        _ => BTreeSet::new(),
+    };
     let mut comparison_rows = Vec::new();
     for (key, (t0, source)) in &first_promoted {
-        if first_start.contains_key(key) || excluded.contains_key(key) {
+        if first_start.contains_key(key)
+            || excluded.contains_key(key)
+            || hidden.contains(key.as_str())
+        {
             continue;
         }
         if lesson_keys
@@ -737,6 +853,7 @@ pub fn compute(inputs: &Inputs, settings: &Settings) -> Report {
         if !first_promoted.contains_key(key)
             && !first_start.contains_key(key)
             && !excluded.contains_key(key)
+            && !hidden.contains(key.as_str())
         {
             excluded.insert(key.clone(), ExclusionReason::HistoryUnknown);
         }
@@ -759,8 +876,17 @@ pub fn compute(inputs: &Inputs, settings: &Settings) -> Report {
         .iter()
         .any(|m| m.source == HistorySource::LessonsFile);
 
+    let holdout = inputs
+        .holdout
+        .as_ref()
+        .map(|h| holdout_report(h, &events, settings, now, hidden.len()));
     Report {
-        schema_version: REPORT_SCHEMA_VERSION.to_string(),
+        schema_version: if holdout.is_some() {
+            REPORT_SCHEMA_VERSION_HOLDOUT
+        } else {
+            REPORT_SCHEMA_VERSION
+        }
+        .to_string(),
         generated_at: now,
         dreamd_version: env!("CARGO_PKG_VERSION").to_string(),
         project: inputs.project.clone(),
@@ -779,6 +905,107 @@ pub fn compute(inputs: &Inputs, settings: &Settings) -> Report {
             .collect(),
         history_file,
         history_git,
+        holdout,
+    }
+}
+
+/// The holdout section over the filtered `events`. Each assigned cluster is
+/// observed from its assignment to the first of its window's end, the
+/// pilot's end and `now`; its repeats are the events in it (or under it)
+/// after the assignment and before that end. Pure.
+fn holdout_report(
+    h: &HoldoutInputs,
+    events: &[(&str, DateTime<Utc>)],
+    settings: &Settings,
+    now: DateTime<Utc>,
+    held_unlisted: usize,
+) -> HoldoutReport {
+    let window = chrono::Duration::days(i64::from(settings.window_days));
+    let ends_at = h.pilot.ends_at();
+    let running = h.pilot.is_active(now);
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut clusters = Vec::new();
+    for a in &h.assignments {
+        if !seen.insert(a.cluster_key.as_str()) {
+            continue;
+        }
+        let end = (a.at + window).min(ends_at).min(now).max(a.at);
+        let repeats = events
+            .iter()
+            .filter(|(k, t)| *t > a.at && *t < end && in_cluster(k, &a.cluster_key))
+            .count() as u64;
+        clusters.push(HoldoutCluster {
+            cluster_key: a.cluster_key.clone(),
+            arm: a.arm,
+            stratum: a.stratum.clone(),
+            assigned_at: a.at,
+            repeats,
+            cluster_days: round2(holdout::days_between(a.at, end)),
+        });
+    }
+    let arm = |which: Arm| -> HoldoutArm {
+        let rows: Vec<&HoldoutCluster> = clusters.iter().filter(|c| c.arm == which).collect();
+        let repeats: u64 = rows.iter().map(|c| c.repeats).sum();
+        let days: f64 = rows.iter().map(|c| c.cluster_days).sum();
+        let served_bytes: usize = match which {
+            Arm::On => rows
+                .iter()
+                .filter_map(|c| h.served_bytes.get(&c.cluster_key))
+                .sum(),
+            // After the pilot a held cluster can get a served lesson.
+            Arm::Held if !running => rows
+                .iter()
+                .filter_map(|c| h.served_bytes.get(&c.cluster_key))
+                .sum(),
+            Arm::Held => 0,
+        };
+        HoldoutArm {
+            arm: which,
+            clusters: rows.len(),
+            repeats,
+            cluster_days: round2(days),
+            repeats_per_cluster_week: round2(per_week(repeats, days)),
+            at_risk_sessions: None,
+            served_lesson_tokens: (served_bytes / 4) as u64,
+        }
+    };
+    let on = arm(Arm::On);
+    let held = arm(Arm::Held);
+    let rate_ratio = (held.repeats_per_cluster_week > 0.0).then(|| {
+        round2(per_week(on.repeats, on.cluster_days) / per_week(held.repeats, held.cluster_days))
+    });
+
+    let pilot_end = ends_at.min(now);
+    let in_pilot = |t: DateTime<Utc>| t >= h.pilot.started_at && t < pilot_end;
+    let pilot_events = events.iter().filter(|(_, t)| in_pilot(*t)).count() as u64;
+    let mut first_seen: BTreeMap<&str, DateTime<Utc>> = BTreeMap::new();
+    for (k, t) in events {
+        first_seen
+            .entry(k)
+            .and_modify(|f| *f = (*f).min(*t))
+            .or_insert(*t);
+    }
+    let pilot_new_clusters = first_seen.values().filter(|t| in_pilot(**t)).count();
+    let strata: Vec<String> = clusters
+        .iter()
+        .map(|c| c.stratum.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    HoldoutReport {
+        started_at: h.pilot.started_at,
+        ends_at,
+        running,
+        seed_sha256: h.pilot.seed_sha256.clone(),
+        on,
+        held,
+        rate_ratio,
+        pilot_events,
+        pilot_new_clusters,
+        strata,
+        held_unlisted,
+        clusters: if running { Vec::new() } else { clusters },
     }
 }
 
@@ -863,6 +1090,11 @@ pub fn to_share(report: &Report, salt: &[u8]) -> Report {
     }
     for ex in &mut out.excluded {
         ex.cluster_key = share_key(salt, &ex.cluster_key);
+    }
+    if let Some(h) = &mut out.holdout {
+        for c in &mut h.clusters {
+            c.cluster_key = share_key(salt, &c.cluster_key);
+        }
     }
     out.settings.harnesses = out
         .settings
