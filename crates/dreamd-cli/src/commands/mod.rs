@@ -5,6 +5,7 @@
 //! (`setup_mcp`, `lifecycle_cleanup`, `deprecation`).
 
 pub mod archive;
+pub mod audit;
 pub mod blame;
 pub mod confirm;
 pub mod daemon_home_store;

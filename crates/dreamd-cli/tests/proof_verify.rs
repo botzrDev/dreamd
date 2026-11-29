@@ -312,3 +312,108 @@ fn proof_and_verify_usage_errors() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("reason=unknown_file"), "{out}");
 }
+
+/// Every file under `dir`, read as text, joined.
+fn all_text(dir: &Path) -> String {
+    let mut text = String::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            text.push_str(&all_text(&path));
+        } else {
+            text.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+        }
+    }
+    text
+}
+
+#[test]
+fn an_audit_bundle_verifies_offline_and_holds_no_memory_content() {
+    let env = store_after_one_cycle();
+    let receipt = env.project().join("receipt.json");
+    let out = env.run(&["forget", "--proof", receipt.to_str().unwrap(), ID]);
+    assert!(
+        matches!(out.status.code(), Some(0 | 3)),
+        "{}",
+        describe(&out)
+    );
+
+    let bundle = env.project().join("bundle");
+    let b = bundle.to_str().unwrap();
+    let summary = env.ok(&[
+        "audit",
+        "export",
+        "--out",
+        b,
+        "--receipt",
+        receipt.to_str().unwrap(),
+    ]);
+    assert!(
+        summary.starts_with(&format!("audit: bundle={b} files=5 ")),
+        "{summary}"
+    );
+    assert!(summary.contains(" removals=1 receipts=1 "), "{summary}");
+    assert!(summary.contains(" signed=true key="), "{summary}");
+    assert!(
+        summary.contains(&format!("audit: check it with: dreamd verify --bundle {b}")),
+        "{summary}"
+    );
+
+    // The auditor's machine: no project, only the folder and the key.
+    let key = public_key(&env);
+    let (code, out) = verify(&env, &["--bundle", b, "--key", &key]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(&format!("verify: bundle={b} created_at=")),
+        "{out}"
+    );
+    assert!(
+        out.contains("verify: store=") && out.contains("removals=1"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "verify: ok receipt={b}/receipts/receipt.json event={ID}"
+        )),
+        "{out}"
+    );
+    assert!(out.trim_end().ends_with("verify: ok"), "{out}");
+
+    // Ids and hashes only: no event text from the log.
+    let text = all_text(&bundle);
+    for content in ["clippy A:", "clippy B:", "clippy C:"] {
+        assert!(!text.contains(content), "{content} in the bundle");
+    }
+
+    // A second export into the same folder refuses.
+    let again = env.run(&["audit", "export", "--out", b]);
+    assert_eq!(again.status.code(), Some(1), "{}", describe(&again));
+
+    // A removal record deleted from the copy: the manifest and the stored
+    // root that covered it both say so.
+    std::fs::write(bundle.join("removals.jsonl"), b"").unwrap();
+    let (code, out) = verify(&env, &["--bundle", b]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("verify: fault bundle reason=file_changed file=removals.jsonl"),
+        "{out}"
+    );
+    assert!(
+        out.contains("verify: fault store reason=removals_shorter"),
+        "{out}"
+    );
+    assert!(out.contains("reason=no_removal_record"), "{out}");
+}
+
+#[test]
+fn audit_export_usage_errors() {
+    let env = Env::new();
+    let out = env.run(&["audit", "export", "--out", "b"]);
+    assert_eq!(out.status.code(), Some(2), "{}", describe(&out));
+    assert_eq!(
+        verify(&env, &["--bundle", "/nonexistent-dreamd-bundle"]).0,
+        Some(2)
+    );
+    let out = env.run(&["verify", "--bundle", ".", "--store", "."]);
+    assert_eq!(out.status.code(), Some(2), "{}", describe(&out));
+}

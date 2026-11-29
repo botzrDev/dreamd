@@ -1,6 +1,6 @@
 # Provenance ledger format (`provenance/1.0`)
 
-**Status: recording, a library check, signed stored roots, a signed forget receipt, `dreamd forget`, the membership proof (`dreamd proof`) and an offline verifier (`dreamd verify`) are implemented (DMD-128).** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan; `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. Every forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` (DMD-143), with or without `--proof`. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `dreamd proof <id>` writes that proof: the event id's path to the newest stored root that still matches the ledger, with a copy of that signed root line. `dreamd verify` checks proofs, receipts and a copy of the provenance files offline, with no key file and no project ([`dreamd verify`](#dreamd-verify)). `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
+**Status: recording, a library check, signed stored roots, a signed forget receipt, `dreamd forget`, the membership proof (`dreamd proof`), an offline verifier (`dreamd verify`, DMD-128) and the audit bundle (`dreamd audit export`, DMD-144) are implemented.** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan; `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. Every forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` (DMD-143), with or without `--proof`. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `dreamd proof <id>` writes that proof: the event id's path to the newest stored root that still matches the ledger, with a copy of that signed root line. `dreamd verify` checks proofs, receipts and a copy of the provenance files offline, with no key file and no project ([`dreamd verify`](#dreamd-verify)). `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
 
 This page specifies how dreamd records which derived artifacts each episodic event feeds, how that set is committed to with a Merkle root, how one event's membership is proved under a signed stored root, and how a verifier checks all of it. `dreamd forget --proof` writes the forget receipt named in the status paragraph; `dreamd proof` writes the Proof object below.
 
@@ -16,6 +16,7 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
 | Proof object (`provenance-proof/1.0`) | Written by `dreamd proof`: the event's audit path to a stored root, and a copy of that signed root line. See [Proof object](#proof-object). |
 | Verification procedure | Implemented in `dreamd verify`, offline. It checks proofs, forget receipts, and a copied store's ledger, stored roots and removal records against each other. See [Verification](#verification). A standalone verifier crate and a WASM build are not shipped. |
+| Audit bundle (`audit-bundle/1.0`) | Written by `dreamd audit export`: copies of the three provenance files, any forget receipts named, a README for the auditor, and a signed manifest of every file's hash. Checked by `dreamd verify --bundle`. See [Audit bundle](#audit-bundle). |
 | Forget receipt (`forget-receipt/1.2`) | Written by `dreamd forget --proof` and signed with the provenance key. It is a different file from the Proof object, described under [Commands](#commands) below. dreamd 1.4 and earlier wrote `forget-receipt/1.0`, and the 1.4.5 target wrote an unsigned `forget-receipt/1.1`; 1.2 keeps both sets of keys. |
 | Ledger repair | Not implemented. No command rewrites or truncates complete ledger lines. |
 
@@ -199,6 +200,53 @@ The proof carries no signature of its own. The copied stored root is signed, and
 
 **What a proof does not show.** That the event is still in the live log (a forgotten event's edges stay in the ledger, so it stays a leaf), its content, or that the key holder was honest: see [What it does not show](#stored-roots). A root that is not the store's current one is still a valid proof of membership at that time; `dreamd verify --store` says whether a store kept it.
 
+## Audit bundle
+
+An audit bundle is one folder an auditor can check on their own machine with no network: a copy of a store's provenance record and a manifest that commits to it. `dreamd audit export` writes it and `dreamd verify --bundle` checks it (DMD-144).
+
+```
+<bundle>/
+  MANIFEST.json      the manifest below, written last
+  README.txt         plain steps for the auditor, and what the bundle does not prove
+  ledger.jsonl       a copy of provenance/ledger.jsonl
+  roots.jsonl        a copy of provenance/roots.jsonl
+  removals.jsonl     a copy of provenance/removals.jsonl (0 bytes when there are none)
+  receipts/          only when --receipt is passed: the forget receipts, by file name
+```
+
+**What it holds.** Event ids, lesson ids, `skill_action` cluster keys (the ledger's `to` values), hashes and signatures. Never an event's text, a lesson's body, or any file under `episodic/` or `semantic/`. A forget receipt holds no content either. `undos.jsonl` and the live memory files are not copied, so the edge checks of `doctor --provenance` that need them (orphans, missing edges) are not part of a bundle check.
+
+**How the copy is taken.** The export reads only: it takes no writer lock, stores no new root and needs no daemon, so it runs while `dreamd watch` is live. The three files only grow, so it reads them in the order `removals.jsonl`, `roots.jsonl`, `ledger.jsonl`, and cuts each at its last `\n`. A stored root covers bytes of the ledger and of the removals, so every root read before the ledger covers bytes the copy holds. A forget that lands between the reads can store a root that covers a removal record appended after `removals.jsonl` was read; the export drops such roots from the end of the copy (covered lengths only grow, so they are always the last lines) and says how many with `roots_left_out=`. Every removal record kept still has its forget's commit root, which was stored before the record. Ledger lines after the newest kept root are copied and counted in `uncovered_ledger_lines`; the next dream cycle or forget covers them in the store.
+
+**The manifest.** `MANIFEST.json` is one line of compact UTF-8 JSON and a `\n`, with keys in this order (hex cut short):
+
+```json
+{"schema_version":"audit-bundle/1.0","created_at":"2026-11-29T15:00:00Z","dreamd_version":"1.4.5","files":[{"path":"README.txt","bytes":1754,"lines":40,"sha256":"5d1c…"},{"path":"ledger.jsonl","bytes":658,"lines":5,"sha256":"7b9b…"},{"path":"receipts/receipt.json","bytes":1203,"lines":1,"sha256":"aa31…"},{"path":"removals.jsonl","bytes":402,"lines":1,"sha256":"c0de…"},{"path":"roots.jsonl","bytes":1630,"lines":3,"sha256":"91f2…"}],"newest_root":"d63a03c1…","uncovered_ledger_lines":0,"key_ids":["02d7563d0d4d2dce"],"signature":{"alg":"ed25519","public_key":"274c3c32…","sig":"a134090d…"}}
+```
+
+- `schema_version` MUST be exactly `audit-bundle/1.0`. A manifest with any other key is not one.
+- `created_at` is when the bundle was written, RFC 3339 UTC to the second, and `dreamd_version` the dreamd that wrote it.
+- `files` lists every file in the bundle except `MANIFEST.json`, in byte order of `path`: its path relative to the bundle with `/` between parts, its size, its count of `\n`, and its SHA-256. `README.txt` is listed, so its instructions cannot be changed unseen.
+- `newest_root` is the `root` of the last stored root in the copied `roots.jsonl`, or `null` when there is none. `uncovered_ledger_lines` is how many copied ledger lines come after the lines that root covers.
+- `key_ids` names each key that signed a stored root, a removal record or a receipt in the bundle, in the order first seen ([Key ids](#signatures)).
+- `signature` is the provenance key's signature over the manifest without it ([Signatures](#signatures)), re-serialized in key order. It is absent when `~/.agent/provenance_key.json` cannot be read; the export never creates a key, and prints a note.
+
+**What `dreamd verify --bundle` checks.** In order:
+
+1. `MANIFEST.json` exists (`no_manifest`) and parses as an `audit-bundle/1.0` manifest (`wrong_schema`). Otherwise nothing else in the bundle is checked against it.
+2. Its signature: `unsigned_manifest` when there is none, `bad_signature` when it does not verify.
+3. Every listed path is relative and stays inside the bundle, and none is listed twice or names the manifest (`bad_path`). Every listed file exists (`missing_file`) with the listed size and SHA-256 (`file_changed`). No other file is in the folder (`unlisted_file`).
+4. The `--store` checks of [Verification](#verification) on the bundle's three files: every stored root, every removal record, every signature.
+5. Each listed receipt under `receipts/`: the receipt checks of [Verification](#verification), against the bundle's removal records.
+
+`--key` pins the keys as everywhere else: the manifest's signature is checked against them too.
+
+**What a bundle does not show.**
+
+- That a removed memory is gone from every copy. A removal record shows that a forget ran and what root it left; the receipt lists the places it could not clear ([`dreamd forget`](#dreamd-forget-event_id)).
+- That the key holder was honest. The owner can rewrite the store, export again and sign it ([What it does not show](#stored-roots)). A bundle or receipt someone else kept from earlier is the outside check: its stored roots must still be lines of a later bundle's `roots.jsonl`.
+- That it is the newest record. It is the record as of `created_at`.
+
 ## Verification
 
 `dreamd verify` carries out these checks. Each signature is checked with strict Ed25519 against the `public_key` in it ([Signatures](#signatures)), so the verifier needs no key file.
@@ -211,6 +259,8 @@ A proof:
 4. Verify `stored_root.signature` over the stored root line without it, re-serialized in key order: `unsigned_root` when there is none, `bad_signature` when it does not verify.
 
 A forget receipt: its signature, as `signing::check_object` does ([Signatures](#signatures)). `unsigned` when it has none (a `forget-receipt/1.0` or `1.1`, or a receipt written without the key), `bad_signature` when it does not verify.
+
+A bundle (`--bundle`): the checks of [Audit bundle](#audit-bundle), then the store and receipt checks below on its copies.
 
 A store (`--store`): the stored-root and removal-record checks of `dreamd doctor --provenance` ([Stored roots](#stored-roots), [Removal records](#removal-records)), on the copied files. The edge checks against the live memory files (orphans, missing edges) need the project and are `doctor`'s alone. With a store, a proof's `stored_root` must equal a line of its `roots.jsonl` (`root_not_in_store`), and a receipt's SHA-256 must be the `receipt_sha256` of a removal record for the same event (`no_removal_record`, `record_event_mismatch`).
 
@@ -422,9 +472,27 @@ proof=proof.json event=evt_01ARZ3NDEKTSV4RRFFQ69G5FA1 root=d63a03c1… at=2026-1
 | 1 | No proof: no stored root yet, no stored root still matches the ledger (`dreamd doctor --provenance` names why), the id is in the ledger but only after the newest valid root (the next dream cycle or forget covers it), the id is not in the ledger, or the file could not be written. |
 | 2 | The argument is not an event id, or no `.agent/` store was found. |
 
+### `dreamd audit export`
+
+`dreamd audit export --out <DIR> [--receipt <FILE>]...` writes the [Audit bundle](#audit-bundle) for the project's store into `DIR`, which must not exist or must be empty. It reads the store and changes nothing. It prints:
+
+```text
+$ dreamd audit export --out bundle --receipt receipt.json
+audit: bundle=bundle files=5 ledger_lines=5 stored_roots=3 removals=1 receipts=1 newest_root=d63a03c1… uncovered_ledger_lines=0 signed=true key=02d7563d0d4d2dce
+audit: check it with: dreamd verify --bundle bundle
+```
+
+An `audit: note …` line says when roots were left out (`roots_left_out=`) or the manifest is unsigned.
+
+| Exit | When |
+|---|---|
+| 0 | The bundle was written. |
+| 1 | No bundle: the store has no ledger and no stored roots yet, `DIR` is a file or a folder that is not empty, a `--receipt` is not a forget receipt or shares a file name with another, or a file could not be read or written. A bad `--receipt` is found before anything is written. |
+| 2 | No `.agent/` store was found. |
+
 ### `dreamd verify`
 
-`dreamd verify [--store <DIR>] [--key <HEX>]... [FILE]...` checks each FILE, a proof or a forget receipt told apart by `schema_version`, and with `--store` a copy of the provenance files, as [Verification](#verification) describes. `DIR` is a project, its `.agent/` folder, or a folder holding `ledger.jsonl`, `roots.jsonl` and `removals.jsonl`. It reads only, needs no project, no daemon and no key file, and makes no network call.
+`dreamd verify [--store <DIR> | --bundle <DIR>] [--key <HEX>]... [FILE]...` checks each FILE, a proof or a forget receipt told apart by `schema_version`, and with `--store` a copy of the provenance files, as [Verification](#verification) describes. `DIR` is a project, its `.agent/` folder, or a folder holding `ledger.jsonl`, `roots.jsonl` and `removals.jsonl`. It reads only, needs no project, no daemon and no key file, and makes no network call.
 
 ```text
 $ dreamd verify --store . proof.json receipt.json
@@ -437,9 +505,10 @@ verify: ok
 
 | Line | Meaning |
 |---|---|
+| `verify: bundle=<dir> created_at=<time> dreamd_version=<v> files=<n> newest_root=<hex> uncovered_ledger_lines=<n>` | The bundle that was read, from its manifest. |
 | `verify: store=<dir> stored_roots=<n> signed_roots=<n> removals=<n>` | The store that was read, and what it holds. |
 | `verify: ok proof=<file> …`, `verify: ok receipt=<file> …` | The file passed every check. `removals_line` names the receipt's removal record, with `--store`. |
-| `verify: fault <item> reason=<reason> …` | One fault. `<item>` is `proof=<file>`, `receipt=<file>`, `file=<file>` or `store`. Reasons: those of [Verification](#verification), the `doctor` reasons for a store (`ledger_shorter`, `bytes_changed`, `root_changed`, `bad_signature`, `unsigned_after_signed`, `removals_shorter`, `removals_changed`, `corrupt_stored_root`, `corrupt_removal`, `removal_root_mismatch`), `unknown_file` (not a proof or receipt), `unreadable`, and `corrupt` (a proof that does not parse). |
+| `verify: fault <item> reason=<reason> …` | One fault. `<item>` is `proof=<file>`, `receipt=<file>`, `file=<file>`, `store` or `bundle`. A store fault names its line (`roots_line=`, `removals_line=`) and a bundle fault its file (`file=`). Reasons: those of [Verification](#verification), the `doctor` reasons for a store (`ledger_shorter`, `bytes_changed`, `root_changed`, `bad_signature`, `unsigned_after_signed`, `removals_shorter`, `removals_changed`, `corrupt_stored_root`, `corrupt_removal`, `removal_root_mismatch`), the bundle reasons of [Audit bundle](#audit-bundle) (`no_manifest`, `wrong_schema`, `unsigned_manifest`, `bad_signature`, `bad_path`, `missing_file`, `file_changed`, `unlisted_file`), `unknown_file` (not a proof or receipt), `unreadable`, and `corrupt` (a proof that does not parse). |
 | `verify: keys=<ids> …` | The key ids that signed what was checked, and whether `--key` pinned them. |
 | `verify: ok` or `verify: <n> fault(s)` | The last line. |
 
@@ -447,4 +516,4 @@ verify: ok
 |---|---|
 | 0 | Nothing was flagged. |
 | 1 | At least one fault, or the store could not be read. |
-| 2 | Nothing to check, a `--key` that is not 64 lowercase hex, or a `--store` with none of the provenance files. |
+| 2 | Nothing to check, a `--key` that is not 64 lowercase hex, a `--store` with none of the provenance files, a `--bundle` that is not a folder, or both `--store` and `--bundle`. |
