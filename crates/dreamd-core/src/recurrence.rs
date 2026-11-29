@@ -7,11 +7,20 @@
 //! `cluster_key`. The index equals the log (BZR-1236), so this is also the
 //! count of live log records under the same rule ([`ClusterCounts`]).
 //!
-//! [`RecurrenceWarmer`] computes the table once per searcher generation, before
-//! the reader publishes the searcher, and caches each segment's scan by
-//! `(SegmentId, delete_opstamp)`. An append-only commit therefore scans only
-//! the new segment. [`RecallReader`] is an `IndexReader` with the warmer
-//! attached; every recall, score and report entry point takes one.
+//! [`RecurrenceWarmer`] computes the table once per searcher generation and
+//! caches each segment's scan by `(SegmentId, delete_opstamp)`. An append-only
+//! commit therefore scans only the new segment. [`RecallReader`] is an
+//! `IndexReader` with a warmer beside it; every recall, score and report entry
+//! point takes one. `RecallReader::open` and `RecallReader::reload` compute
+//! the new generation's table before they return, and a searcher the reader
+//! published on its own (`ReloadPolicy::OnCommitWithDelay`) gets its table on
+//! first use.
+//!
+//! The warmer is not registered with Tantivy (DMD-85). Tantivy 0.27 starts a
+//! `tantivy-warm-gc` thread for every reader that has a warmer, and that
+//! thread never exits once the reader is dropped, so `dreamd watch` gained a
+//! thread on every project reopen. The warmer keeps the tables of the newest
+//! [`KEPT_GENERATIONS`] generations instead, and the scans they use.
 //!
 //! The `recurrence` fastfield is written as 0 and read by nothing. Promotion
 //! keeps its own windowed count (`consolidation::compute_promoted_clusters`).
@@ -19,14 +28,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dreamd_protocol::AgentLearning;
 use tantivy::index::SegmentId;
 use tantivy::schema::{Field, IndexRecordOption, Schema, Term};
 use tantivy::{
-    DocId, DocSet, Index, IndexReader, Opstamp, ReloadPolicy, Searcher, SearcherGeneration,
-    SegmentReader, Warmer, TERMINATED,
+    DocId, DocSet, Index, IndexReader, Opstamp, ReloadPolicy, Searcher, SegmentReader, TERMINATED,
 };
 
 use crate::index::{Layer, LAYER_FIELD, SKILL_ACTION_FIELD};
@@ -101,7 +109,15 @@ impl SegmentRecurrence {
 /// The recurrence of every doc in one searcher, by segment.
 pub struct RecurrenceTables {
     segments: HashMap<SegmentId, Arc<SegmentRecurrence>>,
+    /// The `(SegmentId, delete_opstamp)` of each scan this table uses, so the
+    /// warmer keeps those scans while it keeps the table.
+    scan_keys: Vec<(SegmentId, Option<Opstamp>)>,
 }
+
+/// How many of the newest searcher generations keep their table. A searcher
+/// from an older generation that is still in use computes its table again on
+/// its next [`RecurrenceWarmer::tables`] call.
+pub const KEPT_GENERATIONS: usize = 2;
 
 impl RecurrenceTables {
     /// The table for one of the searcher's segments; `None` for a segment the
@@ -111,8 +127,7 @@ impl RecurrenceTables {
     }
 }
 
-/// The Tantivy [`Warmer`] that builds a [`RecurrenceTables`] for every
-/// searcher generation.
+/// Builds and caches a [`RecurrenceTables`] for every searcher generation.
 pub struct RecurrenceWarmer {
     skill_action: Field,
     layer: Field,
@@ -131,6 +146,26 @@ struct WarmState {
     scans: HashMap<(SegmentId, Option<Opstamp>), Arc<SegmentScan>>,
     /// By generation id.
     tables: HashMap<u64, Arc<RecurrenceTables>>,
+}
+
+impl WarmState {
+    /// Keep the tables of the `kept` newest generations, and only the scans
+    /// those tables use. A reader's generation ids only grow.
+    fn retain_newest(&mut self, kept: usize) {
+        if self.tables.len() > kept {
+            let mut ids: Vec<u64> = self.tables.keys().copied().collect();
+            ids.sort_unstable_by(|a, b| b.cmp(a));
+            let newest: HashSet<u64> = ids.into_iter().take(kept).collect();
+            self.tables
+                .retain(|generation, _| newest.contains(generation));
+        }
+        let used: HashSet<(SegmentId, Option<Opstamp>)> = self
+            .tables
+            .values()
+            .flat_map(|t| t.scan_keys.iter().copied())
+            .collect();
+        self.scans.retain(|key, _| used.contains(key));
+    }
 }
 
 impl RecurrenceWarmer {
@@ -157,6 +192,16 @@ impl RecurrenceWarmer {
         #[cfg(test)]
         self.misses.fetch_add(1, Ordering::Relaxed);
         self.compute(searcher)
+    }
+
+    /// Compute and cache `searcher`'s table unless it is cached. Not counted
+    /// as a miss: this is the warm step, not a query.
+    pub fn warm(&self, searcher: &Searcher) -> tantivy::Result<()> {
+        let generation = searcher.generation().generation_id();
+        if self.lock().tables.contains_key(&generation) {
+            return Ok(());
+        }
+        self.compute(searcher).map(drop)
     }
 
     /// The state only ever holds complete `Arc`s, so a poisoned lock is still
@@ -186,6 +231,10 @@ impl RecurrenceWarmer {
         // 2. Scan every segment that had none, without the lock.
         let mut fresh = Vec::new();
         let mut scans = Vec::with_capacity(readers.len());
+        let scan_keys: Vec<(SegmentId, Option<Opstamp>)> = readers
+            .iter()
+            .map(|r| (r.segment_id(), r.delete_opstamp()))
+            .collect();
         for (reader, cached) in readers.iter().zip(cached) {
             let scan = match cached {
                 Some(scan) => scan,
@@ -234,33 +283,18 @@ impl RecurrenceWarmer {
                 }),
             );
         }
-        let tables = Arc::new(RecurrenceTables { segments });
+        let tables = Arc::new(RecurrenceTables {
+            segments,
+            scan_keys,
+        });
 
         // 5. Two callers computing one generation get equal tables; the last
-        //    insert wins.
+        //    insert wins. Then drop what the newest generations do not use.
         let mut state = self.lock();
         state.scans.extend(fresh);
         state.tables.insert(generation, Arc::clone(&tables));
+        state.retain_newest(KEPT_GENERATIONS);
         Ok(tables)
-    }
-}
-
-impl Warmer for RecurrenceWarmer {
-    fn warm(&self, searcher: &Searcher) -> tantivy::Result<()> {
-        self.compute(searcher).map(drop)
-    }
-
-    fn garbage_collect(&self, live: &[&SearcherGeneration]) {
-        let generations: HashSet<u64> = live.iter().map(|g| g.generation_id()).collect();
-        let segments: HashSet<(SegmentId, Option<Opstamp>)> = live
-            .iter()
-            .flat_map(|g| g.segments().iter().map(|(id, opstamp)| (*id, *opstamp)))
-            .collect();
-        let mut state = self.lock();
-        state
-            .tables
-            .retain(|generation, _| generations.contains(generation));
-        state.scans.retain(|key, _| segments.contains(key));
     }
 }
 
@@ -318,8 +352,8 @@ fn scan_segment(
     })
 }
 
-/// An `IndexReader` with a [`RecurrenceWarmer`] attached. The reader holds a
-/// `Weak`; this struct keeps the warmer alive for as long as the reader lives.
+/// An `IndexReader` with its [`RecurrenceWarmer`]. The reader has no Tantivy
+/// warmer (DMD-85); `open` and `reload` warm the new searcher themselves.
 #[derive(Clone)]
 pub struct RecallReader {
     reader: IndexReader,
@@ -329,12 +363,8 @@ pub struct RecallReader {
 impl RecallReader {
     pub fn open(index: &Index, policy: ReloadPolicy) -> tantivy::Result<Self> {
         let recurrence = RecurrenceWarmer::new(&index.schema())?;
-        let warmer: Weak<dyn Warmer> = Arc::downgrade(&recurrence) as Weak<dyn Warmer>;
-        let reader = index
-            .reader_builder()
-            .reload_policy(policy)
-            .warmers(vec![warmer])
-            .try_into()?;
+        let reader: IndexReader = index.reader_builder().reload_policy(policy).try_into()?;
+        recurrence.warm(&reader.searcher())?;
         Ok(Self { reader, recurrence })
     }
 
@@ -342,8 +372,11 @@ impl RecallReader {
         self.reader.searcher()
     }
 
+    /// Reload, then compute the new searcher's table, so the first query on
+    /// it finds the table cached. An error in either is returned.
     pub fn reload(&self) -> tantivy::Result<()> {
-        self.reader.reload()
+        self.reader.reload()?;
+        self.recurrence.warm(&self.reader.searcher())
     }
 
     /// The recurrence table for `searcher`, which must come from this reader.
@@ -643,13 +676,11 @@ mod tests {
     }
 
     #[test]
-    fn garbage_collect_keeps_only_live_generations() {
+    fn only_the_newest_generations_keep_their_tables_and_scans() {
         let (index, fields, mut writer) = index();
         add(&mut writer, &fields, &event_id(0), "k", Layer::Episodic);
         add(&mut writer, &fields, &event_id(1), "k", Layer::Episodic);
         writer.commit().expect("commit");
-        // A plain reader and a warmer it does not hold, so no GC thread calls
-        // this warmer.
         let reader: IndexReader = index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
@@ -670,18 +701,64 @@ mod tests {
         assert_eq!(warmer.lock().tables.len(), 2);
         assert_eq!(warmer.lock().scans.len(), 3);
 
-        warmer.garbage_collect(&[g2.generation()]);
+        // g3 adds one more segment; g1 is now past the newest two.
+        add(&mut writer, &fields, &event_id(3), "k", Layer::Episodic);
+        writer.commit().expect("commit");
+        reader.reload().expect("reload");
+        let g3 = reader.searcher();
+        warmer.tables(&g3).expect("g3 tables");
 
         let state = warmer.lock();
-        let tables: Vec<u64> = state.tables.keys().copied().collect();
-        assert_eq!(tables, vec![g2.generation().generation_id()]);
+        let mut tables: Vec<u64> = state.tables.keys().copied().collect();
+        tables.sort_unstable();
+        assert_eq!(
+            tables,
+            vec![
+                g2.generation().generation_id(),
+                g3.generation().generation_id()
+            ]
+        );
         let scans: HashSet<(SegmentId, Option<Opstamp>)> = state.scans.keys().copied().collect();
-        let live: HashSet<(SegmentId, Option<Opstamp>)> = g2
-            .segment_readers()
+        let used: HashSet<(SegmentId, Option<Opstamp>)> = [&g2, &g3]
             .iter()
+            .flat_map(|g| g.segment_readers().iter())
             .map(|r| (r.segment_id(), r.delete_opstamp()))
             .collect();
-        assert_eq!(scans, live);
+        assert_eq!(scans, used);
+        drop(state);
+
+        // g1 is still usable: its table is computed again, and the right one.
+        let again = warmer.tables(&g1).expect("g1 again");
+        let first = g1.segment_readers()[0].segment_id();
+        assert!(again.segment(first).is_some());
+    }
+
+    /// The DMD-85 leak: Tantivy 0.27 starts a `tantivy-warm-gc` thread for a
+    /// reader with a warmer and never stops it. Opening and reloading many
+    /// readers must start none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recall_readers_start_no_warmer_gc_thread() {
+        fn warm_gc_threads() -> usize {
+            std::fs::read_dir("/proc/self/task")
+                .expect("read /proc/self/task")
+                .filter_map(|task| {
+                    let comm = task.ok()?.path().join("comm");
+                    std::fs::read_to_string(comm).ok()
+                })
+                .filter(|name| name.trim_end() == "tantivy-warm-gc")
+                .count()
+        }
+        let (index, fields, mut writer) = index();
+        add(&mut writer, &fields, &event_id(0), "k", Layer::Episodic);
+        writer.commit().expect("commit");
+        for _ in 0..20 {
+            let reader = RecallReader::open(&index, ReloadPolicy::Manual).expect("reader");
+            reader.reload().expect("reload");
+            let searcher = reader.searcher();
+            reader.recurrence(&searcher).expect("table");
+        }
+        assert_eq!(warm_gc_threads(), 0, "a RecallReader started a GC thread");
     }
 
     #[test]
