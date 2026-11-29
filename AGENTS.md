@@ -251,7 +251,10 @@ Every forget that cleared anything also appends a signed removal record to
 are not signed; the signed root covers them. A signature
 shows who wrote a record, not that it is true. `dreamd proof <id>` writes a
 membership proof under a signed stored root, and `dreamd verify` checks
-proofs, receipts and a copied store offline (DMD-128). A proof shows an id
+proofs, receipts and a copied store offline (DMD-128). `dreamd audit export`
+writes an audit bundle, the three provenance files and any receipts with a
+signed manifest of their hashes, and `dreamd verify --bundle` checks it
+(DMD-144). It holds ids and hashes, never memory content. A proof shows an id
 was traced under a root that key signed, not that the event is gone or that
 the key holder was honest. There is no standalone verifier crate or WASM
 build. Do not call the ledger, the receipt or a proof "secure".

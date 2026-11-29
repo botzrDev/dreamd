@@ -1,0 +1,17 @@
+---
+source: crates/dreamd-cli/tests/cli_help.rs
+expression: "subcommand_help(\"audit\")"
+---
+Write an audit bundle: one folder an auditor can check offline.
+
+`dreamd audit export --out DIR` copies the provenance ledger, the stored roots and the removal records, with any forget receipts you name, and writes MANIFEST.json: each file's size and SHA-256, signed with your provenance key. It holds ids, hashes and signatures, never memory content. `dreamd verify --bundle DIR` checks it.
+
+Usage: audit <COMMAND>
+
+Commands:
+  export  Write the audit bundle for this project's store into a new folder
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')

@@ -6,6 +6,7 @@
 //! `.agent/` and `~/.agent/` via [`AgentRoot`] / [`DaemonHome`] rather than
 //! building path strings.
 
+pub mod audit;
 pub mod autobiography;
 pub mod bisect;
 #[cfg(unix)]

@@ -103,6 +103,38 @@ pub struct ForgetArgs {
     pub proof: Option<PathBuf>,
 }
 
+/// Args for `dreamd audit` (DMD-144).
+#[derive(Args)]
+pub struct AuditArgs {
+    #[command(subcommand)]
+    pub command: AuditCommand,
+}
+
+/// `dreamd audit` verbs.
+#[derive(Subcommand)]
+pub enum AuditCommand {
+    /// Write the audit bundle for this project's store into a new folder.
+    ///
+    /// Copies provenance/ledger.jsonl, roots.jsonl and removals.jsonl (each
+    /// cut at its last complete line), a README.txt for the auditor, and
+    /// each --receipt file into receipts/, then writes MANIFEST.json
+    /// (audit-bundle/1.0) signed with ~/.agent/provenance_key.json. Reads
+    /// the store and changes nothing: no lock, no new root, so it runs while
+    /// the daemon is live. Never copies memory content.
+    Export(AuditExportArgs),
+}
+
+/// Args for `dreamd audit export` (DMD-144).
+#[derive(Args)]
+pub struct AuditExportArgs {
+    /// The bundle folder to write. It must not exist, or must be empty.
+    #[arg(long, value_name = "DIR")]
+    pub out: PathBuf,
+    /// A forget receipt from `dreamd forget --proof` to include. Repeat for more.
+    #[arg(long = "receipt", value_name = "FILE")]
+    pub receipts: Vec<PathBuf>,
+}
+
 /// Args for `dreamd proof` (DMD-128).
 #[derive(Args)]
 pub struct ProofArgs {
@@ -128,6 +160,11 @@ pub struct VerifyArgs {
     /// one, any valid signature passes and the key ids are printed.
     #[arg(long = "key", value_name = "HEX")]
     pub keys: Vec<String>,
+    /// An audit bundle from `dreamd audit export`: checks MANIFEST.json and
+    /// every file it lists, then the --store checks on the bundle's copies
+    /// and the receipt checks on its receipts.
+    #[arg(long, value_name = "DIR", conflicts_with = "store")]
+    pub bundle: Option<PathBuf>,
 }
 
 /// Arguments for the `dreamd watch` subcommand.
@@ -182,6 +219,14 @@ pub struct DoctorArgs {
 pub enum Command {
     /// Maintain the on-disk memory log; its one operation is unpinning entries (--force-unpin).
     Archive(ArchiveArgs),
+    /// Write an audit bundle: one folder an auditor can check offline.
+    ///
+    /// `dreamd audit export --out DIR` copies the provenance ledger, the
+    /// stored roots and the removal records, with any forget receipts you
+    /// name, and writes MANIFEST.json: each file's size and SHA-256, signed
+    /// with your provenance key. It holds ids, hashes and signatures, never
+    /// memory content. `dreamd verify --bundle DIR` checks it.
+    Audit(AuditArgs),
     /// Show which stored memories drove a query's recall ranking.
     Blame(BlameArgs),
     /// Run health checks and print status (dream-cycle mode, etc.).
@@ -1529,9 +1574,38 @@ fn run_proof(args: ProofArgs) -> ExitCode {
     }
 }
 
+fn run_audit(args: AuditArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = std::io::stdout();
+    match args.command {
+        AuditCommand::Export(a) => {
+            let now_sec = chrono::Utc::now().timestamp();
+            match commands::audit::export(&cwd, &a.out, &a.receipts, now_sec, &mut out) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("dreamd: error: {e}");
+                    match e {
+                        commands::audit::AuditCliError::NotFound => ExitCode::from(2),
+                        _ => ExitCode::from(1),
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn run_verify(args: VerifyArgs) -> ExitCode {
     let mut out = std::io::stdout();
-    match commands::verify::run(&args.files, args.store.as_deref(), &args.keys, &mut out) {
+    match commands::verify::run(
+        &args.files,
+        args.store.as_deref(),
+        args.bundle.as_deref(),
+        &args.keys,
+        &mut out,
+    ) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(e @ commands::verify::VerifyError::Usage(_)) => {
@@ -2219,6 +2293,7 @@ pub fn run() -> ExitCode {
 
     match command {
         Command::Archive(args) => run_archive(args),
+        Command::Audit(args) => run_audit(args),
         Command::Blame(args) => run_blame(args),
         Command::Doctor(args) => run_doctor(args),
         Command::Dream(args) => run_dream(args),

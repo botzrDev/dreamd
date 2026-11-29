@@ -19,5 +19,8 @@ Options:
       --key <HEX>
           A public key to trust, 64 lowercase hex. Repeat for more. Without one, any valid signature passes and the key ids are printed
 
+      --bundle <DIR>
+          An audit bundle from `dreamd audit export`: checks MANIFEST.json and every file it lists, then the --store checks on the bundle's copies and the receipt checks on its receipts
+
   -h, --help
           Print help (see a summary with '-h')

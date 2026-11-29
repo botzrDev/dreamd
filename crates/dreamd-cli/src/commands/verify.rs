@@ -11,6 +11,10 @@
 //! `roots.jsonl`, and a receipt must match a removal record. `--key` names
 //! the public keys to trust; a signature by any other key is a fault.
 //!
+//! `--bundle` checks an audit bundle from `dreamd audit export` (DMD-144):
+//! its signed `MANIFEST.json` and every file it lists, then the `--store`
+//! checks on the bundle's copies and the receipt checks on its receipts.
+//!
 //! Output is one line per check on stdout, then `verify: ok` or
 //! `verify: <n> fault(s)`. The lines are in `docs/provenance.md`,
 //! "dreamd verify".
@@ -18,6 +22,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use dreamd_core::audit;
 use dreamd_core::proof::{self, Proof};
 use dreamd_core::provenance::{
     self, parse_stored_roots, sha256_hex, ProvenanceFiles, RemovalsReport, StoredRootLine,
@@ -27,18 +32,23 @@ use dreamd_core::signing::{self, key_id, Check};
 /// A usage error: nothing was checked. Exit 2.
 #[derive(Debug)]
 pub enum VerifyUsage {
-    /// Neither a FILE nor `--store`.
+    /// Neither a FILE, `--store` nor `--bundle`.
     NothingToCheck,
     /// A `--key` is not 64 lowercase hex.
     BadKey(String),
     /// `--store` holds none of the provenance files.
     NoStore(PathBuf),
+    /// `--bundle` is not a folder.
+    NoBundle(PathBuf),
 }
 
 impl std::fmt::Display for VerifyUsage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NothingToCheck => write!(f, "give a proof or receipt file, or --store <DIR>"),
+            Self::NothingToCheck => write!(
+                f,
+                "give a proof or receipt file, --store <DIR> or --bundle <DIR>"
+            ),
             Self::BadKey(k) => write!(
                 f,
                 "--key {k:?} is not a 64-character lowercase hex public key"
@@ -48,6 +58,7 @@ impl std::fmt::Display for VerifyUsage {
                 "no ledger.jsonl or roots.jsonl in {} (or its .agent/.dreamd/provenance/)",
                 d.display()
             ),
+            Self::NoBundle(d) => write!(f, "{} is not a folder", d.display()),
         }
     }
 }
@@ -131,10 +142,11 @@ impl<W: Write> Run<'_, W> {
 pub fn run(
     files: &[PathBuf],
     store: Option<&Path>,
+    bundle: Option<&Path>,
     keys: &[String],
     out: &mut impl Write,
 ) -> Result<bool, VerifyError> {
-    if files.is_empty() && store.is_none() {
+    if files.is_empty() && store.is_none() && bundle.is_none() {
         return Err(VerifyError::Usage(VerifyUsage::NothingToCheck));
     }
     if let Some(bad) = keys.iter().find(|k| {
@@ -144,6 +156,11 @@ pub fn run(
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }) {
         return Err(VerifyError::Usage(VerifyUsage::BadKey(bad.clone())));
+    }
+    if let Some(dir) = bundle {
+        if !dir.is_dir() {
+            return Err(VerifyError::Usage(VerifyUsage::NoBundle(dir.to_owned())));
+        }
     }
     let store_dir = match store {
         Some(dir) => Some(
@@ -159,11 +176,16 @@ pub fn run(
         faults: 0,
         seen_keys: Vec::new(),
     };
-    let store = match &store_dir {
-        Some(dir) => Some(check_store(&mut run, dir)?),
-        None => None,
+    let mut files = files.to_vec();
+    let store = match (&store_dir, bundle) {
+        (Some(dir), _) => Some(check_store(&mut run, dir)?),
+        (None, Some(dir)) => {
+            files.extend(check_bundle(&mut run, dir)?);
+            Some(check_store(&mut run, dir)?)
+        }
+        (None, None) => None,
     };
-    for file in files {
+    for file in &files {
         check_file(&mut run, file, store.as_ref())?;
     }
 
@@ -187,6 +209,40 @@ pub fn run(
         writeln!(run.out, "verify: {} fault(s)", run.faults)?;
     }
     Ok(run.faults == 0)
+}
+
+/// Check the bundle's manifest and files, and return its receipts.
+fn check_bundle(run: &mut Run<'_, impl Write>, dir: &Path) -> Result<Vec<PathBuf>, VerifyError> {
+    let report = audit::check(dir)?;
+    match &report.manifest {
+        Some(m) => writeln!(
+            run.out,
+            "verify: bundle={} created_at={} dreamd_version={} files={} newest_root={} uncovered_ledger_lines={}",
+            dir.display(),
+            m.created_at,
+            m.dreamd_version,
+            m.files.len(),
+            m.newest_root.as_deref().unwrap_or("none"),
+            m.uncovered_ledger_lines
+        )?,
+        None => writeln!(run.out, "verify: bundle={}", dir.display())?,
+    }
+    for (fault, path) in &report.faults {
+        let extra = if path.is_empty() {
+            format!(" file={}", audit::MANIFEST_FILE_NAME)
+        } else {
+            format!(" file={path}")
+        };
+        run.fault("bundle", fault.as_str(), &extra)?;
+    }
+    if let Some(sig) = report.manifest.as_ref().and_then(|m| m.signature.as_ref()) {
+        run.signed_by(
+            "bundle",
+            &format!(" file={}", audit::MANIFEST_FILE_NAME),
+            &sig.public_key,
+        )?;
+    }
+    Ok(report.receipts)
 }
 
 fn check_store(run: &mut Run<'_, impl Write>, dir: &Path) -> Result<Store, VerifyError> {

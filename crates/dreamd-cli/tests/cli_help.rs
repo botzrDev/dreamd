@@ -2,7 +2,7 @@
 //!
 //! Snapshots, all bound directly to in-process symbols (no subprocess):
 //! top-level `--help`, each subcommand `--help` (archive, blame, forget, init, dream, mcp,
-//! memory, migrate, doctor, proof, recall, report, salience-drift, score, verify, watch, reset, service,
+//! memory, migrate, doctor, audit, proof, recall, report, salience-drift, score, verify, watch, reset, service,
 //! setup, status, uninstall, update, vectors, version), nested `reset workspace --help`,
 //! `memory branch|checkout|branches|delete|diff|bisect --help`,
 //! `memory bisect start|good|bad|run --help`, and
@@ -145,6 +145,19 @@ fn snapshot_report_help() {
 #[test]
 fn snapshot_proof_help() {
     assert_snapshot!("proof_help", subcommand_help("proof"));
+}
+
+#[test]
+fn snapshot_audit_help() {
+    assert_snapshot!("audit_help", subcommand_help("audit"));
+}
+
+#[test]
+fn snapshot_audit_export_help() {
+    assert_snapshot!(
+        "audit_export_help",
+        nested_subcommand_help("audit", "export")
+    );
 }
 
 #[test]
