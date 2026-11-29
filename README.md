@@ -277,6 +277,7 @@ Full notes: [CHANGELOG.md](./CHANGELOG.md).
 | [GUIDE.md](./GUIDE.md) | 20-minute walkthrough, including inspect and undo |
 | [docs/README.md](./docs/README.md) | Full documentation index |
 | [docs/air-gapped.md](./docs/air-gapped.md) | Self-hosted and air-gapped install, with no outbound network |
+| [docs/compliance.md](./docs/compliance.md) | One-page map from GDPR, the EU AI Act, FINRA and CSA guidance to dreamd features, and what decay and retention keep |
 | [docs/provenance.md](./docs/provenance.md) | Provenance ledger format and what `doctor --provenance` checks |
 | [docs/observability.md](./docs/observability.md) | Recall citations, `blame`, counterfactual recall and salience drift |
 | [SECURITY.md](./SECURITY.md) | Threat model, including the lesson-injection surface |
