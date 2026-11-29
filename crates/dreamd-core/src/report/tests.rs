@@ -92,6 +92,7 @@ fn fixture() -> Inputs {
             .collect(),
         now: at(60),
         project: Some("api-server".to_string()),
+        holdout: None,
     }
 }
 
@@ -527,4 +528,115 @@ fn no_repository_means_no_git_marks() {
     let _g = DirGuard(dir.clone());
     let root = AgentRoot::new(&dir);
     assert!(git_marks(&root, &[]).unwrap().is_empty());
+}
+
+/// DMD-146: a 28-day pilot from day 0 with `a::x` on and `b::y` held, both
+/// assigned on day 0. `b::y` is also promoted, so outside a pilot it would be
+/// a comparison row.
+fn holdout_fixture(now_day: i64) -> Inputs {
+    let mut n = 0;
+    let mut events = Vec::new();
+    events.extend(spread(&mut n, "a::x", 0, 28, 4)); // days 0, 7, 14, 21
+    events.extend(spread(&mut n, "b::y", 0, 28, 8)); // days 0, 3, 7, 10, 14, 17, 21, 24
+    let assign = |key: &str, arm: Arm| Assignment {
+        schema_version: holdout::ASSIGNMENT_SCHEMA_VERSION.to_string(),
+        at: at(0),
+        cluster_key: key.to_string(),
+        stratum: "freq=1-3".to_string(),
+        arm,
+    };
+    Inputs {
+        events,
+        marks: vec![mark(0, "b::y", Change::Promoted)],
+        current_lessons: ["a::x".to_string()].into(),
+        current_promoted: ["b::y".to_string()].into(),
+        now: at(now_day),
+        project: None,
+        holdout: Some(HoldoutInputs {
+            pilot: Pilot {
+                schema_version: holdout::PILOT_SCHEMA_VERSION.to_string(),
+                started_at: at(0),
+                days: 28,
+                seed: "07".repeat(32),
+                seed_sha256: holdout::seed_commitment(&[7u8; 32]),
+                prior_lesson_clusters: vec![],
+            },
+            assignments: vec![assign("a::x", Arm::On), assign("b::y", Arm::Held)],
+            served_bytes: [("a::x".to_string(), 400)].into(),
+        }),
+    }
+}
+
+#[test]
+fn a_running_pilot_counts_each_arm_and_lists_no_held_cluster() {
+    let report = compute(&holdout_fixture(14), &Settings::default());
+    assert_eq!(report.schema_version, REPORT_SCHEMA_VERSION_HOLDOUT);
+    let h = report.holdout.as_ref().expect("holdout section");
+    assert!(h.running);
+
+    // Up to day 14, after day 0: a::x on day 7; b::y on days 3, 7 and 10.
+    assert_eq!((h.on.clusters, h.on.repeats), (1, 1));
+    assert_eq!((h.held.clusters, h.held.repeats), (1, 3));
+    assert_eq!(h.on.cluster_days, 14.0);
+    assert_eq!(h.on.repeats_per_cluster_week, 0.5);
+    assert_eq!(h.held.repeats_per_cluster_week, 1.5);
+    assert_eq!(h.rate_ratio, Some(0.33));
+    assert_eq!(h.on.served_lesson_tokens, 100);
+    assert_eq!(h.held.served_lesson_tokens, 0);
+    assert_eq!(h.on.at_risk_sessions, None);
+
+    // The held cluster is in no list while the pilot runs.
+    assert!(h.clusters.is_empty());
+    assert_eq!(h.held_unlisted, 1);
+    let listed = report
+        .comparison_clusters
+        .iter()
+        .map(|r| r.cluster_key.as_str())
+        .chain(report.excluded.iter().map(|e| e.cluster_key.as_str()));
+    assert!(listed.into_iter().all(|k| k != "b::y"));
+}
+
+#[test]
+fn an_ended_pilot_lists_each_cluster_and_stops_counting_at_its_end() {
+    let report = compute(&holdout_fixture(40), &Settings::default());
+    let h = report.holdout.as_ref().expect("holdout section");
+    assert!(!h.running);
+    assert_eq!(h.held_unlisted, 0);
+
+    // Day 0 is the assignment itself; day 28 ends the pilot.
+    assert_eq!((h.on.repeats, h.held.repeats), (3, 7));
+    assert_eq!((h.on.cluster_days, h.held.cluster_days), (28.0, 28.0));
+    assert_eq!(h.rate_ratio, Some(0.43));
+    assert_eq!(h.pilot_events, 12);
+    assert_eq!(h.pilot_new_clusters, 2);
+    assert_eq!(h.strata, vec!["freq=1-3".to_string()]);
+    let keys: Vec<(&str, Arm)> = h
+        .clusters
+        .iter()
+        .map(|c| (c.cluster_key.as_str(), c.arm))
+        .collect();
+    assert_eq!(keys, vec![("a::x", Arm::On), ("b::y", Arm::Held)]);
+    assert!(report
+        .comparison_clusters
+        .iter()
+        .any(|r| r.cluster_key == "b::y"));
+
+    // A salt from the OS, as the real one is: the test holds for any salt.
+    let mut salt = [0u8; 32];
+    getrandom::getrandom(&mut salt).expect("salt from the OS");
+    let share = to_share(&report, &salt);
+    let shared = share.holdout.unwrap();
+    assert!(shared
+        .clusters
+        .iter()
+        .all(|c| c.cluster_key != "a::x" && c.cluster_key != "b::y"));
+    assert_eq!(shared.seed_sha256, h.seed_sha256);
+}
+
+#[test]
+fn a_report_without_a_pilot_keeps_the_old_schema() {
+    let report = compute(&fixture(), &Settings::default());
+    assert!(report.holdout.is_none());
+    assert_ne!(report.schema_version, REPORT_SCHEMA_VERSION_HOLDOUT);
+    assert!(!serde_json::to_string(&report).unwrap().contains("holdout"));
 }

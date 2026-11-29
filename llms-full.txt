@@ -1,4 +1,4 @@
-# dreamd — Full Documentation for LLMs
+# dreamd: Full Documentation for LLMs
 #
 # Purpose: Long-form context bundle for AI tools (larger than llms.txt).
 # Audience: External LLMs needing install, API, and architecture context.
@@ -7,25 +7,26 @@
 
 ## What dreamd is
 
-dreamd is shared memory for Claude Code, Cursor, and Cline. Drop a `.agent/`
-folder in your repo, run `npx -y dreamd-mcp`, and every MCP-aware coding agent reads and
-writes the same memory — episodic events, lessons, preferences — checked into git
-alongside your code. When a memory goes bad, `blame` finds it and `forget` removes it.
+Every memory, traced. Every removal, on record. dreamd is the self-hosted record of
+what your AI agents learn. Claude Code, Cursor, Cline and any MCP agent on any model
+share one `.agent/` folder in your repo, as plain files in git. Every lesson cites the
+events it came from. When a memory goes bad, `blame` finds it and `forget` removes it
+from the live record with a receipt. Copies stay in git history until you rewrite it.
 
 In your project, AGENTS.md is what you wrote down. dreamd is what your agent learned.
 `SKILL.md` is how an agent calls the two MCP tools. A dream cycle runs when you
 invoke `dream`; nothing runs it on a timer, and there is no MCP tool for it.
 
-The problem dreamd solves: developers now run 4+ coding agents in rotation. Every one
-of them has amnesia about your codebase. Claude Code learns something Tuesday afternoon;
-Cursor has no idea Friday morning. dreamd is the fix — a shared memory layer all of them
-read and write via MCP, without any of them needing to know the others exist.
+The problem dreamd solves: coding agents now write their own memories. When one picks
+up a bad lesson, most teams can't tell where it came from or whether it's really gone.
+dreamd keeps the record on your own machines, for every agent that reads and writes
+through MCP, without any of them needing to know the others exist.
 
 ## What dreamd is not
 
 - Not a vector database. Recall is BM25 lexical (Tantivy) × salience. Vector/embedding
   and hybrid recall are not shipped. (The "semantic" layer is LESSONS.md indexed as
-  documents, scored the same lexical way — not embeddings.)
+  documents, scored the same lexical way, not embeddings.)
 - Not a hosted SaaS. Memory stays local by default. The only opt-in network path is
   an LLM-assisted dream cycle (API key required; `--no-llm` stays offline).
 - Not a replacement for AGENTS.md or SKILL.md. Those are human-authored project rules;
@@ -68,7 +69,7 @@ as `dreamd-mcp` 1.4.5. `blame`, `salience-drift`, `forget`,
 `setup` writes this block for you (`.mcp.json` for Claude Code, `.cursor/mcp.json`
 for Cursor). By hand:
 
-### Claude Code — add to `.mcp.json` in your project root:
+### Claude Code: add to `.mcp.json` in your project root:
 
   {
     "mcpServers": {
@@ -79,18 +80,18 @@ for Cursor). By hand:
     }
   }
 
-### Cursor — same block in `.cursor/mcp.json`. Also copy
+### Cursor: same block in `.cursor/mcp.json`. Also copy
   `adapters/cursor/.cursor/rules/dreamd-recall.mdc`
   into your project's `.cursor/rules/` for automatic recall on session start.
 
-### Cline / other MCP-aware harnesses — same `mcpServers` block in the harness's
+### Cline / other MCP-aware harnesses: same `mcpServers` block in the harness's
   own MCP settings file (Cline: see adapters/cline/README.md).
 
 ## MCP tools
 
 dreamd exposes two MCP tools: `search_nodes` and `append_node`.
 
-### search_nodes — recall from memory
+### search_nodes: recall from memory
 
   Input:  { "query": "string", "k": number }   (k defaults to 5; no other arguments)
   Output: { "results": [...] } ranked by BM25 × salience. Each hit has score, bm25,
@@ -103,13 +104,13 @@ dreamd exposes two MCP tools: `search_nodes` and `append_node`.
   - The user references a past decision or problem
   - About to make a choice that may have a documented prior
 
-### append_node — write to memory
+### append_node: write to memory
 
   Input:
   {
     "skill_action":   "rust::error_handling::axum_rejection",  // :: -separated, language-first
     "content":        "Axum requires custom Error types to implement IntoResponse.",
-    "source_harness": "claude-code",   // required — omitting causes a deserialization error
+    "source_harness": "claude-code",   // required; omitting causes a deserialization error
     "pain":           7.5,             // 0–10, how disruptive if not known (default 5.0)
     "importance":     8.0,             // 0–10, how broadly applicable (default 5.0)
     "client_dedup_key": "axum_requires_custom_error_types_to_implement_intoresponse"
@@ -136,7 +137,7 @@ the next index commit (up to 5 s); an empty result right after an append is that
     semantic/recurrence_counts.json  # cluster counts written by the dream cycle
     personal/PREFERENCES.md          # user preferences (never sent to LLM without consent)
     working/WORKSPACE.md             # scratch file; `dreamd reset workspace` re-scaffolds it
-    .dreamd/                         # implementation state — gitignored (index, state,
+    .dreamd/                         # implementation state, gitignored (index, state,
                                      # config.toml, branches/, provenance/, snapshots/)
 
 All files are UTF-8 plaintext. `.agent/` is checked into git. You can cat, grep, and
@@ -220,7 +221,7 @@ into an LLM-assisted dream cycle (API key in the environment or
 
 ## Current scope (v1.4.5)
 
-IN: BM25 lexical recall (including `LESSONS.md` as a Tantivy document layer —
+IN: BM25 lexical recall (including `LESSONS.md` as a Tantivy document layer,
 not embeddings), Linux + macOS full daemon, Windows learn, dream cycle, and Tantivy index (loopback TCP; no prebuilt npm binary), opt-in LLM
 dream cycle, `dreamd service`, npm `dreamd-mcp`, `dreamd memory`
 (deprecated, removed in 2.0; branch `.agent/` with git), provenance ledger recording + `dreamd doctor --provenance`
