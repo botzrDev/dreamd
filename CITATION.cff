@@ -1,9 +1,9 @@
 cff-version: 1.2.0
 message: "If you use dreamd in your research, please cite it as below."
 type: software
-title: "dreamd: auditable memory for AI coding agents"
+title: "dreamd: the self-hosted record of what AI agents learn"
 abstract: >-
-  dreamd is a local-first, single-binary memory layer for AI coding agents.
+  dreamd is the self-hosted, single-binary record of what AI coding agents learn.
   Claude Code, Cursor, Cline and other MCP clients share one store of plain
   JSONL and Markdown. Every lesson cites the events it came from, a
   provenance ledger records which event fed which lesson and index entry,
@@ -24,5 +24,7 @@ keywords:
   - model context protocol
   - MCP
   - provenance
+  - self-hosted
+  - audit
   - local-first
   - Rust
