@@ -15,8 +15,8 @@ authors:
 repository-code: "https://github.com/botzrDev/dreamd"
 url: "https://dreamd.dev"
 license: Apache-2.0
-version: 1.4.1
-date-released: "2026-11-27"
+version: 1.4.5
+date-released: "2026-11-28"
 keywords:
   - agent memory
   - AI agents

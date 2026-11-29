@@ -1,7 +1,7 @@
 {
   "name": "dreamd-mcp",
   "mcpName": "io.github.botzrDev/dreamd",
-  "version": "1.4.1",
+  "version": "1.4.5",
   "description": "Every memory, traced. Every removal, on record. Self-hosted MCP memory for Claude Code, Cursor, Cline and any MCP agent: trace a bad memory and remove it with a receipt.",
   "keywords": [
     "mcp",
