@@ -160,8 +160,11 @@ async-trait = "0.1"
 sha2 = "0.10"
 # DMD-38: Ed25519 signatures on stored roots and forget receipts
 # (docs/provenance.md, "Signatures"). BSD-3-Clause. No default features: the
-# seed comes from `getrandom`, so `rand_core` is not linked.
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+# seed comes from `getrandom`, so `rand_core` is not linked, and `fast`
+# (precomputed tables) is left off as before. Major 3 since RUSTSEC-2026-0620
+# (curve25519-dalek 4.x); 3.0 has no `std` feature. Records signed with 2.x
+# still verify: tests/signing_1_4_5_compat.rs.
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 # DMD-38: the 32-byte provenance key seed. Pinned to 0.2, as dreamd-cli is
 # (0.2.17 in Cargo.lock), so no second copy is added.
 getrandom = "0.2"
