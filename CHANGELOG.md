@@ -6,7 +6,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-## [1.4.5] - 2026-11-28
+## [1.4.5] - 2026-11-29
 
 The trust baseline. `dreamd forget` now clears the copies dreamd keeps under `.agent/` (autosnaps and memory branches, the decay archive, the migrate backup, the index's segment files), reads `.agent/` again afterwards and says what still holds the event, and names the git commits that keep a copy, with a command you can run to rewrite them. dreamd never rewrites git history itself, and clones, forks and remotes keep their copies. Each dream cycle and forget store the provenance ledger's root, so `doctor --provenance` catches a hand edit of the ledger, and stored roots and the forget receipt are signed with a per-user key. A signature shows who wrote a record, not that it is true, and the receipt is not a cryptographic proof that a memory is gone everywhere. New `dreamd report` counts repeat failures per cluster before and after its lesson. New `dreamd undo-cycle` takes back one dream cycle without `git revert`, and `lesson_clusters` lets a cycle write a lesson for more than one cluster (default 1, the earlier behavior). rmcp moves to 3.12.0, clearing five advisories. Recall is still BM25 × salience. The record schema (`1.0.0`) and the index schema (`index/1.3`) are unchanged, and `SPEC.md` stays v0.2, with the several-cluster sections added as a marked draft, so no store migration or index rebuild is needed.
 
