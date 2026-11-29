@@ -2,7 +2,7 @@
 
 `dreamd report` answers one question for one project: did the same failures come back less often after dreamd wrote a lesson for them?
 
-It is a target for the next release and is not in v1.4.1.
+It is new in v1.4.5.
 
 ```
 dreamd report                    # table

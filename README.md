@@ -104,20 +104,22 @@ That matters more now that memory is an attack surface. The OWASP Top 10 for Age
 
 ## What works today
 
-Released in **v1.4.1**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test, build, a binary-size gate and DCO; the Windows jobs are informational.
+Released in **v1.4.5**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test, build, a binary-size gate and DCO; the Windows jobs are informational.
 
 | You need to | dreamd gives you |
 |---|---|
 | See what drove an answer | `dreamd blame <query>` lists the stored memories behind a recall, with ids, timestamps, `skill_action`, content, layer and score. `dreamd recall --explain` prints the salience factors for each hit, and `recall --without <id>` shows the answer without a suspect memory |
 | Know where a lesson came from | Every lesson in `LESSONS.md` cites the episodic events it was promoted from, and the provenance ledger records which event fed which lesson and index entry |
-| Check the record is consistent | `dreamd doctor --provenance` recomputes the ledger's Merkle root and lists orphan, missing and corrupt edges. Read-only |
-| Remove a bad memory | `dreamd forget <event-id>` removes the event and the lesson state built from it from the live log, `LESSONS.md` and recall. `--dry-run` shows what would change; `--proof <path>` writes a `forget-receipt/1.0` file. In 1.4.1, copies can remain in the decay archive, autosnaps and memory branches, the search index's segment files, and git history |
-| Review what agents learned | `.agent/` is committed with your code, and each dream cycle commits its output as `dreamd: cycle YYYY-MM-DD`. Review new lessons with `git diff` or in a pull request, and undo a cycle with `git revert` |
+| Check the record is consistent | `dreamd doctor --provenance` recomputes the ledger's Merkle root, compares it with the roots each dream cycle and `forget` stored, and lists orphan, missing and corrupt edges and any stored root whose signature is missing or does not verify. Read-only |
+| Remove a bad memory | `dreamd forget <event-id>` removes the event and the lesson state built from it from the live log, `LESSONS.md` and recall. It also clears the copies dreamd keeps under `.agent/` (decay archive, autosnaps and memory branches, index segments), then reads every file under `.agent/` again and prints `verified: complete_in_store`, or `verified: partial` with each file that still holds the event (exit 3). It lists the git commits whose memory files still hold the event, with a `git filter-repo` command you can run to rewrite them; dreamd never rewrites history itself. That command has not been tested against a real repository yet, and it leaves the event's id in dream cycle commit messages. `--dry-run` shows what would change; `--proof <path>` writes a signed `forget-receipt/1.2` listing what was cleared, what remains and the places the rescan does not read |
+| Review what agents learned | `.agent/` is committed with your code, and each dream cycle commits its output as `dreamd: cycle YYYY-MM-DD`. Review new lessons with `git diff` or in a pull request, and undo a cycle with `dreamd undo-cycle <commit>` |
+| See whether lessons help | `dreamd report` counts repeat failures per cluster before and after its lesson ([docs/report.md](./docs/report.md)) |
+| Let someone else check the record | `dreamd proof <id>` writes a membership proof under a signed stored root, and `dreamd verify` checks proofs, forget receipts and a copy of the provenance files offline, with `--key` to require your key ([docs/provenance.md](./docs/provenance.md)) |
 | Read everything yourself | Plain JSONL and Markdown. `cat`, `grep` and `git log` work on every byte |
 
-To undo a whole dream cycle, stop the daemon and commit or stash any pending `.agent/` changes (appends since the cycle leave the log modified, and `git revert` refuses), then `git revert` its `dreamd: cycle` commit and run `npx -y dreamd-mcp doctor --repair` to rebuild the recall index. A clone or a worktree of the project has the committed memory; with a daemon running, run `dreamd init` once in it ([GUIDE §9](./GUIDE.md#9-clones-and-worktrees)). In 1.4.5 (on `main`, not tagged yet), `dreamd undo-cycle <commit>` does this without `git revert`, with appends since the cycle left in place ([What's next](#whats-next)).
+To undo a whole dream cycle, stop the daemon and run `dreamd undo-cycle <commit>` with its `dreamd: cycle` commit. It puts back the `LESSONS.md`, pins and archived events the cycle changed, keeps every event appended before or after it, and refreshes the recall index. An event `forget` removed is never brought back. `--dry-run` prints the plan. A clone or a worktree of the project has the committed memory; with a daemon running, run `dreamd init` once in it ([GUIDE §9](./GUIDE.md#9-clones-and-worktrees)).
 
-**What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)). `source_harness` is asserted by the caller, not verified. The provenance ledger and the forget receipt are unsigned, and there are no trust labels yet. `forget` does not remove every copy of a memory: git history, dream cycle commit messages, clones and remotes, agent transcripts, model providers that received the text, logs and backups can keep it, and the receipt records the removal, not that every copy is gone ([docs/provenance.md](./docs/provenance.md#dreamd-forget-event_id)). dreamd makes bad memory traceable and removable; it does not make it impossible.
+**What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)). `source_harness` is asserted by the caller, not verified. Stored ledger roots and the forget receipt are signed with a per-user key in `~/.agent/provenance_key.json`; a signature shows who wrote a record, not that it is true, and the key holder can rewrite and sign again. There are no trust labels yet. `forget` does not remove every copy of a memory: git history, dream cycle commit messages, clones and remotes, agent transcripts, model providers that received the text, logs and backups can keep it, and the receipt records the removal, not that every copy is gone ([docs/provenance.md](./docs/provenance.md#dreamd-forget-event_id)). dreamd makes bad memory traceable and removable; it does not make it impossible.
 
 **Benchmarks.** **WasTrue** tests whether a memory system updates a fact that later changes; the harness here is a scaffold and no results are published yet ([scripts/benchmark/README.md](./scripts/benchmark/README.md)). The **coding recall oracle** is a 12-episode in-repo check, not a general benchmark and not a study result. `python3 scripts/benchmark/coding_oracle.py` prints `dreamd_only=12 both=0 stuffing_only=0 neither=0 n=12`: after one `dreamd dream --no-llm`, k=32 recall packed to the same token budget found the 12 episodes that context stuffing missed.
 
@@ -127,22 +129,10 @@ To undo a whole dream cycle, stop the daemon and commit or stash any pending `.a
 
 Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
-**Next release (1.4.5, on `main` now, not tagged yet):**
-
-- `forget` also clears the copies dreamd keeps under `.agent/` (decay archive, autosnaps and memory branches, index segments), then reads every file under `.agent/` again and prints `verified: complete_in_store`, or `verified: partial` with each file that still holds the event (exit 3). It lists the git commits whose memory files still hold the event, with a `git filter-repo` command you can run to rewrite them; dreamd never rewrites history itself. That command has not been tested against a real repository yet, and it leaves the event's id in dream cycle commit messages. The receipt becomes `forget-receipt/1.2`, listing what was cleared, what remains and the places the rescan does not read (git commit messages, clones and remotes, agent transcripts, model providers, the daemon log, backups), signed with your provenance key.
-- Each dream cycle and `forget` store the provenance ledger's root, so `doctor --provenance` catches a hand edit of the ledger.
-- Stored roots and forget receipts are signed with a per-user key in `~/.agent/provenance_key.json`, and `doctor --provenance` flags a stored root whose signature is missing or does not verify. A signature shows who wrote a record, not that it is true: the key holder can rewrite and sign again.
-- `dreamd report` counts repeat failures per cluster before and after its lesson ([docs/report.md](./docs/report.md)).
-- `dreamd undo-cycle <commit>` takes back one dream cycle without `git revert`. It puts back the `LESSONS.md`, pins and archived events the cycle changed, and keeps every event appended before or after it. An event `forget` removed is never brought back. `--dry-run` prints the plan, and it refuses while the daemon is running.
-- `lesson_clusters` in `config.toml` lets a cycle write a lesson for more than one cluster. The default is 1, today's behavior.
-- `dreamd proof <id>` writes a membership proof under a signed stored root, and `dreamd verify` checks proofs, forget receipts and a copy of the provenance files offline, with `--key` to require your key ([docs/provenance.md](./docs/provenance.md)).
-
-**Later:**
-
 - **Recall with its source (target: 1.6).** Recall a 90-day-old detail together with the event it came from.
 - **Outcome trace (target: 1.7).** Name the lessons behind a failed task.
 - **Public benchmark.** Public recall scores for several memory systems, with predictions registered before any run, and the WasTrue results (does memory update a fact that later changed?). Then measure whether learned lessons improve task success over time.
-- **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` are on `main` (above); no release ships them yet. Still to come: one audit bundle to hand over, a standalone verifier and a WASM build.
+- **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` shipped in 1.4.5 ([What works today](#what-works-today)). Still to come: one audit bundle to hand over, a standalone verifier and a WASM build.
 - **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. An opt-in review, which a team switches on, holds a lesson below the trust threshold for review instead of promoting it. Needs its own spec first.
 - **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
@@ -211,10 +201,10 @@ The MCP surface is two tools (`search_nodes`, `append_node`). Everything else is
 | `dreamd blame <query>` | Which stored memories drove a query's ranking: id, timestamp, `skill_action`, content, bm25, salience, total, layer. `--json` for one compact array |
 | `dreamd score` | Top memories by salience alone, no query |
 | `dreamd salience-drift` | Salience distribution, top clusters, and drift against the snapshot from seven days earlier. See [docs/observability.md](./docs/observability.md) |
-| `dreamd report` | On `main`, target 1.4.5: repeat failures per cluster, before and after its lesson. See [docs/report.md](./docs/report.md) |
+| `dreamd report` | Repeat failures per cluster, before and after its lesson. See [docs/report.md](./docs/report.md) |
 | `dreamd dream --dry` | Print the `LESSONS.md` the next cycle would write, without writing |
-| `dreamd undo-cycle <commit>` | On `main`, target 1.4.5: take back one dream cycle without `git revert`. `--dry-run` prints the plan. Refuses while the daemon is running |
-| `dreamd forget <event-id>` | Remove one episodic event and the lesson state built from it. `--dry-run` writes nothing; `--proof <path>` writes an unsigned receipt. Refuses while the daemon is running. What 1.4.1 leaves behind and what 1.4.5 adds: [What works today](#what-works-today) |
+| `dreamd undo-cycle <commit>` | Take back one dream cycle without `git revert`. `--dry-run` prints the plan. Refuses while the daemon is running |
+| `dreamd forget <event-id>` | Remove one episodic event and the lesson state built from it. `--dry-run` writes nothing; `--proof <path>` writes a signed receipt (`forget-receipt/1.2`). Refuses while the daemon is running. What it clears and what it leaves: [What works today](#what-works-today) |
 | `dreamd doctor --provenance` | Recompute the provenance ledger's Merkle root and list orphan edges, missing edges and corrupt lines. Read-only. See [docs/provenance.md](./docs/provenance.md) |
 | `dreamd memory branch\|checkout\|branches\|delete\|diff\|bisect` | Deprecated in 1.2.0, removed in 2.0. `.agent/` is plain files, so use git. See [docs/branching-guide.md](./docs/branching-guide.md) |
 
@@ -258,6 +248,7 @@ The prebuilt Linux x86_64 binary is one static build with no glibc requirement, 
 
 | Version | What |
 |---|---|
+| **v1.4.5** (2026-11-29) | The trust baseline: `forget` clears the copies dreamd keeps under `.agent/`, reads `.agent/` again and names the git commits that keep a copy; stored ledger roots and the forget receipt are signed; new `dreamd report`, `undo-cycle`, `proof` and `verify`; several lessons per cycle with `lesson_clusters`; rmcp 3.12.0 clears five advisories |
 | **v1.4.1** (2026-11-27) | In daemon mode, a project whose path ends in a space or tab is refused instead of reaching another folder; after `update`, an installed `dreamd service` still starts, and one whose binary is gone is reported; a SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops the native daemon |
 | **v1.4.0** (2026-11-20) | Recall takes any text, in one order, with `k` at most 100; each project is redacted and configured by its own config; an API key goes only to its own vendor; a dream cycle keeps a hand-edited `LESSONS.md` and commits only on a branch; every client call has a deadline and checks the daemon's version first; `setup` keeps a repo's `AGENTS.md` loaded in Claude Code |
 | **v1.3.2** (2026-11-17) | `dreamd watch` opens a project again when `git clean -fdX` deletes its `.agent/.dreamd/`, and no dreamd process writes into a store that replaced its own; an empty dedup key no longer drops learnings; `watch` no longer deletes a file at `DREAMD_SOCK` that is not a socket |

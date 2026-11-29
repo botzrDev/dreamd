@@ -1,6 +1,6 @@
 {
   "name": "dreamd",
-  "version": "1.4.1",
+  "version": "1.4.5",
   "description": "Every memory, traced. Every removal, on record. The self-hosted record of what your agents learn: trace a bad memory and remove it with a receipt. Open source.",
   "author": { "name": "botzrDev", "url": "https://github.com/botzrDev" },
   "homepage": "https://dreamd.dev",
@@ -10,6 +10,6 @@
   "privacyPolicyUrl": "https://dreamd.dev/privacy",
   "supportUrl": "https://github.com/botzrDev/dreamd/discussions",
   "mcpServers": {
-    "dreamd": { "command": "npx", "args": ["-y", "dreamd-mcp@1.4.1"] }
+    "dreamd": { "command": "npx", "args": ["-y", "dreamd-mcp@1.4.5"] }
   }
 }

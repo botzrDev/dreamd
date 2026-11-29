@@ -46,13 +46,13 @@ BM25 × salience.
   and removed in 2.0. Branch `.agent/` with git.
 - **Provenance ledger**: derivation edges recorded under
   `.agent/.dreamd/provenance/`, checked read-only by `dreamd doctor --provenance`.
-  Stored roots and the forget receipt are signed on `main` (DMD-38, not
-  released); records derivation, not trust
+  Stored roots and the forget receipt are signed from v1.4.5 (DMD-38); the
+  ledger records derivation, not trust
   ([`docs/provenance.md`](docs/provenance.md)).
 - **`dreamd forget <id>`**: removes one event and the lesson state that names
   it, with `--dry-run` and a `--proof` receipt (`forget-receipt/1.0`, unsigned,
   not a membership proof). The rescan of `.agent/` and the signed
-  `forget-receipt/1.2` are on `main`, not in a tagged release (see Next).
+  `forget-receipt/1.2` shipped in v1.4.5.
 - **Recall inspection**: `dreamd blame`, `recall --without` /
   `--without-cluster`, `explain=1` citations and repeatable `exclude=` on
   `GET /api/v1/recall`, `dreamd salience-drift` and
@@ -133,17 +133,26 @@ BM25 × salience.
   reported. A SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops
   the native daemon.
 
-## Next
+## Shipped in v1.4.5
 
-The next release, 1.4.5, is on `main` and not tagged yet.
+The trust baseline. Recall is unchanged: BM25 × salience.
 
 - **A more complete forget.** `forget` also clears the copies dreamd keeps
   under `.agent/`, rescans `.agent/` and reports any file that still holds the
-  event. Git history keeps a copy until you rewrite it.
-- **Signed roots and receipts.** Stored ledger roots and forget receipts are
-  signed with a per-user key. A signature shows who wrote a record, not that it
-  is true. No release signs anything yet.
+  event. It names the git commits that keep a copy, with a command you can run
+  to rewrite them. Git history keeps a copy until you rewrite it.
+- **Signed roots and receipts.** Each dream cycle and `forget` store the
+  ledger's root, and stored roots and forget receipts are signed with a
+  per-user key. A signature shows who wrote a record, not that it is true.
 - **`dreamd report`.** Repeat failures per cluster, before and after its lesson.
+- **`dreamd undo-cycle`.** Takes back one dream cycle and keeps every event
+  appended before or after it.
+- **`dreamd proof` and `dreamd verify`.** Membership proofs under a signed
+  stored root, checked offline.
+- **Fixes**, listed in [`CHANGELOG.md`](CHANGELOG.md).
+
+## Next
+
 - **Per-project isolation**, then hardening and fixes from design partners.
 - **An OpenCode adapter** only if a design partner needs it.
 
@@ -167,7 +176,7 @@ The next release, 1.4.5, is on `main` and not tagged yet.
   (never multi-tenant SaaS); the first features in the paid, self-hosted tier.
 - **Proofs an auditor can check (target: 2.0).** `dreamd proof` (membership
   proofs under a signed stored root) and `dreamd verify` (offline checks of
-  proofs, receipts and a copied store) are on `main`, not in a tagged release
+  proofs, receipts and a copied store) shipped in v1.4.5
   ([`docs/provenance.md`](docs/provenance.md)). Still to come: an audit export
   bundle, a standalone verifier crate and a WASM build.
 - **Trust labels with an opt-in review (target: 2.0).** A label on every memory
@@ -187,7 +196,8 @@ Direction, not a dated commitment. The provenance ledger
 ([`docs/provenance.md`](docs/provenance.md)) is the spine of a chain that
 shipped in v1.0.0: recording (BZR-155), `doctor --provenance` (BZR-148), the
 forget cascade (BZR-158) and `forget --proof` (BZR-151). What shipped records
-derivation only: unsigned, with no trust label. Beyond that chain, the ledger
+derivation only, with no trust label; stored roots and receipts are signed from
+v1.4.5. Beyond that chain, the ledger
 is where a **trust label** would live: a label on every memory saying where it
 came from and how far to trust it, joined along provenance edges. A team that
 switches on the opt-in review can hold a lesson below its threshold for a person
