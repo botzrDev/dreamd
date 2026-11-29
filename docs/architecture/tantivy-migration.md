@@ -88,8 +88,10 @@ assumptions it depends on:
   how `merge_fruits` combines per-segment results — are the primary break surface.
 - **FastField access via `tantivy::columnar::Column`.** The three salience fastfields
   are read per matching doc through `columnar::Column`. The recurrence table reads the
-  `skill_action` term dictionary and postings and attaches as a `Warmer`; both are
-  break surfaces too. Tantivy has reorganized its
+  `skill_action` term dictionary and postings. It is not registered as a Tantivy
+  `Warmer`: 0.27 leaks one `tantivy-warm-gc` thread per reader that has one
+  (DMD-85), so `RecallReader` warms each new searcher itself. Both are break
+  surfaces too. Tantivy has reorganized its
   columnar/fastfield API across majors before; this accessor is the second break
   surface.
 - **BM25 `Score` is `f32`, widened to `f64`.** Tantivy hands the collector a raw BM25
