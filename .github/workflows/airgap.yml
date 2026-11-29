@@ -1,0 +1,124 @@
+name: Air-gapped install
+
+# Tests docs/air-gapped.md (DMD-58) the way an offline site runs it: stage the
+# files on a connected machine, then install and run dreamd in a network
+# namespace with no route out (`unshare --net`), where any outbound call fails.
+#
+# release: stage a published release (checksums, signed provenance, the
+#   Sigstore trusted root), then, with no network, check the signature with
+#   `gh attestation verify --custom-trusted-root`, install the binary and run
+#   scripts/airgap/offline-smoke.sh.
+# source: vendor every crate with `cargo vendor` online, then build with
+#   `cargo build --offline --locked` with no network, and run the same smoke
+#   test on that binary.
+#
+# Runs on pull requests that touch the guide, the script or this file, and by
+# hand (Actions > Air-gapped install > Run workflow) with a release tag.
+
+on:
+  pull_request:
+    branches: [main, 'release/**']
+    paths:
+      - docs/air-gapped.md
+      - scripts/airgap/**
+      - .github/workflows/airgap.yml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to stage, e.g. v1.4.5 (empty: the latest release)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release binary, no network
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # ── Connected side: fetch and check what goes across ───────────────────
+      - name: Stage the release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG:-}" ]; then
+            TAG="$(gh api repos/${{ github.repository }}/releases/latest --jq .tag_name)"
+          fi
+          echo "staging $TAG"
+          mkdir -p stage
+          cd stage
+          gh release download "$TAG" -R "${{ github.repository }}" \
+            -p linux-x86_64.tar.gz -p checksums.txt \
+            -p "dreamd-${TAG}-provenance.sigstore.json"
+          # The Sigstore trusted root lets the offline side check the bundle
+          # without reaching Sigstore.
+          gh attestation trusted-root > trusted_root.jsonl
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          ls -l
+
+      - name: Check the checksum (connected side)
+        working-directory: stage
+        run: |
+          set -euo pipefail
+          want="$(grep ' dist/linux-x86_64.tar.gz/linux-x86_64.tar.gz$' checksums.txt | cut -d' ' -f1)"
+          got="$(sha256sum linux-x86_64.tar.gz | cut -d' ' -f1)"
+          echo "want $want"
+          echo "got  $got"
+          [ -n "$want" ] && [ "$want" = "$got" ]
+
+      # ── Air-gapped side: no network from here on ───────────────────────────
+      - name: Verify the signed provenance with no network
+        working-directory: stage
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- env HOME="$HOME" PATH="$PATH" \
+            gh attestation verify linux-x86_64.tar.gz \
+              --repo "${{ github.repository }}" \
+              --bundle "dreamd-${TAG}-provenance.sigstore.json" \
+              --custom-trusted-root trusted_root.jsonl
+
+      - name: Install and run the record loop with no network
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          tar -xzf stage/linux-x86_64.tar.gz -C bin
+          # Root only opens the namespace; the test runs as the runner user.
+          sudo unshare --net -- sudo -u "$(id -un)" -- bash scripts/airgap/offline-smoke.sh "$PWD/bin/dreamd"
+
+  source:
+    name: Source build, no network
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+
+      # ── Connected side: vendor every dependency ────────────────────────────
+      - name: Vendor the crates
+        run: |
+          set -euo pipefail
+          mkdir -p .cargo
+          cargo vendor --locked vendor > .cargo/config.toml
+          cat .cargo/config.toml
+          du -sh vendor
+
+      # ── Air-gapped side ────────────────────────────────────────────────────
+      - name: Build with no network
+        run: |
+          set -euo pipefail
+          # Root only opens the namespace; cargo runs as the runner user.
+          sudo unshare --net -- sudo -u "$(id -un)" -- \
+            env HOME="$HOME" PATH="$PATH" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            cargo build --release --offline --locked -p dreamd
+          ls -l target/release/dreamd
+
+      - name: Run the record loop with no network
+        run: sudo unshare --net -- sudo -u "$(id -un)" -- bash scripts/airgap/offline-smoke.sh "$PWD/target/release/dreamd"
