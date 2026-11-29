@@ -143,7 +143,7 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 - **Outcome trace (target: 1.7).** Name the lessons behind a failed task.
 - **Public benchmark.** Public recall scores for several memory systems, with predictions registered before any run, and the WasTrue results (does memory update a fact that later changed?). Then measure whether learned lessons improve task success over time.
 - **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` are on `main` (above); no release ships them yet. Still to come: one audit bundle to hand over, a standalone verifier and a WASM build.
-- **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. A lesson below the trust threshold is held for review, not promoted. Needs its own spec first.
+- **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. An opt-in review, which a team switches on, holds a lesson below the trust threshold for review instead of promoting it. Needs its own spec first.
 - **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
 - **Vector recall.** Hybrid lexical and vector scoring, as derived state over the natural-language record.
@@ -240,7 +240,7 @@ Agents talk to dreamd over MCP. On Linux and macOS the MCP server proxies to a s
 
 **Windows?** `dreamd watch` serves the HTTP API on loopback TCP with a bearer token from `auth.json`. Learn, the dream cycle and the Tantivy index run there. The directory flush follows the Unix call order and is not a power-loss proof. There is no prebuilt npm binary for Windows. Details: [docs/windows.md](./docs/windows.md).
 
-**Is everything free forever?** The Apache-2.0 core is open, and a single repo stays free. Premium, self-hosted features and a managed self-hosting plan may come later ([What's next](#whats-next)). There is no hosted SaaS: memory stays on your machines.
+**Is everything free forever?** The Apache-2.0 core is open source and free. Paid self-hosted features and a managed self-hosting plan may come later ([What's next](#whats-next)). There is no hosted SaaS: memory stays on your machines.
 
 More: [docs/troubleshooting.md](./docs/troubleshooting.md).
 
