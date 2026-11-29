@@ -224,11 +224,13 @@ IN: BM25 lexical recall (including `LESSONS.md` as a Tantivy document layer —
 not embeddings), Linux + macOS full daemon, Windows learn, dream cycle, and Tantivy index (loopback TCP; no prebuilt npm binary), opt-in LLM
 dream cycle, `dreamd service`, npm `dreamd-mcp`, `dreamd memory`
 (deprecated, removed in 2.0; branch `.agent/` with git), provenance ledger recording + `dreamd doctor --provenance`
-(unsigned, no trust label), `dreamd forget` (receipt, not a signed proof),
+(stored roots signed from 1.4.5, no trust label), `dreamd forget` (signed
+receipt, not a proof that every copy is gone), `dreamd report`, `undo-cycle`,
+`dreamd proof` and `dreamd verify`,
 `dreamd blame`, `recall --without`, `salience-drift`, `explain=1` citations.
 NOT: vector/embedding or hybrid recall (the optional `vectors` cargo feature only
 downloads a model), a power-loss proof of the Windows directory flush, Homebrew,
-auto dream cycle, signed proofs, sync/CRDT.
+auto dream cycle, a proof that a removed memory is gone everywhere, sync/CRDT.
 
 ## Key links
 
