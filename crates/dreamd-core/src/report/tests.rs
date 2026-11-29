@@ -621,7 +621,10 @@ fn an_ended_pilot_lists_each_cluster_and_stops_counting_at_its_end() {
         .iter()
         .any(|r| r.cluster_key == "b::y"));
 
-    let share = to_share(&report, b"salt");
+    // A salt from the OS, as the real one is: the test holds for any salt.
+    let mut salt = [0u8; 32];
+    getrandom::getrandom(&mut salt).expect("salt from the OS");
+    let share = to_share(&report, &salt);
     let shared = share.holdout.unwrap();
     assert!(shared
         .clusters
