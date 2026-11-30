@@ -104,7 +104,7 @@ That matters more now that memory is an attack surface. The OWASP Top 10 for Age
 
 ## What works today
 
-Released in **v1.4.5**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test, build, a binary-size gate and DCO; the Windows jobs are informational.
+Released in **v1.4.6**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test, build, a binary-size gate and DCO; the Windows jobs are informational.
 
 | You need to | dreamd gives you |
 |---|---|
@@ -132,7 +132,7 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 - **Recall with its source (target: 1.6).** Recall a 90-day-old detail together with the event it came from.
 - **Outcome trace (target: 1.7).** Name the lessons behind a failed task.
 - **Public benchmark.** Public recall scores for several memory systems, with predictions registered before any run, and the WasTrue results (does memory update a fact that later changed?). Then measure whether learned lessons improve task success over time.
-- **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` shipped in 1.4.5 ([What works today](#what-works-today)). `dreamd audit export` writes one bundle to hand over (unreleased, on main). Still to come: a standalone verifier and a WASM build.
+- **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` shipped in 1.4.5 ([What works today](#what-works-today)). `dreamd audit export` shipped in 1.4.6 and writes one bundle to hand over. Still to come: a standalone verifier and a WASM build.
 - **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. An opt-in review, which a team switches on, holds a lesson below the trust threshold for review instead of promoting it. Needs its own spec first.
 - **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
@@ -252,6 +252,7 @@ The prebuilt Linux x86_64 binary is one static build with no glibc requirement, 
 
 | Version | What |
 |---|---|
+| **v1.4.6** (2026-11-30) | Audit handover: `dreamd audit export` writes one signed bundle an auditor checks offline with `dreamd verify --bundle`; `dreamd holdout` runs a randomized pilot for `dreamd report`; ed25519-dalek 3.0 clears RUSTSEC-2026-0620 with the same keys and signatures; air-gapped install guide and compliance map |
 | **v1.4.5** (2026-11-29) | The trust baseline: `forget` clears the copies dreamd keeps under `.agent/`, reads `.agent/` again and names the git commits that keep a copy; stored ledger roots and the forget receipt are signed; new `dreamd report`, `undo-cycle`, `proof` and `verify`; several lessons per cycle with `lesson_clusters`; rmcp 3.12.0 clears five advisories |
 | **v1.4.1** (2026-11-27) | In daemon mode, a project whose path ends in a space or tab is refused instead of reaching another folder; after `update`, an installed `dreamd service` still starts, and one whose binary is gone is reported; a SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops the native daemon |
 | **v1.4.0** (2026-11-20) | Recall takes any text, in one order, with `k` at most 100; each project is redacted and configured by its own config; an API key goes only to its own vendor; a dream cycle keeps a hand-edited `LESSONS.md` and commits only on a branch; every client call has a deadline and checks the daemon's version first; `setup` keeps a repo's `AGENTS.md` loaded in Claude Code |
