@@ -119,12 +119,21 @@ fn stdout_ok(project: &Project, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// One timestamp for every record that names none. With the clock read per
+/// record, a run that crossed a second boundary between appends gave later
+/// events a newer time and so a higher salience, and the cycle pinned one of
+/// them instead of `SEARCH[0]` (seen on a slow macOS runner).
+fn default_timestamp() -> &'static str {
+    static NOW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NOW.get_or_init(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
 fn record(id: &str, skill: &str, pain: f64, timestamp: Option<&str>, content: &str) -> String {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = default_timestamp();
     let mut line = serde_json::json!({
         "schema_version": "1.0.0",
         "id": id,
-        "timestamp": timestamp.map(str::to_string).unwrap_or(now),
+        "timestamp": timestamp.unwrap_or(now),
         "pain": pain,
         "importance": 8.0,
         "skill_action": skill,

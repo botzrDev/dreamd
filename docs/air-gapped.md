@@ -249,7 +249,7 @@ history, clones, backups and the agent's own transcripts can keep a copy. See
 [provenance.md](./provenance.md).
 
 `dreamd audit export --out <dir>` writes one folder to hand an auditor, checked
-with `dreamd verify --bundle <dir>`. It is on `main` and not in 1.4.5.
+with `dreamd verify --bundle <dir>`. It is new in 1.4.6 and not in 1.4.5.
 
 ## Upgrade an offline host
 

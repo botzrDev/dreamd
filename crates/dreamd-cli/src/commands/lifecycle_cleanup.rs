@@ -1065,6 +1065,12 @@ mod tests {
         assert!(!is_dreamd_binary(Some(Path::new("/opt/mydreamd")), None));
     }
 
+    /// Synthetic pids in these tests are above 4,194,304 (`PID_MAX_LIMIT`, the
+    /// most `pid_max` can be on Linux), so none can equal the test binary's own
+    /// pid, which [`collect_candidates_in`] always skips. With small pids, a run
+    /// whose pid happened to match one (CI runners hand out low, repeatable
+    /// pids) lost that entry and failed.
+    ///
     /// Build one `<root>/<pid>/` entry of a synthetic Linux process table:
     /// NUL-separated `cmdline`, NUL-separated `environ` (omitted entirely when
     /// `home` is `None`, standing in for an EACCES read), and `exe` as a real
@@ -1131,7 +1137,7 @@ mod tests {
         touch_binary(&exe);
         write_proc_entry(
             &proc_root,
-            4242,
+            5004242,
             &["dreamd", "watch"],
             Some(home.to_str().unwrap()),
             &exe,
@@ -1145,7 +1151,7 @@ mod tests {
 
         assert_eq!(
             signalled,
-            vec![4242],
+            vec![5004242],
             "our own home's watch must be stopped"
         );
         assert!(report.attempted);
@@ -1172,7 +1178,7 @@ mod tests {
         touch_binary(&exe);
         write_proc_entry(
             &proc_root,
-            4243,
+            5004243,
             &["dreamd", "mcp"],
             Some(home.to_str().unwrap()),
             &exe,
@@ -1184,7 +1190,7 @@ mod tests {
         };
         let (signalled, report, _) = run_stop(&proc_root, &scope);
 
-        assert_eq!(signalled, vec![4243]);
+        assert_eq!(signalled, vec![5004243]);
         assert!(report.matched);
         assert!(!report.stopped_watch, "only an mcp was stopped");
     }
@@ -1208,14 +1214,14 @@ mod tests {
         touch_binary(&their_exe);
         write_proc_entry(
             &proc_root,
-            70,
+            5000070,
             &["dreamd", "mcp"],
             Some(other.to_str().unwrap()),
             &their_exe,
         );
         write_proc_entry(
             &proc_root,
-            42,
+            5000042,
             &["dreamd", "watch"],
             Some(home.to_str().unwrap()),
             &exe,
@@ -1232,10 +1238,10 @@ mod tests {
             signalled
         );
         assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].pid, 42);
+        assert_eq!(targets[0].pid, 5000042);
         assert_eq!(targets[0].label, "dreamd watch");
         assert!(
-            !targets.iter().any(|stop| stop.pid == 70),
+            !targets.iter().any(|stop| stop.pid == 5000070),
             "a non-attributable match is not a planned stop"
         );
     }
@@ -1257,7 +1263,7 @@ mod tests {
         touch_binary(&exe);
         write_proc_entry(
             &proc_root,
-            4343,
+            5004343,
             &["dreamd", "watch"],
             Some(home.to_str().unwrap()),
             &exe,
@@ -1278,7 +1284,7 @@ mod tests {
             "the process is still running, so the caller must not claim none were"
         );
         assert!(
-            err.contains("could not stop `dreamd watch` pid 4343"),
+            err.contains("could not stop `dreamd watch` pid 5004343"),
             "the failure must name the pid: {err}"
         );
     }
@@ -1301,7 +1307,7 @@ mod tests {
         touch_binary(&real_exe);
         write_proc_entry(
             &proc_root,
-            5150,
+            5005150,
             &["dreamd", "mcp", "--project-root", "/home/austin/code/demo"],
             Some(real_home.to_str().unwrap()),
             &real_exe,
@@ -1331,7 +1337,7 @@ mod tests {
         // from the same line (a dev box routinely has some other unattributable
         // dreamd process supplying the words on its own).
         assert!(
-            err.contains("pid 5150 running: not attributable"),
+            err.contains("pid 5005150 running: not attributable"),
             "the warning must name the pid and why it was spared, in one phrase: {err}"
         );
         // The labels must describe *this* invocation's scope, and the message
@@ -1362,7 +1368,7 @@ mod tests {
         touch_binary(&exe);
         write_proc_entry(
             &proc_root,
-            6001,
+            5006001,
             &["dreamd", "mcp"],
             Some("/home/someone-else"),
             &exe,
@@ -1376,7 +1382,7 @@ mod tests {
 
         assert_eq!(
             signalled,
-            vec![6001],
+            vec![5006001],
             "a binary under our native cache is ours to stop"
         );
         assert!(report.matched);
@@ -1397,14 +1403,14 @@ mod tests {
         touch_binary(&exe);
         write_proc_entry(
             &proc_root,
-            7007,
+            5007007,
             &["dreamd", "status"],
             Some(home.to_str().unwrap()),
             &exe,
         );
         write_proc_entry(
             &proc_root,
-            7008,
+            5007008,
             &["some-editor", "--watch"],
             Some(home.to_str().unwrap()),
             &exe,
@@ -1452,14 +1458,14 @@ mod tests {
         // `-c` string), and a grep whose pattern is the phrase.
         write_proc_entry(
             &proc_root,
-            3001,
+            5003001,
             &["/bin/sh", "-c", "sleep 30 # dreamd watch"],
             Some(home.to_str().unwrap()),
             &shell,
         );
         write_proc_entry(
             &proc_root,
-            3002,
+            5003002,
             &["grep", "-n", "dreamd watch", "notes.md"],
             Some(home.to_str().unwrap()),
             &grep,
@@ -1468,7 +1474,7 @@ mod tests {
         // whole command line is its own argv.
         write_proc_entry(
             &proc_root,
-            3003,
+            5003003,
             &["sh", "-c", "dreamd watch; dreamd update"],
             Some(home.to_str().unwrap()),
             &shell,
@@ -1477,7 +1483,7 @@ mod tests {
         // this test cannot pass by the scan being broken outright.
         write_proc_entry(
             &proc_root,
-            3004,
+            5003004,
             &["dreamd", "watch"],
             Some(home.to_str().unwrap()),
             &dreamd,
@@ -1491,7 +1497,7 @@ mod tests {
 
         assert_eq!(
             signalled,
-            vec![3004],
+            vec![5003004],
             "only the dreamd binary may be signaled; got {signalled:?}"
         );
         assert!(report.matched);
@@ -1520,7 +1526,7 @@ mod tests {
         let exe = root.join("opt/dreamd/bin/dreamd");
         fs::create_dir_all(&cache).unwrap();
         touch_binary(&exe);
-        write_proc_entry(&proc_root, 8008, &["dreamd", "watch"], None, &exe);
+        write_proc_entry(&proc_root, 5008008, &["dreamd", "watch"], None, &exe);
 
         let scope = StopScope {
             home: Some(&home),
@@ -1542,7 +1548,7 @@ mod tests {
         // beyond its pid, so an unreadable `environ` never reads as a claim
         // about the *user's own* home.
         assert!(
-            err.contains("pid 8008 running: not attributable"),
+            err.contains("pid 5008008 running: not attributable"),
             "the warning must name the pid and why it was spared, in one phrase: {err}"
         );
         assert!(
@@ -1564,7 +1570,7 @@ mod tests {
         touch_binary(&exe);
         write_proc_entry(
             &proc_root,
-            9009,
+            5009009,
             &["dreamd", "watch"],
             Some(root.join("home/ours").to_str().unwrap()),
             &exe,
@@ -1591,7 +1597,7 @@ mod tests {
             "the user must be told why nothing was stopped: {err}"
         );
         assert!(
-            err.contains("pid 9009 running: not attributable"),
+            err.contains("pid 5009009 running: not attributable"),
             "the spared candidate must still be named: {err}"
         );
         assert!(

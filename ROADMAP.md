@@ -133,6 +133,20 @@ BM25 × salience.
   reported. A SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops
   the native daemon.
 
+## Shipped in v1.4.6
+
+Audit handover. Recall is unchanged: BM25 × salience.
+
+- **`dreamd audit export`.** One folder to hand an auditor: copies of the
+  ledger, stored roots and removal records, any forget receipts named, and a
+  signed manifest, checked offline with `dreamd verify --bundle`.
+- **Holdout pilots.** `dreamd holdout` holds back about half of new lessons for
+  a set time, and `dreamd report` compares the served and held clusters.
+- **ed25519-dalek 3.0**, clearing RUSTSEC-2026-0620. Keys, signatures and
+  records 1.4.5 signed are unchanged.
+- **Docs**: a self-hosted and air-gapped install guide and a one-page
+  compliance map.
+
 ## Shipped in v1.4.5
 
 The trust baseline. Recall is unchanged: BM25 × salience.
@@ -177,8 +191,9 @@ The trust baseline. Recall is unchanged: BM25 × salience.
 - **Proofs an auditor can check (target: 2.0).** `dreamd proof` (membership
   proofs under a signed stored root) and `dreamd verify` (offline checks of
   proofs, receipts and a copied store) shipped in v1.4.5
-  ([`docs/provenance.md`](docs/provenance.md)). Still to come: an audit export
-  bundle, a standalone verifier crate and a WASM build.
+  ([`docs/provenance.md`](docs/provenance.md)), and `dreamd audit export`
+  (one signed bundle to hand over) in v1.4.6. Still to come: a standalone
+  verifier crate and a WASM build.
 - **Trust labels with an opt-in review (target: 2.0).** A label on every memory
   saying where it came from and how far to trust it. A team that switches on
   the opt-in review holds a lesson below the trust threshold for review instead

@@ -1,14 +1,14 @@
 {
-    "version": "1.4.5",
+    "version": "1.4.6",
     "binaries": {
         "linux-x86_64": {
-            "sha256": "49f1ab8dca8d56f206c807bab312de80e34cd4976de2071de3329a5565062ca2"
+            "sha256": "a33dadf2c2664cea02a5d98509facbc9d719ffcb22bcd91ce571cf11f433ad4c"
         },
         "darwin-x86_64": {
-            "sha256": "e0f8b47035091ab07816e30ccb29468aede4e88d1ad1c627901b819fd98092d1"
+            "sha256": "9382be8bb2ec252f9b2772239eff3396f8144f3330283d2f131cb9358dd3c455"
         },
         "darwin-aarch64": {
-            "sha256": "b519a9628dc3dd4d64b8e491aa8bb35b6451ff028f3c5c838ccb898cc9b94cfd"
+            "sha256": "0ba9a9f06f845a36a75de77110b4c16dd11ca1a27df8fad7ecb4517a0354adb9"
         }
     }
 }

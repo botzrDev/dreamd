@@ -7,8 +7,8 @@ members = [
 ]
 
 [workspace.package]
-# 1.4.5. The trust baseline: forget clears dreamd's own copies under .agent/, rescans and names the git commits that keep one; signed ledger roots and forget receipt; undo-cycle; dreamd report; several lessons per cycle (lesson_clusters, default 1); rmcp 3.12.0. 1.4.1 was a patch: daemon-mode paths ending in a space or tab are refused, an installed service survives `update`, and the npm shim stops dreamd when npm's shell dies. Recall is still BM25 × salience.
-version = "1.4.5"
+# 1.4.6. Audit handover: `dreamd audit export` writes one signed bundle an auditor checks offline with `dreamd verify --bundle`; `dreamd holdout` runs a randomized pilot for `dreamd report`; ed25519-dalek 3.0 (RUSTSEC-2026-0620), same keys and signatures; air-gapped install guide and compliance map. 1.4.5 was the trust baseline: forget clears dreamd's own copies under .agent/, signed ledger roots and forget receipt, undo-cycle, dreamd report. Recall is still BM25 × salience.
+version = "1.4.6"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/botzrDev/dreamd"
