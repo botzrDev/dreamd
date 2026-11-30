@@ -6,6 +6,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.4.6] - 2026-11-30
+
+Audit handover. `dreamd audit export` writes one folder an auditor can check on their own machine with no network: copies of the provenance files, any forget receipts you name, and a manifest signed with your provenance key, checked by `dreamd verify --bundle`. `dreamd holdout` runs a randomized pilot that holds back about half of new lessons for a set time, so `dreamd report` can compare served and held clusters. ed25519-dalek moves to 3.0, clearing RUSTSEC-2026-0620; keys, signatures and every record 1.4.5 signed are unchanged and still verify. New docs: a self-hosted and air-gapped install guide, tested with no network, and a one-page compliance map. Recall is still BM25 × salience. The record schema (`1.0.0`) and the index schema (`index/1.3`) are unchanged, so no store migration or index rebuild is needed.
+
+**Upgrading from 1.4.5.** A client refuses a daemon of another version, so a 1.4.5 `dreamd watch` left running answers every 1.4.6 MCP tool call with `version mismatch` until it is replaced. Run `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch`, and reload your MCP harness. If a `dreamd service` unit runs the daemon, run the `service install` and `service restart` commands `update` prints. With a cargo-installed `dreamd`, end the old daemon and run `dreamd watch`.
+
 ### Security
 
 - **ed25519-dalek moves from 2.2 to 3.0, clearing RUSTSEC-2026-0620** (curve25519-dalek 4.1.3, published 2026-11-29): wrong scalar multiplication results in the AVX-512 backend. In 4.1.3 that backend is only built on nightly Rust with an opt-in `cfg`, and dreamd builds on stable 1.95 with no such flag, so as far as we can tell the 1.4.5 binaries never used it; the move clears the advisory that fails `cargo audit` and `cargo deny`. `dreamd-core` now builds on curve25519-dalek 5.1. The signing key file, the signature format and strict verification are unchanged: records 1.4.5 signed still verify, and the same key signs the same bytes to the same signature. New tests pin real 1.4.5 stored roots, a removal record, a forget receipt, a membership proof and an audit bundle (`crates/dreamd-core/tests/fixtures/signing-1.4.5/`) and check that they verify, re-sign byte for byte, and pass `dreamd verify`. The `std` feature is gone from 3.0, so `dreamd-core` asks for `zeroize` only; `rand_core` and the precomputed tables stay unlinked.
@@ -591,7 +597,8 @@ There is no 1.1.0 tag. This release ships the deprecations prepared for that ver
 - `~/.agent/` is created atomically at mode `0700` and `registry.toml` is stamped `0600`, closing the brief world-readable window during directory creation.
 - `schema_version` is now server-stamped on the raw `POST /api/v1/learn` path (previously client-trusted).
 
-[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.4.5...HEAD
+[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.4.6...HEAD
+[1.4.6]: https://github.com/botzrDev/dreamd/compare/v1.4.5...v1.4.6
 [1.4.5]: https://github.com/botzrDev/dreamd/compare/v1.4.1...v1.4.5
 [1.4.1]: https://github.com/botzrDev/dreamd/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/botzrDev/dreamd/compare/v1.3.2...v1.4.0
