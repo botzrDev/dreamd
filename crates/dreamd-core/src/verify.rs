@@ -16,6 +16,16 @@
 //! matched, because a short phrase matches unrelated files; the result says
 //! so, and only the id is checked.
 //!
+//! Part of the text is matched too (DMD-160): every run of
+//! [`FRAGMENT_BYTES`] bytes of the text, raw or JSON-escaped, that holds at
+//! least [`FRAGMENT_MIN_ALNUM`] letters or digits and that no other record
+//! in the store holds. A file that holds such a run but not the whole text
+//! is reported with [`Match::TextFragment`]. Runs another record also holds
+//! are left out, so shared wording, such as a phrase every event of a
+//! cluster repeats, does not count; a common phrase that a working file
+//! happens to repeat can still be reported, and the finding names the file
+//! for a person to check.
+//!
 //! What this does not do:
 //!
 //! - it does not read git history (see [`crate::copies::git_history`]),
@@ -23,6 +33,9 @@
 //!   model providers, backups, the daemon home, debug stderr, or freed disk
 //!   blocks. [`NOT_CHECKED`] names them, and the
 //!   receipt lists them every time;
+//! - it does not find a run of the text that another record also holds, so
+//!   part of the text copied into another memory is not found (a copy of the
+//!   whole text is, as [`Match::Text`]);
 //! - it does not find a paraphrase. A model-written lesson is unlinked by the
 //!   forget when its cluster held the event, but text an agent reworded into
 //!   another file is not found;
@@ -35,7 +48,7 @@
 //! [`Verification::kept_by_design`], not as a copy. The ledger's text is
 //! still checked: it never holds content, and a match there is a finding.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -54,6 +67,16 @@ use crate::writer_lock::WRITER_LOCK_FILENAME;
 
 /// Text shorter than this many bytes is not matched, only the id.
 pub const MIN_TEXT_BYTES: usize = 16;
+
+/// Bytes in one fragment of the text the rescan looks for (DMD-160). The
+/// same as [`MIN_TEXT_BYTES`]: a run this long is matched on its own, as
+/// whole text of that length would be.
+pub const FRAGMENT_BYTES: usize = MIN_TEXT_BYTES;
+
+/// Letters, digits and non-ASCII bytes a fragment must hold. A run of
+/// spaces, dashes or other punctuation, such as indentation or a Markdown
+/// rule, says nothing about the text and is not matched.
+pub const FRAGMENT_MIN_ALNUM: usize = FRAGMENT_BYTES / 2;
 
 /// Places the rescan does not read, in the order the receipt lists them.
 pub const NOT_CHECKED: &[&str] = &[
@@ -126,6 +149,9 @@ pub enum Match {
     Id,
     /// The file's bytes hold the event's text, raw or JSON-escaped.
     Text,
+    /// The file's bytes hold part of the event's text but not all of it: a
+    /// run of [`FRAGMENT_BYTES`] bytes that no other record holds (DMD-160).
+    TextFragment,
     /// A stored index document, live or deleted, holds the id or the text.
     IndexDocument,
     /// A segment file that no searchable segment uses. Its stored documents
@@ -141,6 +167,7 @@ impl Match {
         match self {
             Self::Id => "id",
             Self::Text => "text",
+            Self::TextFragment => "text_fragment",
             Self::IndexDocument => "index_document",
             Self::UnreferencedSegmentFile => "unreferenced_segment_file",
             Self::Unreadable => "unreadable",
@@ -162,7 +189,8 @@ pub struct Finding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextCheck {
-    /// The text was matched, raw and JSON-escaped.
+    /// The text was matched, raw and JSON-escaped, whole and in
+    /// [`FRAGMENT_BYTES`]-byte runs.
     Checked,
     /// The text is shorter than [`MIN_TEXT_BYTES`]; only the id was matched.
     TooShort,
@@ -189,8 +217,8 @@ pub enum Status {
     /// The rescan read every file under `.agent/` and every stored index
     /// document and found no copy, apart from the ledger's ids.
     CompleteInStore,
-    /// At least one file under `.agent/` still holds the id or the text, or
-    /// could not be read.
+    /// At least one file under `.agent/` still holds the id, the text or a
+    /// fragment of it, or could not be read.
     Partial,
 }
 
@@ -233,6 +261,15 @@ pub fn capture(agent_root: &AgentRoot, id: &EventId) -> Option<String> {
             .find(|ev| ev.id == *id)
             .map(|ev| ev.content)
     };
+    record_copies(agent_root)
+        .iter()
+        .filter_map(|p| fs::read(p).ok())
+        .find_map(|bytes| from(&bytes))
+}
+
+/// Every JSONL file that holds records: the live log, the decay archive's
+/// days, the migrate backup, then each branch object's log, in that order.
+fn record_copies(agent_root: &AgentRoot) -> Vec<PathBuf> {
     let mut jsonl: Vec<PathBuf> = vec![agent_root.episodic_jsonl()];
     if let Ok(entries) = fs::read_dir(agent_root.snapshots_dir()) {
         let mut days: Vec<PathBuf> = entries
@@ -253,15 +290,33 @@ pub fn capture(agent_root: &AgentRoot, id: &EventId) -> Option<String> {
         jsonl.extend(objects);
     }
     jsonl
-        .iter()
-        .filter_map(|p| fs::read(p).ok())
-        .find_map(|bytes| from(&bytes))
+}
+
+/// `c` JSON-escaped, without the quotes: how a JSONL line or a stored
+/// document serialized as JSON holds it.
+fn json_escaped(c: &str) -> Vec<u8> {
+    let escaped = serde_json::to_string(c).expect("a string serializes");
+    escaped.as_bytes()[1..escaped.len() - 1].to_vec()
+}
+
+/// One fragment of the text.
+type Fragment = [u8; FRAGMENT_BYTES];
+
+/// Whether `w` holds enough letters or digits to count as a fragment.
+fn telling(w: &[u8]) -> bool {
+    w.iter()
+        .filter(|b| b.is_ascii_alphanumeric() || !b.is_ascii())
+        .count()
+        >= FRAGMENT_MIN_ALNUM
 }
 
 /// The byte strings the rescan looks for.
 struct Needles {
     id: Vec<u8>,
     text: Vec<Vec<u8>>,
+    /// Every telling [`FRAGMENT_BYTES`]-byte run of `text`, less the runs
+    /// another record holds ([`Needles::drop_shared`]).
+    fragments: HashSet<Fragment>,
     check: TextCheck,
 }
 
@@ -272,21 +327,60 @@ impl Needles {
             Some(c) if c.len() < MIN_TEXT_BYTES => (Vec::new(), TextCheck::TooShort),
             Some(c) => {
                 let mut text = vec![c.as_bytes().to_vec()];
-                // JSON-escaped, without the quotes: how a JSONL line or a
-                // stored document serialized as JSON holds it.
-                let escaped = serde_json::to_string(c).expect("a string serializes");
-                let escaped = escaped.as_bytes()[1..escaped.len() - 1].to_vec();
+                let escaped = json_escaped(c);
                 if escaped != text[0] {
                     text.push(escaped);
                 }
                 (text, TextCheck::Checked)
             }
         };
+        let fragments = text
+            .iter()
+            .flat_map(|t| t.windows(FRAGMENT_BYTES))
+            .filter(|w| telling(w))
+            .map(|w| Fragment::try_from(w).expect("a window is FRAGMENT_BYTES long"))
+            .collect();
         Self {
             id: id.as_str().as_bytes().to_vec(),
             text,
+            fragments,
             check,
         }
+    }
+
+    /// Drop every fragment that another record holds, in its JSONL line
+    /// (which holds its text JSON-escaped and its other fields) or in its
+    /// raw text, in every file of [`record_copies`]. What is left is the
+    /// wording only the forgotten event had.
+    fn drop_shared(&mut self, agent_root: &AgentRoot, id: &EventId) {
+        for path in record_copies(agent_root) {
+            if self.fragments.is_empty() {
+                return;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            for line in episodic::raw_lines(&bytes) {
+                let Some(ev) = &line.parsed else {
+                    continue;
+                };
+                if ev.id == *id {
+                    continue;
+                }
+                for t in [&line.bytes[..], ev.content.as_bytes()] {
+                    for w in t.windows(FRAGMENT_BYTES) {
+                        self.fragments.remove(w);
+                    }
+                }
+            }
+        }
+    }
+
+    fn has_fragment(&self, bytes: &[u8]) -> bool {
+        !self.fragments.is_empty()
+            && bytes
+                .windows(FRAGMENT_BYTES)
+                .any(|w| self.fragments.contains(w))
     }
 
     fn has_id(&self, bytes: &[u8]) -> bool {
@@ -385,7 +479,8 @@ fn read_index(dir: &Path, needles: &Needles) -> tantivy::Result<IndexRead> {
         for doc in store.iter::<TantivyDocument>(None) {
             let json = doc?.to_json(&schema);
             read.documents += 1;
-            if needles.has_id(json.as_bytes()) || needles.has_text(json.as_bytes()) {
+            let json = json.as_bytes();
+            if needles.has_id(json) || needles.has_text(json) || needles.has_fragment(json) {
                 read.holding.insert(seg_id.clone());
             }
         }
@@ -404,7 +499,8 @@ fn segment_of(file_name: &str) -> Option<&str> {
 /// returned before it. Reads only. Takes no lock: the caller holds the
 /// project writer lock, and has shut down every index writer it opened.
 pub fn rescan(agent_root: &AgentRoot, id: &EventId, content: Option<&str>) -> Verification {
-    let needles = Needles::new(id, content);
+    let mut needles = Needles::new(id, content);
+    needles.drop_shared(agent_root, id);
     let agent_dir = agent_root.agent_dir();
     let mut files = Vec::new();
     let mut unreadable = Vec::new();
@@ -446,6 +542,11 @@ pub fn rescan(agent_root: &AgentRoot, id: &EventId, content: Option<&str>) -> Ve
         if needles.has_text(&bytes) {
             still_present.insert(Finding {
                 matched: Match::Text,
+                ..f.clone()
+            });
+        } else if needles.has_fragment(&bytes) {
+            still_present.insert(Finding {
+                matched: Match::TextFragment,
                 ..f.clone()
             });
         }
@@ -702,6 +803,111 @@ mod tests {
         assert_eq!(v.status, Status::Partial);
         assert_eq!(v.still_present.len(), 1);
         assert_eq!(v.still_present[0].matched, Match::Text);
+    }
+
+    /// Two events of one cluster: the same template, their own details.
+    const FORGOTTEN: &str =
+        "When cargo build failed, the fix was to set jobs to v4. Reference marker K7QW2PXM9TBN4RVH.";
+    const SIBLING: &str =
+        "When cargo test failed, the fix was to set threads to v2. Reference marker ABCDEFGHJKMNPQRS.";
+
+    /// An agent copied only the forgotten event's marker into its notes. The
+    /// whole text is not there, but the marker is (DMD-160).
+    #[test]
+    fn part_of_the_text_in_a_working_file_is_reported_as_a_fragment() {
+        let (root, _g) = store("verify-fragment");
+        write(&root.episodic_jsonl(), &line(&learning('B', SIBLING)));
+        write(
+            &root.workspace_md(),
+            "\nNote copied by an agent: K7QW2PXM9TBN4RVH\n",
+        );
+        let v = rescan(&root, &eid('A'), Some(FORGOTTEN));
+        assert_eq!(v.status, Status::Partial, "{v:?}");
+        assert_eq!(
+            v.still_present,
+            vec![Finding {
+                area: Area::AgentFiles,
+                path: relative(&root, &root.workspace_md()),
+                matched: Match::TextFragment,
+            }]
+        );
+        // The finding holds a token, never the fragment.
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(json.contains("\"text_fragment\""), "{json}");
+        assert!(!json.contains("K7QW2PXM9TBN4RVH"), "{json}");
+    }
+
+    /// Wording the forgotten event shares with another record is not a
+    /// fragment: the sibling still in the live log, and a note that repeats
+    /// the template, are clear.
+    #[test]
+    fn wording_another_record_holds_is_not_a_fragment() {
+        let (root, _g) = store("verify-shared");
+        write(&root.episodic_jsonl(), &line(&learning('B', SIBLING)));
+        write(
+            &root.workspace_md(),
+            "When cargo something failed, the fix was to set it. Reference marker none.\n",
+        );
+        let v = rescan(&root, &eid('A'), Some(FORGOTTEN));
+        assert_eq!(v.status, Status::CompleteInStore, "{v:?}");
+        assert!(v.still_present.is_empty(), "{v:?}");
+    }
+
+    /// A record kept in a copy, such as the decay archive, shares its wording
+    /// as the live log does.
+    #[test]
+    fn wording_an_archived_record_holds_is_not_a_fragment() {
+        let (root, _g) = store("verify-shared-archive");
+        write(
+            &root.snapshot_file("2025-06-01"),
+            &line(&learning('B', "the fix was to set jobs to v4 everywhere")),
+        );
+        write(&root.workspace_md(), "the fix was to set jobs to v4\n");
+        let v = rescan(&root, &eid('A'), Some(FORGOTTEN));
+        assert_eq!(v.status, Status::CompleteInStore, "{v:?}");
+    }
+
+    /// A run of punctuation or spaces says nothing about the text.
+    #[test]
+    fn a_run_of_punctuation_is_not_a_fragment() {
+        let (root, _g) = store("verify-punct");
+        write(
+            &root.workspace_md(),
+            "# Notes\n\n--------------------------------\n                    x\n",
+        );
+        let v = rescan(
+            &root,
+            &eid('A'),
+            Some("Heading\n--------------------------------\n                    code"),
+        );
+        assert_eq!(v.status, Status::CompleteInStore, "{v:?}");
+    }
+
+    /// A file that holds the whole text is reported once, as `text`, not
+    /// also as a fragment.
+    #[test]
+    fn the_whole_text_is_reported_as_text_not_as_a_fragment() {
+        let (root, _g) = store("verify-whole");
+        write(&root.workspace_md(), &format!("notes: {FORGOTTEN}\n"));
+        let v = rescan(&root, &eid('A'), Some(FORGOTTEN));
+        let matched: Vec<Match> = v.still_present.iter().map(|f| f.matched).collect();
+        assert_eq!(matched, vec![Match::Text], "{v:?}");
+    }
+
+    /// A fragment the JSON-escaped text holds, such as one around a quote,
+    /// is found in a JSON file.
+    #[test]
+    fn a_json_escaped_fragment_is_found() {
+        let (root, _g) = store("verify-escaped");
+        let text = "Set the \"retry_budget_ms\" key to 9000 before the deploy step runs.";
+        write(
+            &root.dreamd_dir().join("agent.log"),
+            "{\"msg\":\"saw \\\"retry_budget_ms\\\" key\"}\n",
+        );
+        let v = rescan(&root, &eid('A'), Some(text));
+        assert_eq!(v.status, Status::Partial, "{v:?}");
+        assert_eq!(v.still_present[0].matched, Match::TextFragment);
+        assert_eq!(v.still_present[0].area, Area::Other);
     }
 
     #[test]

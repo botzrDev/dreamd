@@ -27,7 +27,8 @@
 //!
 //! **Rescan:** after the index pass, the command reads every file under
 //! `.agent/` and every stored index document, deleted ones included, for the
-//! event id and the event's text ([`dreamd_core::verify::rescan`]). It prints
+//! event id and the event's text, whole or in part
+//! ([`dreamd_core::verify::rescan`]). It prints
 //! `verified: complete_in_store` when nothing holds either (the ledger keeps
 //! the id by design), or `verified: partial` and one `still_present:` line
 //! per file that does, and exits 3. Git history and the places in
