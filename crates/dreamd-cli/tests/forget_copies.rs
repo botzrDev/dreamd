@@ -547,6 +547,62 @@ fn a_copy_an_agent_wrote_is_reported_and_left_in_place() {
     );
 }
 
+/// An agent copied only part of the memory, its marker, into its scratch
+/// file. The rescan reports the file as holding a fragment of the text, and
+/// the receipt does not say `complete_in_store` (DMD-160).
+#[test]
+fn part_of_a_memory_an_agent_copied_is_reported() {
+    let project = tempfile::tempdir().expect("project tempdir");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let (project, home) = (project.path(), home.path());
+
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"forget_fragment\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    let init = run(project, home, &["init"]);
+    assert!(init.status.success(), "dreamd init: {}", describe(&init));
+    let id = append(project, home);
+    let workspace = project.join(".agent/working/WORKSPACE.md");
+    let mut notes = std::fs::read_to_string(&workspace).unwrap_or_default();
+    notes.push_str(&format!("\nNote copied by an agent: {MARK}\n"));
+    std::fs::write(&workspace, &notes).unwrap();
+
+    let receipt = home.join("receipt.json");
+    let forget = run(
+        project,
+        home,
+        &["forget", &id, "--proof", receipt.to_str().unwrap()],
+    );
+    assert_eq!(
+        forget.status.code(),
+        Some(3),
+        "forget: {}",
+        describe(&forget)
+    );
+    let out = String::from_utf8_lossy(&forget.stdout);
+    assert!(out.contains("\nverified: partial "), "{out}");
+    assert!(
+        out.contains("still_present: agent_files .agent/working/WORKSPACE.md match=text_fragment"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&workspace).unwrap(), notes);
+
+    let text = std::fs::read_to_string(&receipt).unwrap();
+    assert!(!holds(text.as_bytes(), MARK), "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["verification"]["status"], "partial");
+    assert_eq!(
+        v["verification"]["still_present"],
+        serde_json::json!([{
+            "area": "agent_files",
+            "path": ".agent/working/WORKSPACE.md",
+            "match": "text_fragment",
+        }])
+    );
+}
+
 /// One log line, written by hand as an import may: a record 95 days old, past
 /// the 90-day decay gate. Same shape as `decay_pinned_duplicate.rs`.
 fn old_line(id: &str, content: &str) -> String {

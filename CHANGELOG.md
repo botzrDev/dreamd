@@ -6,6 +6,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- **`dreamd forget` no longer says `complete_in_store` when a file under `.agent/` holds part of the event's text** (DMD-160). The rescan matched only the whole text, so a working file that kept a piece of the memory, such as a marker or a token an agent copied into its notes, was counted as clear. It now also matches every 16-byte run of the text, raw and JSON-escaped, that holds at least 8 letters or digits and that no other record in the store holds, in every file and every stored index document. A file that holds such a run but not the whole text prints `still_present: <area> <path> match=text_fragment`, the result is `verified: partial` and the command exits 3. Runs another record also holds are left out, so wording the events of a cluster share is not reported, and part of the text copied into another memory is still not found. The receipt stays `forget-receipt/1.2`; `text_fragment` is a new `match` token. See [docs/provenance.md](docs/provenance.md#rescan). Library: `verify::Match::TextFragment`, `verify::FRAGMENT_BYTES`, `verify::FRAGMENT_MIN_ALNUM`.
+
 ## [1.4.6] - 2026-11-30
 
 Audit handover. `dreamd audit export` writes one folder an auditor can check on their own machine with no network: copies of the provenance files, any forget receipts you name, and a manifest signed with your provenance key, checked by `dreamd verify --bundle`. `dreamd holdout` runs a randomized pilot that holds back about half of new lessons for a set time, so `dreamd report` can compare served and held clusters. ed25519-dalek moves to 3.0, clearing RUSTSEC-2026-0620; keys, signatures and every record 1.4.5 signed are unchanged and still verify. New docs: a self-hosted and air-gapped install guide, tested with no network, and a one-page compliance map. Recall is still BM25 × salience. The record schema (`1.0.0`) and the index schema (`index/1.3`) are unchanged, so no store migration or index rebuild is needed.
