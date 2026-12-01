@@ -334,6 +334,11 @@ fn write_remaining(out: &mut impl Write, remaining: &[Remaining]) -> std::io::Re
                 out,
                 "remaining: git_history unchecked (could not read the repository: {unchecked})"
             )?,
+            Remaining::GitReflog { commits, paths } => writeln!(
+                out,
+                "remaining: git_reflog commits={commits} paths={}",
+                paths.join(",")
+            )?,
             Remaining::BranchObject {
                 object,
                 refs,
@@ -364,7 +369,7 @@ fn write_git_note(err: &mut impl Write, id: &EventId, git: &GitScan) -> std::io:
     let GitScan::Scanned(history) = git else {
         return Ok(());
     };
-    if history.commits == 0 {
+    if history.commits == 0 && history.reflog_commits == 0 {
         return Ok(());
     }
     let short = |s: &Option<String>| {
@@ -374,32 +379,65 @@ fn write_git_note(err: &mut impl Write, id: &EventId, git: &GitScan) -> std::io:
             .take(12)
             .collect::<String>()
     };
-    let range = if history.commits == 1 {
-        format!("commit {}", short(&history.first))
-    } else {
-        format!(
-            "{} commits, from {} to {}",
-            history.commits,
+    let reachable = match history.commits {
+        0 => None,
+        1 => Some(format!("commit {}", short(&history.first))),
+        n => Some(format!(
+            "{n} commits, from {} to {}",
             short(&history.first),
             short(&history.last)
-        )
+        )),
+    };
+    let reflog = match history.reflog_commits {
+        0 => None,
+        1 => Some("1 commit only a reflog reaches".to_string()),
+        n => Some(format!("{n} commits only a reflog reaches")),
+    };
+    let range = match (reachable, reflog) {
+        (Some(a), Some(b)) => format!("{a}, and in {b}"),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return Ok(()),
     };
     writeln!(
         err,
         "dreamd: git history still holds {id} in {range}. dreamd does not rewrite git history."
     )?;
-    writeln!(
-        err,
-        "dreamd: to remove it, commit or stash your changes, then run this in {}:",
-        history.workdir.display()
-    )?;
-    writeln!(err, "  {}", copies::rewrite_command(id))?;
-    writeln!(
-        err,
-        "dreamd: that needs git-filter-repo (a separate install). It rewrites every commit id on every \
-         branch, ends with `git reset --hard`, and refuses a repository that is not a fresh clone \
-         unless you add --force."
-    )?;
+    if history.commits == 0 {
+        // Only reflog entries reach it: no commit to rewrite, only entries to
+        // expire and objects to prune.
+        writeln!(
+            err,
+            "dreamd: no branch, tag or HEAD reaches those commits. To remove them, run this in {}:",
+            history.workdir.display()
+        )?;
+        writeln!(err, "  {}", copies::REFLOG_PRUNE_COMMAND)?;
+        writeln!(
+            err,
+            "dreamd: that drops every reflog entry of every ref, older stash entries included, and \
+             deletes every object nothing else names. It cannot be undone."
+        )?;
+    } else {
+        writeln!(
+            err,
+            "dreamd: to remove it, commit or stash your changes, then run this in {}:",
+            history.workdir.display()
+        )?;
+        writeln!(err, "  {}", copies::rewrite_command(id))?;
+        writeln!(
+            err,
+            "dreamd: that needs git-filter-repo (a separate install). It rewrites every commit id on every \
+             branch, ends with `git reset --hard`, and refuses a repository that is not a fresh clone \
+             unless you add --force."
+        )?;
+        if history.reflog_commits > 0 {
+            writeln!(
+                err,
+                "dreamd: it also ends by expiring every reflog and pruning old objects, which removes \
+                 the commits only a reflog reaches."
+            )?;
+        }
+    }
     writeln!(
         err,
         "dreamd: clones, forks and remotes keep their copies until each one rewrites too, and \
@@ -567,6 +605,63 @@ mod tests {
     // 2025-07-03Z; event timestamps match so nothing is aged.
     const NOW_SEC: i64 = 1_751_500_800;
 
+    /// The stderr note for a git scan with `commits` reachable and `reflog`
+    /// reflog-only commits holding the id.
+    fn git_note(commits: usize, reflog: usize) -> String {
+        let history = copies::GitHistory {
+            commits,
+            first: (commits > 0).then(|| "a".repeat(40)),
+            last: (commits > 0).then(|| "b".repeat(40)),
+            reflog_commits: reflog,
+            workdir: PathBuf::from("/p"),
+            ..copies::GitHistory::default()
+        };
+        let mut err = Vec::new();
+        let id = EventId::parse(&evt_id('A')).unwrap();
+        write_git_note(&mut err, &id, &GitScan::Scanned(history)).unwrap();
+        String::from_utf8(err).unwrap()
+    }
+
+    #[test]
+    fn git_note_names_reflog_commits_and_the_command_that_clears_them() {
+        assert_eq!(git_note(0, 0), "");
+
+        let both = git_note(2, 3);
+        assert!(
+            both.contains(&format!(
+                "in 2 commits, from {} to {}, and in 3 commits only a reflog reaches.",
+                "a".repeat(12),
+                "b".repeat(12)
+            )),
+            "{both}"
+        );
+        assert!(both.contains("git filter-repo"), "{both}");
+        assert!(
+            both.contains("removes the commits only a reflog reaches"),
+            "{both}"
+        );
+        assert!(!both.contains(copies::REFLOG_PRUNE_COMMAND), "{both}");
+
+        let reachable = git_note(1, 0);
+        assert!(reachable.contains("git filter-repo"), "{reachable}");
+        assert!(!reachable.contains("reflog"), "{reachable}");
+
+        let reflog_only = git_note(0, 1);
+        assert!(
+            reflog_only.contains("in 1 commit only a reflog reaches."),
+            "{reflog_only}"
+        );
+        assert!(
+            reflog_only.contains(copies::REFLOG_PRUNE_COMMAND),
+            "{reflog_only}"
+        );
+        assert!(
+            reflog_only.contains("It cannot be undone."),
+            "{reflog_only}"
+        );
+        assert!(!reflog_only.contains("git filter-repo"), "{reflog_only}");
+    }
+
     fn evt_id(suffix: char) -> String {
         format!("evt_01ARZ3NDEKTSV4RRFFQ69G5FA{suffix}")
     }
@@ -680,7 +775,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar\n\
              verified: complete_in_store files=3 index_documents=none text=too_short\n\
-             not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
         assert_eq!(ids(&jsonl), vec![evt_id('B')]);
         assert!(!root.wal_path().exists());
@@ -718,7 +813,7 @@ mod tests {
             format!(
                 "removed=true lesson=untouched proof={}\ncleared: live_log recurrence_sidecar\n\
                  verified: complete_in_store files=5 index_documents=none text=too_short\n\
-                 not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n",
+                 not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n",
                 proof.display()
             )
         );
@@ -839,7 +934,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar\n\
              verified: complete_in_store files=3 index_documents=none text=too_short\n\
-             not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
         assert_eq!(ids(&jsonl), vec![evt_id('B')]);
         assert_ne!(
@@ -892,7 +987,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar index\n\
              verified: complete_in_store files=18 index_documents=1 text=checked\n\
-             not_checked: git_history_contents git_commit_messages git_reflogs_and_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
 
         assert!(!hits(&root).contains(&evt_id('A')));

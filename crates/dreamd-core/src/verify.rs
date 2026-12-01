@@ -82,7 +82,7 @@ pub const FRAGMENT_MIN_ALNUM: usize = FRAGMENT_BYTES / 2;
 pub const NOT_CHECKED: &[&str] = &[
     "git_history_contents",
     "git_commit_messages",
-    "git_reflogs_and_unreachable_objects",
+    "git_unreachable_objects",
     "git_remotes_and_clones",
     "mcp_client_transcripts",
     "llm_providers",

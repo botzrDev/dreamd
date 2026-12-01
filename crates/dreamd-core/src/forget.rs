@@ -401,6 +401,10 @@ pub enum Remaining {
     /// The git repository could not be read, so git history was not checked.
     #[serde(rename = "git_history")]
     GitUnchecked { unchecked: String },
+    /// Commits that only a reflog entry reaches, not `HEAD` or any ref, whose
+    /// dreamd files hold the id (DMD-116). Git keeps them until the entry
+    /// expires and `git gc` prunes them.
+    GitReflog { commits: usize, paths: Vec<String> },
     /// A branch object the forget could not rewrite.
     BranchObject {
         object: String,
@@ -458,6 +462,14 @@ impl ForgetOutcome {
                 unchecked: e.clone(),
             }),
             GitScan::Scanned(_) | GitScan::NoRepo => {}
+        }
+        if let GitScan::Scanned(history) = git {
+            if history.reflog_commits > 0 {
+                remaining.push(Remaining::GitReflog {
+                    commits: history.reflog_commits,
+                    paths: history.reflog_paths.clone(),
+                });
+            }
         }
         for obj in &report.left.objects {
             remaining.push(Remaining::BranchObject {
@@ -990,6 +1002,8 @@ mod tests {
             first: Some("1".repeat(40)),
             last: Some("2".repeat(40)),
             paths: vec![".agent/episodic/AGENT_LEARNINGS.jsonl".to_string()],
+            reflog_commits: 1,
+            reflog_paths: vec![".agent/semantic/LESSONS.md".to_string()],
             workdir: std::path::PathBuf::from("/home/someone/project"),
         });
         let outcome = ForgetOutcome::new(&root, &report, IndexOutcome::Cleared, &git);
@@ -1015,6 +1029,10 @@ mod tests {
                 "first": "1".repeat(40),
                 "last": "2".repeat(40),
                 "paths": [".agent/episodic/AGENT_LEARNINGS.jsonl"],
+            }, {
+                "place": "git_reflog",
+                "commits": 1,
+                "paths": [".agent/semantic/LESSONS.md"],
             }])
         );
     }

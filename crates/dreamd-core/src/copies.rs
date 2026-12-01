@@ -435,7 +435,7 @@ pub enum GitScan {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitHistory {
     /// Commits reachable from `HEAD` or any ref (branches, tags, remote
-    /// branches) whose episodic log or `LESSONS.md` holds the id.
+    /// branches, the stash) whose episodic log or `LESSONS.md` holds the id.
     pub commits: usize,
     /// The oldest of them (a parent comes before its children), full hex id.
     pub first: Option<String>,
@@ -443,6 +443,13 @@ pub struct GitHistory {
     pub last: Option<String>,
     /// The repository paths that hold the id in at least one of them.
     pub paths: Vec<String>,
+    /// Commits that only a reflog entry reaches, not `HEAD` or any ref, whose
+    /// dreamd files hold the id: left by a reset, a rebase, an amend or a
+    /// dropped stash entry. Git keeps them until the reflog entry expires and
+    /// `git gc` prunes them.
+    pub reflog_commits: usize,
+    /// The repository paths that hold the id in at least one of them.
+    pub reflog_paths: Vec<String>,
     /// The repository's working directory, where a rewrite would run. Not
     /// written to the receipt.
     pub workdir: PathBuf,
@@ -459,14 +466,63 @@ fn repo_path(base: &Path, path: &Path) -> String {
 
 /// Read the project's git repository for commits whose
 /// `.agent/episodic/AGENT_LEARNINGS.jsonl` or `.agent/semantic/LESSONS.md`
-/// holds `id`. Walks every commit reachable from `HEAD` and from every ref.
-/// Reads only. Reflogs and unreachable objects are not walked.
+/// holds `id`. Walks every commit reachable from `HEAD` and from every ref,
+/// then every commit that only an entry of the reflog of `HEAD` or of a ref
+/// reaches (DMD-116). Reads only. Unreachable objects that no reflog names
+/// are not looked for: finding them means reading every object in the
+/// repository.
 pub fn git_history(agent_root: &AgentRoot, id: &EventId) -> GitScan {
     match scan_git(agent_root, id) {
         Ok(Some(history)) => GitScan::Scanned(history),
         Ok(None) => GitScan::NoRepo,
         Err(e) => GitScan::Failed(e),
     }
+}
+
+/// Reads commits' dreamd files for one id, remembering each blob's answer.
+struct BlobCheck<'a> {
+    repo: &'a git2::Repository,
+    rels: &'a [String],
+    needle: &'a [u8],
+    blobs: HashMap<git2::Oid, bool>,
+}
+
+impl BlobCheck<'_> {
+    /// Whether a dreamd file of `commit` holds the id. Sets `seen[i]` for each
+    /// path `rels[i]` that does.
+    fn commit_holds(&mut self, commit: git2::Oid, seen: &mut [bool]) -> Result<bool, String> {
+        let commit = self.repo.find_commit(commit).map_err(|e| e.to_string())?;
+        let tree = commit.tree().map_err(|e| e.to_string())?;
+        let mut held = false;
+        for (i, rel) in self.rels.iter().enumerate() {
+            let entry = match tree.get_path(Path::new(rel)) {
+                Ok(entry) => entry,
+                Err(e) if e.code() == git2::ErrorCode::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            let blob = entry.id();
+            let (repo, needle) = (self.repo, self.needle);
+            let blob_holds = *self.blobs.entry(blob).or_insert_with(|| {
+                repo.find_blob(blob)
+                    .map(|b| holds(b.content(), needle))
+                    .unwrap_or(false)
+            });
+            if blob_holds {
+                held = true;
+                seen[i] = true;
+            }
+        }
+        Ok(held)
+    }
+}
+
+/// The entries of `rels` whose flag in `seen` is set.
+fn seen_paths(rels: &[String], seen: &[bool]) -> Vec<String> {
+    rels.iter()
+        .zip(seen)
+        .filter(|(_, seen)| **seen)
+        .map(|(rel, _)| rel.clone())
+        .collect()
 }
 
 fn scan_git(agent_root: &AgentRoot, id: &EventId) -> Result<Option<GitHistory>, String> {
@@ -489,10 +545,14 @@ fn scan_git(agent_root: &AgentRoot, id: &EventId) -> Result<Option<GitHistory>, 
     // resolution and can tie.
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME | git2::Sort::REVERSE)
         .map_err(git)?;
+    // The commits `HEAD` and the refs name, and the names whose reflogs are
+    // read after.
+    let mut tips: Vec<git2::Oid> = Vec::new();
+    let mut names: Vec<String> = vec!["HEAD".to_string()];
     match repo.head() {
         Ok(head) => {
             if let Ok(commit) = head.peel_to_commit() {
-                walk.push(commit.id()).map_err(git)?;
+                tips.push(commit.id());
             }
         }
         Err(e)
@@ -504,14 +564,24 @@ fn scan_git(agent_root: &AgentRoot, id: &EventId) -> Result<Option<GitHistory>, 
     }
     for reference in repo.references().map_err(git)? {
         let reference = reference.map_err(git)?;
+        if let Ok(name) = reference.name() {
+            names.push(name.to_string());
+        }
         if let Ok(commit) = reference.peel_to_commit() {
-            walk.push(commit.id()).map_err(git)?;
+            tips.push(commit.id());
         }
     }
+    for tip in &tips {
+        walk.push(*tip).map_err(git)?;
+    }
 
-    let needle = id.as_str().as_bytes();
-    let mut blobs: HashMap<git2::Oid, bool> = HashMap::new();
-    let mut seen_paths = vec![false; rels.len()];
+    let mut check = BlobCheck {
+        repo,
+        rels: &rels,
+        needle: id.as_str().as_bytes(),
+        blobs: HashMap::new(),
+    };
+    let mut seen = vec![false; rels.len()];
     let mut history = GitHistory {
         workdir: view.workdir.clone(),
         ..GitHistory::default()
@@ -520,27 +590,7 @@ fn scan_git(agent_root: &AgentRoot, id: &EventId) -> Result<Option<GitHistory>, 
     let mut last: Option<git2::Oid> = None;
     for oid in walk {
         let oid = oid.map_err(git)?;
-        let commit = repo.find_commit(oid).map_err(git)?;
-        let tree = commit.tree().map_err(git)?;
-        let mut held = false;
-        for (i, rel) in rels.iter().enumerate() {
-            let entry = match tree.get_path(Path::new(rel)) {
-                Ok(entry) => entry,
-                Err(e) if e.code() == git2::ErrorCode::NotFound => continue,
-                Err(e) => return Err(e.to_string()),
-            };
-            let blob = entry.id();
-            let blob_holds = *blobs.entry(blob).or_insert_with(|| {
-                repo.find_blob(blob)
-                    .map(|b| holds(b.content(), needle))
-                    .unwrap_or(false)
-            });
-            if blob_holds {
-                held = true;
-                seen_paths[i] = true;
-            }
-        }
-        if held {
+        if check.commit_holds(oid, &mut seen)? {
             history.commits += 1;
             first.get_or_insert(oid);
             last = Some(oid);
@@ -548,14 +598,51 @@ fn scan_git(agent_root: &AgentRoot, id: &EventId) -> Result<Option<GitHistory>, 
     }
     history.first = first.map(|oid| oid.to_string());
     history.last = last.map(|oid| oid.to_string());
-    history.paths = rels
-        .into_iter()
-        .zip(seen_paths)
-        .filter(|(_, seen)| *seen)
-        .map(|(rel, _)| rel)
-        .collect();
+    history.paths = seen_paths(&rels, &seen);
+
+    // Then the commits only a reflog entry reaches: every old and new value
+    // of every entry, with everything `HEAD` and the refs reach hidden. The
+    // stash's older entries are entries of the `refs/stash` reflog. A deleted
+    // branch's reflog is deleted with it, so its commits are unreachable
+    // objects, which this does not look for.
+    let mut reflog_walk = repo.revwalk().map_err(git)?;
+    for tip in &tips {
+        reflog_walk.hide(*tip).map_err(git)?;
+    }
+    let mut pushed: HashSet<git2::Oid> = HashSet::new();
+    for name in &names {
+        let reflog = match repo.reflog(name) {
+            Ok(reflog) => reflog,
+            Err(e) if e.code() == git2::ErrorCode::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        for entry in reflog.iter() {
+            for oid in [entry.id_old(), entry.id_new()] {
+                // A zero id is a ref's creation or deletion; an id whose
+                // commit git already pruned holds nothing.
+                if oid.is_zero() || pushed.contains(&oid) || repo.find_commit(oid).is_err() {
+                    continue;
+                }
+                reflog_walk.push(oid).map_err(git)?;
+                pushed.insert(oid);
+            }
+        }
+    }
+    let mut reflog_seen = vec![false; rels.len()];
+    for oid in reflog_walk {
+        let oid = oid.map_err(git)?;
+        if check.commit_holds(oid, &mut reflog_seen)? {
+            history.reflog_commits += 1;
+        }
+    }
+    history.reflog_paths = seen_paths(&rels, &reflog_seen);
     Ok(Some(history))
 }
+
+/// The commands that drop every reflog entry and prune every object nothing
+/// names, for a POSIX shell: what removes commits that only a reflog reaches
+/// (DMD-116). dreamd never runs them.
+pub const REFLOG_PRUNE_COMMAND: &str = "git reflog expire --expire=now --all && git gc --prune=now";
 
 /// A `git filter-repo` command that removes `id` from every commit in the
 /// repository, for a POSIX shell. dreamd never runs it.

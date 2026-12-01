@@ -750,3 +750,90 @@ fn an_event_in_the_decay_archive_is_forgotten_there() {
         assert_eq!(holders, Vec::<PathBuf>::new(), "{id} left under .agent/");
     }
 }
+
+/// DMD-116: a commit that only a reflog entry reaches still holds the event.
+/// `git reset --soft HEAD~1` leaves the commit made after the append reachable
+/// from `HEAD`'s reflog only, and the event in the live log. The forget
+/// counts that commit apart, under `git_reflog`, prints the reflog prune
+/// command, and once that command runs a dry run finds no git copy.
+#[test]
+fn a_commit_only_a_reflog_reaches_is_counted() {
+    let project = tempfile::tempdir().expect("project tempdir");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let (project, home) = (project.path(), home.path());
+
+    git(project, home, &["init", "-q"]);
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"forget_reflog\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    let init = run(project, home, &["init"]);
+    assert!(init.status.success(), "dreamd init: {}", describe(&init));
+    commit(project, home, "init");
+    let id = append(project, home);
+    commit(project, home, "append");
+    let held = git(project, home, &["rev-parse", "HEAD"]);
+    assert_eq!(commits_holding(project, home, &id), vec![held.trim()]);
+
+    // Move HEAD back over the commit. Nothing reaches it but the reflog.
+    git(project, home, &["reset", "-q", "--soft", "HEAD~1"]);
+    assert_eq!(commits_holding(project, home, &id), Vec::<String>::new());
+
+    let receipt = home.join("receipt.json");
+    let forget = run(
+        project,
+        home,
+        &["forget", &id, "--proof", receipt.to_str().unwrap()],
+    );
+    assert!(forget.status.success(), "forget: {}", describe(&forget));
+    let out = String::from_utf8_lossy(&forget.stdout);
+    let err = String::from_utf8_lossy(&forget.stderr);
+    assert!(out.starts_with("removed=true "), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l
+                == "remaining: git_reflog commits=1 paths=.agent/episodic/AGENT_LEARNINGS.jsonl"),
+        "{out}"
+    );
+    assert!(!out.contains("remaining: git_history"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("not_checked: ") && l.contains(" git_unreachable_objects ")),
+        "{out}"
+    );
+    assert!(err.contains("in 1 commit only a reflog reaches"), "{err}");
+    assert!(
+        err.contains("git reflog expire --expire=now --all && git gc --prune=now"),
+        "{err}"
+    );
+    assert!(!err.contains("git filter-repo"), "{err}");
+
+    let text = std::fs::read_to_string(&receipt).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["remaining"],
+        serde_json::json!([{
+            "place": "git_reflog",
+            "commits": 1,
+            "paths": [".agent/episodic/AGENT_LEARNINGS.jsonl"],
+        }])
+    );
+    assert!(v["verification"]["not_checked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "git_unreachable_objects"));
+
+    // Run the printed command; then no git copy is left to count.
+    git(
+        project,
+        home,
+        &["reflog", "expire", "--expire=now", "--all"],
+    );
+    git(project, home, &["gc", "-q", "--prune=now"]);
+    let dry = run(project, home, &["forget", &id, "--dry-run"]);
+    assert!(dry.status.success(), "dry run: {}", describe(&dry));
+    let dry_out = String::from_utf8_lossy(&dry.stdout);
+    assert!(!dry_out.contains("remaining: git_"), "{dry_out}");
+}
