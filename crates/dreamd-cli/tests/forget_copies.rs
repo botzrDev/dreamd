@@ -837,3 +837,94 @@ fn a_commit_only_a_reflog_reaches_is_counted() {
     let dry_out = String::from_utf8_lossy(&dry.stdout);
     assert!(!dry_out.contains("remaining: git_"), "{dry_out}");
 }
+
+/// DMD-110: a daemon log line that holds the forgotten id is reported under
+/// `remaining` as `daemon_log`, in the output, the stderr note and the
+/// receipt, and the log and its rotated copy are left byte for byte as they
+/// were. dreamd never edits the log.
+#[test]
+fn a_daemon_log_line_holding_the_id_is_reported_and_left_in_place() {
+    let project = tempfile::tempdir().expect("project tempdir");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let (project, home) = (project.path(), home.path());
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"forget_log\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    let init = run(project, home, &["init"]);
+    assert!(init.status.success(), "dreamd init: {}", describe(&init));
+    let id = append(project, home);
+
+    // The warning a cycle writes when a lesson's exemplar is missing, and an
+    // older line in the rotated copy.
+    let agent = home.join(".agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    let log = agent.join("dreamd.log");
+    let rotated = agent.join("dreamd.log.1");
+    let log_bytes = format!(
+        "{{\"level\":\"INFO\",\"fields\":{{\"message\":\"serving\"}}}}\n\
+         {{\"level\":\"WARN\",\"fields\":{{\"message\":\"lesson exemplar missing\",\"lesson_id\":\"{id}\"}}}}\n"
+    );
+    let rotated_bytes = format!("{{\"level\":\"WARN\",\"fields\":{{\"lesson_id\":\"{id}\"}}}}\n");
+    std::fs::write(&log, &log_bytes).unwrap();
+    std::fs::write(&rotated, &rotated_bytes).unwrap();
+
+    // The dry run lists it.
+    let dry = run(project, home, &["forget", &id, "--dry-run"]);
+    assert!(dry.status.success(), "dry run: {}", describe(&dry));
+    let dry_out = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        dry_out.contains("remaining: daemon_log ~/.agent/dreamd.log lines=1\n"),
+        "{dry_out}"
+    );
+
+    let receipt = project.join("receipt.json");
+    let forget = run(
+        project,
+        home,
+        &["forget", &id, "--proof", receipt.to_str().unwrap()],
+    );
+    assert!(forget.status.success(), "forget: {}", describe(&forget));
+    let out = String::from_utf8_lossy(&forget.stdout);
+    let err = String::from_utf8_lossy(&forget.stderr);
+    assert!(out.starts_with("removed=true "), "{out}");
+    assert!(
+        out.contains(
+            "remaining: daemon_log ~/.agent/dreamd.log lines=1\n\
+             remaining: daemon_log ~/.agent/dreamd.log.1 lines=1\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        err.contains(&format!(
+            "dreamd: the daemon log still holds {id} in ~/.agent/dreamd.log and ~/.agent/dreamd.log.1."
+        )),
+        "{err}"
+    );
+    assert!(err.contains("stop the daemon"), "{err}");
+
+    let v: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    assert_eq!(v["schema_version"], "forget-receipt/1.2");
+    let logs: Vec<&Value> = v["remaining"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["place"] == "daemon_log")
+        .collect();
+    assert_eq!(
+        logs,
+        vec![
+            &serde_json::json!({"place": "daemon_log", "file": "~/.agent/dreamd.log", "lines": 1}),
+            &serde_json::json!({"place": "daemon_log", "file": "~/.agent/dreamd.log.1", "lines": 1}),
+        ]
+    );
+    assert!(
+        !v.to_string().contains(&home.display().to_string()),
+        "the receipt names the log under ~, not the home path: {v}"
+    );
+
+    // Left in place.
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), log_bytes);
+    assert_eq!(std::fs::read_to_string(&rotated).unwrap(), rotated_bytes);
+}

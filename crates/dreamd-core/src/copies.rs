@@ -29,6 +29,9 @@
 //! [`git_history`] reads the project's git repository, if any, for commits
 //! whose dreamd files hold the event. dreamd never rewrites git history;
 //! [`rewrite_command`] is the command a user can run.
+//!
+//! [`daemon_log`] reads the daemon log and its rotated copy for lines that
+//! hold the event's id (DMD-110). dreamd never edits the log.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -660,6 +663,82 @@ pub fn rewrite_command(id: &EventId) -> String {
     )
 }
 
+/// One daemon log file that holds an event id (DMD-110).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonLogHit {
+    /// The file as the receipt names it: `~/…` when it is under the home
+    /// directory, else the full path.
+    pub file: String,
+    /// How many of its lines hold the id. 0 when `unreadable` is set.
+    pub lines: usize,
+    /// Why the file could not be read, when it exists and could not be.
+    pub unreadable: Option<String>,
+}
+
+/// Read the daemon log `log` and its rotated copy `<log>.1` for lines that
+/// hold `id` (DMD-110). Reads only: the log is the daemon's file, shared by
+/// every project the daemon serves, and dreamd never edits it.
+///
+/// A missing file is skipped. A file that holds no line with the id is not
+/// listed. The match is on the id only: at `DREAMD_LOG=debug` or `trace` the
+/// log can also hold the event's text, which this does not look for.
+pub fn daemon_log(log: &Path, home: Option<&Path>, id: &EventId) -> Vec<DaemonLogHit> {
+    let mut rotated = log.as_os_str().to_owned();
+    rotated.push(".1");
+    [log.to_path_buf(), PathBuf::from(rotated)]
+        .into_iter()
+        .filter_map(|path| {
+            let file = display_under_home(&path, home);
+            match lines_holding(&path, id.as_str().as_bytes()) {
+                Ok(0) => None,
+                Ok(lines) => Some(DaemonLogHit {
+                    file,
+                    lines,
+                    unreadable: None,
+                }),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => Some(DaemonLogHit {
+                    file,
+                    lines: 0,
+                    unreadable: Some(e.to_string()),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// How many lines of `path` hold `needle`, read one line at a time.
+fn lines_holding(path: &Path, needle: &[u8]) -> io::Result<usize> {
+    use std::io::BufRead;
+    let mut reader = io::BufReader::new(fs::File::open(path)?);
+    let mut line = Vec::new();
+    let mut count = 0;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(count);
+        }
+        if holds(&line, needle) {
+            count += 1;
+        }
+    }
+}
+
+/// `path` as `~/<rest>` when it is under `home`, else as written.
+fn display_under_home(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => {
+            let rest = rest
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("~/{rest}")
+        }
+        None => path.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -932,5 +1011,46 @@ mod tests {
         assert!(cmd.ends_with('\''));
         assert_eq!(cmd.matches('\'').count(), 2, "one single-quoted argument");
         assert!(cmd.contains(A));
+    }
+
+    /// DMD-110: the log and its `.1` are read for the id, a missing or clean
+    /// file is not listed, and a path under home is named with `~/`.
+    #[test]
+    fn daemon_log_counts_lines_holding_the_id_in_the_log_and_its_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let agent = home.join(".agent");
+        fs::create_dir_all(&agent).unwrap();
+        let id = EventId::parse(A).unwrap();
+        let log = agent.join("dreamd.log");
+        fs::write(
+            &log,
+            format!(
+                "{{\"level\":\"WARN\",\"lesson_id\":\"{A}\"}}\n{{\"level\":\"INFO\"}}\n{{\"id\":\"{A}\"}}"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            daemon_log(&log, Some(home), &id),
+            vec![DaemonLogHit {
+                file: "~/.agent/dreamd.log".to_string(),
+                lines: 2,
+                unreadable: None,
+            }]
+        );
+
+        // The rotated copy is read too; a log without the id is not listed.
+        fs::write(&log, "{\"level\":\"INFO\"}\n").unwrap();
+        fs::write(agent.join("dreamd.log.1"), format!("{A}\n")).unwrap();
+        let hits = daemon_log(&log, None, &id);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].lines, 1);
+        assert_eq!(
+            hits[0].file,
+            agent.join("dreamd.log.1").display().to_string()
+        );
+
+        // No log at all.
+        assert!(daemon_log(&home.join("none.log"), Some(home), &id).is_empty());
     }
 }
