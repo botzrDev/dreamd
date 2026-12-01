@@ -6,6 +6,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- **`dreamd forget` now counts the git commits that only a reflog reaches** (DMD-116). After the commits `HEAD` and every ref reach, the git scan reads the reflog of `HEAD` and of every ref, older stash entries included, and counts the commits only those entries reach whose dreamd files hold the event: a commit left by `git reset`, a rebase, an amend, or a dropped stash entry. Before, they were not counted, so `remaining: git_history` could say nothing while git still kept a copy. They are reported apart, as `remaining: git_reflog commits=N paths=…` on stdout and a `git_reflog` entry in the receipt's `remaining`. When only reflog entries reach the event, the stderr note prints `git reflog expire --expire=now --all && git gc --prune=now` with a warning instead of the `git filter-repo` command, which already ends by expiring reflogs and pruning. dreamd still runs neither. Unreachable objects that no reflog names are still not looked for (that needs a read of every object); the receipt's `not_checked` token `git_reflogs_and_unreachable_objects` becomes `git_unreachable_objects`. The receipt stays `forget-receipt/1.2`. See [docs/provenance.md](docs/provenance.md#git-history).
+
 ## [1.4.6] - 2026-11-30
 
 Audit handover. `dreamd audit export` writes one folder an auditor can check on their own machine with no network: copies of the provenance files, any forget receipts you name, and a manifest signed with your provenance key, checked by `dreamd verify --bundle`. `dreamd holdout` runs a randomized pilot that holds back about half of new lessons for a set time, so `dreamd report` can compare served and held clusters. ed25519-dalek moves to 3.0, clearing RUSTSEC-2026-0620; keys, signatures and every record 1.4.5 signed are unchanged and still verify. New docs: a self-hosted and air-gapped install guide, tested with no network, and a one-page compliance map. Recall is still BM25 × salience. The record schema (`1.0.0`) and the index schema (`index/1.3`) are unchanged, so no store migration or index rebuild is needed.

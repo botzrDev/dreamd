@@ -59,7 +59,7 @@ pub const MIN_TEXT_BYTES: usize = 16;
 pub const NOT_CHECKED: &[&str] = &[
     "git_history_contents",
     "git_commit_messages",
-    "git_reflogs_and_unreachable_objects",
+    "git_unreachable_objects",
     "git_remotes_and_clones",
     "mcp_client_transcripts",
     "llm_providers",
