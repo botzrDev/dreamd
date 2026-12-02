@@ -57,6 +57,11 @@ pub enum SnapshotError {
     Serialize(#[from] serde_json::Error),
     #[error("timestamp {0} is out of range")]
     InvalidTimestamp(i64),
+    #[error(
+        "autosnap names for {0} are all taken ({0} and -02 to -{max:02}); wait a second and retry",
+        max = AUTOSNAP_MAX_SUFFIX
+    )]
+    AutosnapNamesTaken(String),
     #[error("invalid branch name {0:?}: expected [a-z0-9][a-z0-9._-]{{0,63}} with no `..`")]
     InvalidName(String),
     #[error("branch {0:?} already exists")]
@@ -240,13 +245,37 @@ fn write_object(
 }
 
 /// `snap-` + `YYYYMMDDThhmmssZ` lowercased, e.g. `snap-20260929t140300z`.
+/// The first autosnap of a second takes this name; a later one in the same
+/// second takes [`autosnap_ref_name_at`] with a suffix.
 pub fn autosnap_ref_name(now_sec: i64) -> Result<String, SnapshotError> {
+    autosnap_ref_name_at(now_sec, 1)
+}
+
+/// The highest collision suffix one second can take: `-02` to `-99` (DMD-112).
+pub const AUTOSNAP_MAX_SUFFIX: u32 = 99;
+
+/// The `n`th autosnap name of second `now_sec`: [`autosnap_ref_name`] for
+/// `n = 1`, and that name + `-NN` (two digits, `02` to
+/// [`AUTOSNAP_MAX_SUFFIX`]) for a later autosnap in the same second. The
+/// suffix sorts after the plain name and before the next second's name, so
+/// name order stays time order ([`crate::retention::plan_ref_prune`]).
+pub fn autosnap_ref_name_at(now_sec: i64, n: u32) -> Result<String, SnapshotError> {
     let ts = chrono::DateTime::from_timestamp(now_sec, 0)
         .ok_or(SnapshotError::InvalidTimestamp(now_sec))?;
-    Ok(format!(
+    let base = format!(
         "{AUTOSNAP_REF_PREFIX}{}",
         ts.format("%Y%m%dT%H%M%SZ").to_string().to_ascii_lowercase()
-    ))
+    );
+    Ok(if n <= 1 {
+        base
+    } else {
+        format!("{base}-{n:02}")
+    })
+}
+
+/// Line 1 of a ref body: the object id it names.
+fn ref_body_id(body: &[u8]) -> Option<&[u8]> {
+    body.split(|&b| b == b'\n').next()
 }
 
 /// A ref's two lines: the object id, then the UTC time it was taken.
@@ -266,43 +295,108 @@ fn write_ref(refs_dir: &Path, name: &str, id: &str, now_sec: i64) -> Result<(), 
     fs::rename(&tmp, &dest).map_err(io_err(&dest))
 }
 
+/// Point a free autosnap name of second `now_sec` at `id` and return the
+/// name. Never replaces a ref (DMD-112): the temp file is hard-linked to the
+/// name, which fails on an existing name, so two writers racing for one name
+/// both keep a ref. A name that already names `id` is returned as it is,
+/// since no object loses its ref. Where the filesystem cannot hard-link, the
+/// name is checked and then renamed to, which only a concurrent writer can
+/// race.
+fn write_autosnap_ref(refs_dir: &Path, id: &str, now_sec: i64) -> Result<String, SnapshotError> {
+    let body = ref_body(id, now_sec)?;
+    fs::create_dir_all(refs_dir).map_err(io_err(refs_dir))?;
+    let base = autosnap_ref_name(now_sec)?;
+    // Leading dot: the temp name cannot match the ref-name grammar.
+    let tmp = refs_dir.join(format!(".{base}.tmp"));
+    fs::write(&tmp, &body).map_err(io_err(&tmp))?;
+    let result = (|| {
+        for n in 1..=AUTOSNAP_MAX_SUFFIX {
+            let name = autosnap_ref_name_at(now_sec, n)?;
+            let dest = refs_dir.join(&name);
+            match fs::read(&dest) {
+                Ok(existing) if ref_body_id(&existing) == Some(id.as_bytes()) => return Ok(name),
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(&dest)(e)),
+            }
+            match fs::hard_link(&tmp, &dest) {
+                Ok(()) => return Ok(name),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(_) => {
+                    fs::rename(&tmp, &dest).map_err(io_err(&dest))?;
+                    return Ok(name);
+                }
+            }
+        }
+        Err(SnapshotError::AutosnapNamesTaken(base.clone()))
+    })();
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
 /// Snapshot the four live memory files into a content-addressed object and
 /// point `refs/snap-<now>` at it. Returns the object id.
 ///
 /// `now_sec` is the caller's clock; this function never reads the wall clock.
-/// A same-second ref is overwritten; the earlier object stays on disk.
+/// A ref is never replaced (DMD-112): a later autosnap in the same second
+/// takes `snap-<now>-02`, then `-03`, and so on, unless a ref of that second
+/// already names the same object.
 pub fn create_autosnap(agent_root: &AgentRoot, now_sec: i64) -> Result<String, SnapshotError> {
-    let name = autosnap_ref_name(now_sec)?;
+    create_autosnap_named(agent_root, now_sec).map(|(id, _)| id)
+}
+
+/// [`create_autosnap`], returning the object id and the ref name it took.
+pub fn create_autosnap_named(
+    agent_root: &AgentRoot,
+    now_sec: i64,
+) -> Result<(String, String), SnapshotError> {
     let files = read_live(agent_root);
     let entries: Vec<ManifestFile> = files.iter().map(|(m, _)| m.clone()).collect();
     let manifest = manifest_bytes(&entries)?;
     let id = sha256_hex(&manifest);
 
     write_object(&agent_root.branches_objects_dir(), &id, &files, &manifest)?;
-    write_ref(&agent_root.branches_refs_dir(), &name, &id, now_sec)?;
-    Ok(id)
+    let name = write_autosnap_ref(&agent_root.branches_refs_dir(), &id, now_sec)?;
+    Ok((id, name))
 }
 
 /// [`create_autosnap`] for a dream cycle: the object is written directly, and
 /// the ref is staged, so it lands with the cycle's other outputs when the redo
-/// WAL commits. Returns the object id.
+/// WAL commits. Returns the object id and the ref name, which
+/// [`crate::retention::plan_ref_prune`] keeps.
 ///
-/// The object is content-addressed, so a cycle that never commits leaves at
-/// most an object no ref names.
-pub fn stage_autosnap(stage: &mut Stage, now_sec: i64) -> Result<String, SnapshotError> {
+/// The name is the first autosnap name of `now_sec` that is free, read
+/// through the stage, or that already names this object (DMD-112), so the
+/// commit never replaces a ref. The object is content-addressed, so a cycle
+/// that never commits leaves at most an object no ref names.
+pub fn stage_autosnap(stage: &mut Stage, now_sec: i64) -> Result<(String, String), SnapshotError> {
     let agent_root = stage.agent_root().clone();
-    let name = autosnap_ref_name(now_sec)?;
     let files = read_live(&agent_root);
     let entries: Vec<ManifestFile> = files.iter().map(|(m, _)| m.clone()).collect();
     let manifest = manifest_bytes(&entries)?;
     let id = sha256_hex(&manifest);
 
     write_object(&agent_root.branches_objects_dir(), &id, &files, &manifest)?;
-    let ref_path = agent_root.branches_refs_dir().join(&name);
-    stage
-        .put(&ref_path, ref_body(&id, now_sec)?.as_bytes())
-        .map_err(io_err(&ref_path))?;
-    Ok(id)
+    let refs_dir = agent_root.branches_refs_dir();
+    for n in 1..=AUTOSNAP_MAX_SUFFIX {
+        let name = autosnap_ref_name_at(now_sec, n)?;
+        let ref_path = refs_dir.join(&name);
+        match stage.read(&ref_path).map_err(io_err(&ref_path))? {
+            Some(existing) if ref_body_id(&existing) == Some(id.as_bytes()) => {
+                return Ok((id, name))
+            }
+            Some(_) => continue,
+            None => {
+                stage
+                    .put(&ref_path, ref_body(&id, now_sec)?.as_bytes())
+                    .map_err(io_err(&ref_path))?;
+                return Ok((id, name));
+            }
+        }
+    }
+    Err(SnapshotError::AutosnapNamesTaken(autosnap_ref_name(
+        now_sec,
+    )?))
 }
 
 /// Every complete object id under `objects/`, sorted. A missing directory is
@@ -791,6 +885,127 @@ mod tests {
                 fs::metadata(&a).unwrap().ino()
             );
         }
+    }
+
+    /// The ids every `snap-*` ref names, by name.
+    fn snap_refs(root: &AgentRoot) -> Vec<(String, String)> {
+        let mut refs: Vec<_> = fs::read_dir(root.branches_refs_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(AUTOSNAP_REF_PREFIX))
+            .map(|n| {
+                let body = fs::read_to_string(root.branches_refs_dir().join(&n)).unwrap();
+                (n, body.lines().next().unwrap().to_string())
+            })
+            .collect();
+        refs.sort();
+        refs
+    }
+
+    /// DMD-112: a second autosnap in the same second, over other bytes, takes
+    /// a suffixed name, so both objects keep a ref; a third takes `-03`.
+    #[test]
+    fn same_second_autosnaps_keep_every_object_named() {
+        let (_dir, root) = scaffold(b"{\"x\":1}\n", None);
+        let (a, name_a) = create_autosnap_named(&root, NOW_SEC).unwrap();
+        fs::write(root.episodic_jsonl(), b"{\"x\":1}\n{\"x\":2}\n").unwrap();
+        let (b, name_b) = create_autosnap_named(&root, NOW_SEC).unwrap();
+        fs::write(root.episodic_jsonl(), b"{\"x\":3}\n").unwrap();
+        let (c, name_c) = create_autosnap_named(&root, NOW_SEC).unwrap();
+
+        assert_eq!(name_a, "snap-20260929t140300z");
+        assert_eq!(name_b, "snap-20260929t140300z-02");
+        assert_eq!(name_c, "snap-20260929t140300z-03");
+        assert_eq!(
+            snap_refs(&root),
+            [
+                (name_a, a.clone()),
+                (name_b, b.clone()),
+                (name_c, c.clone())
+            ]
+        );
+        let body =
+            fs::read_to_string(root.branches_refs_dir().join("snap-20260929t140300z-02")).unwrap();
+        assert_eq!(body, format!("{b}\n2026-09-29T14:03:00Z\n"));
+        // The next second's plain name sorts after every suffix of this one.
+        let next = autosnap_ref_name(NOW_SEC + 1).unwrap();
+        assert!(autosnap_ref_name_at(NOW_SEC, AUTOSNAP_MAX_SUFFIX).unwrap() < next);
+        let left: Vec<_> = fs::read_dir(root.branches_refs_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(left.is_empty(), "no temp file left behind: {left:?}");
+    }
+
+    /// DMD-112: a same-second autosnap of the same bytes reuses the ref that
+    /// already names the object, and a named branch taken in a cycle's second
+    /// leaves the cycle's ref alone.
+    #[test]
+    fn same_second_autosnap_of_the_same_object_reuses_its_ref() {
+        let (_dir, root) = scaffold(b"{\"x\":1}\n", None);
+        let (a, name_a) = create_autosnap_named(&root, NOW_SEC).unwrap();
+        let (again, name_again) = create_autosnap_named(&root, NOW_SEC).unwrap();
+        assert_eq!((a.clone(), name_a.clone()), (again, name_again));
+        assert_eq!(snap_refs(&root), [(name_a.clone(), a.clone())]);
+
+        fs::write(root.episodic_jsonl(), b"{\"x\":2}\n").unwrap();
+        let b = create_branch(&root, "keep", NOW_SEC).unwrap();
+        assert_eq!(
+            snap_refs(&root),
+            [
+                (name_a, a),
+                ("snap-20260929t140300z-02".to_string(), b.clone())
+            ]
+        );
+        assert_eq!(read_ref_id(&root.branches_refs_dir(), "keep").unwrap(), b);
+    }
+
+    /// DMD-112: when every name of a second is taken, the autosnap fails and
+    /// replaces no ref.
+    #[test]
+    fn autosnap_fails_when_every_name_of_the_second_is_taken() {
+        let (_dir, root) = scaffold(b"{\"x\":1}\n", None);
+        let refs = root.branches_refs_dir();
+        fs::create_dir_all(&refs).unwrap();
+        let other = "f".repeat(64);
+        for n in 1..=AUTOSNAP_MAX_SUFFIX {
+            let name = autosnap_ref_name_at(NOW_SEC, n).unwrap();
+            fs::write(refs.join(name), format!("{other}\n2026-09-29T14:03:00Z\n")).unwrap();
+        }
+        assert!(matches!(
+            create_autosnap(&root, NOW_SEC),
+            Err(SnapshotError::AutosnapNamesTaken(_))
+        ));
+        for n in 1..=AUTOSNAP_MAX_SUFFIX {
+            let name = autosnap_ref_name_at(NOW_SEC, n).unwrap();
+            assert_eq!(read_ref_id(&refs, &name).unwrap(), other);
+        }
+    }
+
+    /// DMD-112: a staged autosnap takes the first free name of its second,
+    /// read through the stage, and returns it.
+    #[test]
+    fn staged_autosnap_takes_a_free_name() {
+        let (_dir, root) = scaffold(b"{\"x\":1}\n", None);
+        let (a, name_a) = create_autosnap_named(&root, NOW_SEC).unwrap();
+        fs::write(root.episodic_jsonl(), b"{\"x\":2}\n").unwrap();
+
+        let mut stage = Stage::create(&root, "test-dmd-112").unwrap();
+        let (b, name_b) = stage_autosnap(&mut stage, NOW_SEC).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(name_b, "snap-20260929t140300z-02");
+        let staged = stage.read(&root.branches_refs_dir().join(&name_b)).unwrap();
+        assert_eq!(
+            staged.as_deref(),
+            Some(format!("{b}\n2026-09-29T14:03:00Z\n").as_bytes())
+        );
+        // The live ref is untouched until the stage commits.
+        assert_eq!(snap_refs(&root), [(name_a, a)]);
+
+        // The same bytes again: the staged name already names this object.
+        let (again, name_again) = stage_autosnap(&mut stage, NOW_SEC).unwrap();
+        assert_eq!((again, name_again), (b, name_b));
     }
 
     #[test]

@@ -584,10 +584,11 @@ pub fn commit(
         |stage| -> Result<plan::CyclePlan, DreamCycleError> {
             // BZR-160 / BZR-1241: the pre-cycle image, taken at the commit, so it
             // holds every record that landed while the model ran.
-            snapshot::stage_autosnap(stage, now_sec)?;
+            // DMD-112: `staged` is the name the ref took, suffixed when another
+            // autosnap already holds this second's name.
+            let (_, staged) = snapshot::stage_autosnap(stage, now_sec)?;
             // BZR-1245: the `snap-*` refs past the newest AUTOSNAP_KEEP are unlinked
             // through the stage, so they go with this cycle's commit or not at all.
-            let staged = snapshot::autosnap_ref_name(now_sec)?;
             match retention::plan_ref_prune(agent_root, &staged) {
                 Ok(names) => {
                     for name in names {
@@ -1333,6 +1334,43 @@ mod tests {
             jsonl_before
         );
         assert!(!root.branches_dir().join("HEAD").exists());
+    }
+
+    /// DMD-112: an autosnap of other bytes already holds the cycle's second
+    /// (a `memory branch` in the same second). The cycle's ref takes `-02`,
+    /// and both objects keep a ref.
+    #[test]
+    fn cycle_in_an_autosnaps_second_keeps_both_refs() {
+        let (_dir, root) = scaffold_fixture();
+        let project_root = root.project_root().to_path_buf();
+        let jsonl = fs::read(root.episodic_jsonl()).unwrap();
+        fs::write(root.episodic_jsonl(), b"").unwrap();
+        let (earlier, earlier_name) = snapshot::create_autosnap_named(&root, NOW_SEC).unwrap();
+        fs::write(root.episodic_jsonl(), &jsonl).unwrap();
+
+        run_in_process(&project_root, NOW_SEC, true, true, false).expect("full cycle");
+
+        let mut refs: Vec<_> = fs::read_dir(root.branches_refs_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        refs.sort();
+        assert_eq!(earlier_name, "snap-20250513t120000z");
+        assert_eq!(refs, ["snap-20250513t120000z", "snap-20250513t120000z-02"]);
+        let id_of = |name: &str| {
+            fs::read_to_string(root.branches_refs_dir().join(name))
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(id_of(&refs[0]), earlier);
+        let cycle = id_of(&refs[1]);
+        assert_ne!(cycle, earlier);
+        for id in [&earlier, &cycle] {
+            assert!(root.branches_objects_dir().join(id).is_dir(), "{id} kept");
+        }
     }
 
     /// BZR-1245: with 20 older `snap-*` refs, a cycle unlinks the oldest one

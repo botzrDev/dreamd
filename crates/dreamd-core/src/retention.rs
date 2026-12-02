@@ -67,18 +67,30 @@ fn is_object_id(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `snap-` + 8 digits + `t` + 6 digits + `z`, exactly: the names
-/// [`crate::snapshot::autosnap_ref_name`] writes.
+/// `snap-` + 8 digits + `t` + 6 digits + `z`, optionally followed by `-` and
+/// two digits from `02` to `99`, exactly: the names
+/// [`crate::snapshot::autosnap_ref_name_at`] writes (DMD-112).
 fn is_autosnap_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix(AUTOSNAP_REF_PREFIX) else {
         return false;
     };
     let b = rest.as_bytes();
-    b.len() == 16
-        && b[..8].iter().all(u8::is_ascii_digit)
-        && b[8] == b't'
-        && b[9..15].iter().all(u8::is_ascii_digit)
-        && b[15] == b'z'
+    let stamp = |b: &[u8]| {
+        b[..8].iter().all(u8::is_ascii_digit)
+            && b[8] == b't'
+            && b[9..15].iter().all(u8::is_ascii_digit)
+            && b[15] == b'z'
+    };
+    match b.len() {
+        16 => stamp(b),
+        19 => {
+            stamp(&b[..16])
+                && b[16] == b'-'
+                && b[17..].iter().all(u8::is_ascii_digit)
+                && &b[17..] >= b"02".as_slice()
+        }
+        _ => false,
+    }
 }
 
 /// What line 1 of `branches/HEAD` names.
@@ -428,11 +440,37 @@ mod tests {
         );
     }
 
+    /// DMD-112: a suffixed same-second name is an autosnap, counted and
+    /// pruned in time order: after its second's plain name, before the next
+    /// second's.
+    #[test]
+    fn plan_counts_suffixed_names_in_time_order() {
+        let (_dir, root) = scaffold();
+        let mut names = live(&root, 0..AUTOSNAP_KEEP as i64);
+        let suffixed = snapshot::autosnap_ref_name_at(T0, 2).unwrap();
+        write_ref(&root, &suffixed, &fake_id(500));
+        names.insert(1, suffixed.clone());
+
+        let pruned = plan_ref_prune(&root, &snap(100)).unwrap();
+
+        // 21 live + the staged one: the two oldest go, plain name first.
+        assert_eq!(pruned, [snap(0), suffixed]);
+        assert_eq!(pruned, names[..2].to_vec());
+    }
+
     #[test]
     fn plan_never_touches_named_or_odd_snap_refs() {
         let (_dir, root) = scaffold();
         let names = live(&root, 0..25);
-        let odd = ["exp", "snap-foo", "snap-20260101t000000Z"];
+        let odd = [
+            "exp",
+            "snap-foo",
+            "snap-20260101t000000Z",
+            "snap-20260101t000000z-1",
+            "snap-20260101t000000z-01",
+            "snap-20260101t000000z-100",
+            "snap-20260101t000000z_02",
+        ];
         for name in odd {
             write_ref(&root, name, &fake_id(999));
         }
