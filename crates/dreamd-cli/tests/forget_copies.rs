@@ -244,6 +244,17 @@ impl McpChild {
 
 /// Append one learning through `append_node` and return the minted id.
 fn append(project: &Path, home: &Path) -> String {
+    append_with(
+        project,
+        home,
+        &format!("Staging Postgres listens on port 6543 ({MARK})"),
+        "python::config::db_port",
+    )
+}
+
+/// Append `content` under `skill_action` through `append_node` and return the
+/// minted id.
+fn append_with(project: &Path, home: &Path, content: &str, skill_action: &str) -> String {
     let mut cmd = dreamd(project, home);
     cmd.arg("mcp");
     let mut mcp = McpChild::from_command(cmd);
@@ -260,9 +271,9 @@ fn append(project: &Path, home: &Path) -> String {
         "params": {
             "name": "append_node",
             "arguments": {
-                "content": format!("Staging Postgres listens on port 6543 ({MARK})"),
+                "content": content,
                 "source_harness": "claude-code",
-                "skill_action": "python::config::db_port",
+                "skill_action": skill_action,
                 "pain": 8,
                 "importance": 9,
             },
@@ -1010,4 +1021,161 @@ fn a_commit_message_naming_the_id_is_reported() {
         git(project, home, &["log", "-1", "--format=%B"]).trim_end(),
         message
     );
+}
+
+/// DMD-79: the printed `git filter-repo` command, run exactly as printed in a
+/// fresh clone, removes the event from every commit and leaves everything
+/// else alone: the other events, the other cluster's lesson in every
+/// `LESSONS.md` version, and a file of the user's outside `.agent/` that
+/// names the id under Markdown front matter. A second `dreamd forget` then
+/// reports no git history. Skipped where git-filter-repo is not installed
+/// (CI installs it on Linux).
+#[test]
+fn the_printed_filter_repo_command_removes_the_event_from_history() {
+    let probe = Command::new("git")
+        .args(["filter-repo", "--version"])
+        .output();
+    if !probe.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: git-filter-repo is not installed");
+        return;
+    }
+    let work = tempfile::tempdir().expect("work tempdir");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let home = home.path();
+    let project = work.path().join("project");
+    let clone = work.path().join("clone");
+    std::fs::create_dir(&project).unwrap();
+    let project = project.as_path();
+
+    git(project, home, &["init", "-q"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    let init = run(project, home, &["init"]);
+    assert!(init.status.success(), "dreamd init: {}", describe(&init));
+    let config = project.join(".agent/.dreamd/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("lesson_clusters = 2\n");
+    std::fs::write(&config, text).unwrap();
+    commit(project, home, "init");
+
+    // Two clusters of three, so the cycle writes a lesson for each.
+    let mut events = Vec::new();
+    for (content, key) in [
+        (
+            format!("Staging Postgres listens on port 6543 ({MARK})"),
+            "python::config::db_port",
+        ),
+        (
+            "Staging Postgres needs sslmode=require".to_string(),
+            "python::config::db_port",
+        ),
+        (
+            "Staging Postgres user is app_rw".to_string(),
+            "python::config::db_port",
+        ),
+        (
+            "Run cargo fmt before every commit".to_string(),
+            "rust::style::fmt",
+        ),
+        (
+            "Run cargo clippy with -D warnings".to_string(),
+            "rust::style::fmt",
+        ),
+        (
+            "Keep rustfmt.toml edition at 2021".to_string(),
+            "rust::style::fmt",
+        ),
+    ] {
+        let id = append_with(project, home, &content, key);
+        events.push((id, content));
+    }
+    // A note of the user's: Markdown front matter that starts like a
+    // LESSONS.md, naming the id. The rewrite must leave it alone.
+    commit(project, home, "append");
+    let dream = run(project, home, &["dream", "--no-llm"]);
+    assert!(dream.status.success(), "dream: {}", describe(&dream));
+    commit(project, home, "dream");
+    let lessons = std::fs::read_to_string(project.join(".agent/semantic/LESSONS.md")).unwrap();
+    assert!(lessons.contains("rust::style::fmt"), "{lessons}");
+    // The event to forget: the exemplar of the Postgres lesson.
+    let tag = "<!-- dreamd:lesson id=\"";
+    let (id, content) = lessons
+        .split(tag)
+        .skip(1)
+        .filter(|rest| rest.contains("cluster=\"python::config::db_port\""))
+        .find_map(|rest| events.iter().find(|(id, _)| rest.starts_with(id.as_str())))
+        .cloned()
+        .unwrap_or_else(|| panic!("no Postgres lesson: {lessons}"));
+    let kept: Vec<String> = events
+        .iter()
+        .map(|(e, _)| e.clone())
+        .filter(|e| *e != id)
+        .collect();
+    let note = format!("---\nlast_updated: 2026-12-01\n---\nThe bad memory was {id}.\n");
+    std::fs::create_dir(project.join("docs")).unwrap();
+    std::fs::write(project.join("docs/incident.md"), &note).unwrap();
+    commit(project, home, "note");
+
+    let forget = run(project, home, &["forget", &id]);
+    assert!(forget.status.success(), "forget: {}", describe(&forget));
+    commit(project, home, "forget");
+    let err = String::from_utf8_lossy(&forget.stderr);
+    let command = err
+        .lines()
+        .map(str::trim_start)
+        .find(|l| l.starts_with("git filter-repo "))
+        .unwrap_or_else(|| panic!("no printed command: {err}"))
+        .to_string();
+
+    // filter-repo wants a fresh clone.
+    let url = format!("file://{}", project.display());
+    git(
+        work.path(),
+        home,
+        &["clone", "-q", &url, clone.to_str().unwrap()],
+    );
+    let mut sh = isolated(Command::new("sh"), &clone, home);
+    let out = sh.args(["-c", &command]).output().expect("run sh");
+    assert!(out.status.success(), "filter-repo: {}", describe(&out));
+
+    let commits: Vec<String> = git(&clone, home, &["rev-list", "--all"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert!(commits.len() >= 4, "{commits:?}");
+    let messages = git(&clone, home, &["log", "--all", "--format=%B"]);
+    assert!(!messages.contains(&id), "{messages}");
+    let mut fmt_lessons = 0;
+    for c in &commits {
+        let files = git(&clone, home, &["ls-tree", "-r", "--name-only", c]);
+        for path in files.lines() {
+            let blob = git(&clone, home, &["show", &format!("{c}:{path}")]);
+            if path == "docs/incident.md" {
+                assert_eq!(blob, note, "{c}:{path}");
+                continue;
+            }
+            assert!(!blob.contains(&id), "{c}:{path} holds the id: {blob}");
+            assert!(!blob.contains(&content), "{c}:{path} holds the content");
+            if path == "README.md" {
+                assert_eq!(blob, "hello\n");
+            }
+            // The init commit's log is empty; every later one holds them all.
+            if path == LOG && !blob.is_empty() {
+                for other in &kept {
+                    assert!(blob.contains(other.as_str()), "{c}: {other} lost");
+                }
+            }
+            if path == ".agent/semantic/LESSONS.md" && blob.contains("rust::style::fmt") {
+                fmt_lessons += 1;
+            }
+        }
+    }
+    assert!(
+        fmt_lessons >= 2,
+        "the other lesson survives in every version"
+    );
+
+    let again = run(&clone, home, &["forget", &id]);
+    let out = String::from_utf8_lossy(&again.stdout);
+    assert!(!out.contains("git_history"), "{}", describe(&again));
+    assert!(!out.contains("git_commit_message"), "{}", describe(&again));
 }
