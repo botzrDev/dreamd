@@ -1,6 +1,6 @@
 # Provenance ledger format (`provenance/1.0`)
 
-**Status: recording, a library check, signed stored roots, a signed forget receipt, `dreamd forget`, the membership proof (`dreamd proof`), an offline verifier (`dreamd verify`, DMD-128) and the audit bundle (`dreamd audit export`, DMD-144) are implemented.** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan; `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. Every forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` (DMD-143), with or without `--proof`. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `dreamd proof <id>` writes that proof: the event id's path to the newest stored root that still matches the ledger, with a copy of that signed root line. `dreamd verify` checks proofs, receipts and a copy of the provenance files offline, with no key file and no project ([`dreamd verify`](#dreamd-verify)). `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
+**Status: recording, a library check, signed stored roots, a signed forget receipt, `dreamd forget`, the membership proof (`dreamd proof`), an offline verifier (`dreamd verify`, DMD-128) and the audit bundle (`dreamd audit export`, DMD-144) are implemented.** dreamd appends `lesson_citation`, `index_doc`, and `recurrence` edges to the ledger (BZR-155). `provenance::verify` in `dreamd-core` (BZR-148) recomputes the Merkle root from the well-formed lines and lists orphan edges, missing lesson and recurrence edges, and corrupt line numbers; it only reads, and it does not rewrite the file. Every dream cycle and `dreamd forget` commit stores the ledger's root in `provenance/roots.jsonl` (DMD-125), signed with the user's provenance key (DMD-38, see [Signatures](#signatures)). `dreamd doctor --provenance` prints the `provenance::verify` report, compares the ledger with every stored root and checks each root's signature (`provenance::verify_roots`), and does not rewrite either file. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger. Ledger repair is not implemented. `forget::cascade` in `dreamd-core` (BZR-158) removes one event from the live JSONL and leaves existing ledger lines in place, so the forgotten id's old edge stays and `verify` reports it as an orphan (`doctor --provenance` prints an orphan whose id has a removal record as `forgotten`, not as a fault; see [The forgotten id stays in the ledger](#the-forgotten-id-stays-in-the-ledger)); `dreamd forget <id>` removes one event through `forget::cascade`, along with the copies dreamd keeps of it under `.agent/`, and refuses while a daemon is live. It does not rewrite git history; it reports the commits that hold the event. `--dry-run` writes nothing. Every forget that cleared anything appends a signed removal record to `provenance/removals.jsonl` (DMD-143), with or without `--proof`. `--proof <path>` writes a signed `forget-receipt/1.2` file (event id, lesson effect, recomputed root, the orphan edges whose `from` is that id, the places cleared and remaining, and a `signature`). That receipt is not the membership proof in the Proof object section below. `dreamd proof <id>` writes that proof: the event id's path to the newest stored root that still matches the ledger, with a copy of that signed root line. `dreamd verify` checks proofs, receipts and a copy of the provenance files offline, with no key file and no project ([`dreamd verify`](#dreamd-verify)). `embedding` edges are not implemented. This format is not part of the v0.2 `.agent/` contract in `SPEC.md`. It is not `.agent/.dreamd/snapshots/` (decay archives) and not `.agent/.dreamd/branches/` (branch objects and refs; see [`branching.md`](./branching.md)).
 
 This page specifies how dreamd records which derived artifacts each episodic event feeds, how that set is committed to with a Merkle root, how one event's membership is proved under a signed stored root, and how a verifier checks all of it. `dreamd forget --proof` writes the forget receipt named in the status paragraph; `dreamd proof` writes the Proof object below.
 
@@ -282,6 +282,18 @@ provenance: signed_roots=3 unsigned_roots=0 keys=5f0c2a9d41e7b3c8
 
 With no stored root yet, the second line is `provenance: stored_roots=0  (no dream cycle or forget has stored a root yet)`.
 
+After a `dreamd forget`, the forgotten event's old edges are printed as `forgotten`, each with the removal record that explains it, and are not faults:
+
+```text
+provenance: ok root=947fd36f0f499ed5c8264760bed5f7dc24ee2dd216c5334946e5981897e04969
+provenance: forgotten line=2 kind=index_doc from=evt_01M3YEGYTBD28RKHZKAEDN1BVD to=evt_01M3YEGYTBD28RKHZKAEDN1BVD removals_line=1
+provenance: forgotten_edges=1
+provenance: stored_roots=5 last_root=947fd36f0f499ed5c8264760bed5f7dc24ee2dd216c5334946e5981897e04969 last_at=2026-11-28T17:02:11Z covers_lines=5
+provenance: signed_roots=5 unsigned_roots=0 keys=5f0c2a9d41e7b3c8
+provenance: removal removals_line=1 at=2026-11-28T17:02:11Z event=evt_01M3YEGYTBD28RKHZKAEDN1BVD key=5f0c2a9d41e7b3c8
+provenance: removals=1
+```
+
 Otherwise it prints the root, one line per fault, and a count, and `doctor` exits 1:
 
 ```text
@@ -302,7 +314,9 @@ provenance: stored_roots=1
 
 | Line | Meaning |
 |---|---|
-| `provenance: orphan line=<n> kind=… from=… to=…` | Ledger line `<n>` is a well-formed edge whose `from` event is not in the live episodic log. |
+| `provenance: orphan line=<n> kind=… from=… to=…` | Ledger line `<n>` is a well-formed edge whose `from` event is not in the live episodic log, and no removal record explains it. |
+| `provenance: forgotten line=<n> kind=… from=… to=… removals_line=<m>` | Ledger line `<n>` is an edge of an event that `dreamd forget` removed: its `from` is not in the live log, and line `<m>` of `removals.jsonl` is a removal record for that id that doctor does not flag. Printed after the faults. Not a fault. |
+| `provenance: forgotten_edges=<count>` | How many `forgotten` lines were printed. Printed when there is at least one. Not a fault. |
 | `provenance: missing line=0 kind=… from=… to=…` | The current `LESSONS.md` (its `citations`, or its cluster in `recurrence_counts.json`) implies a `lesson_citation` or `recurrence` edge that the ledger does not have. |
 | `provenance: corrupt line=<n>` | Ledger line `<n>` is not a valid edge (see Merkle root above). |
 | `provenance: stored_root_mismatch roots_line=<n> reason=… at=… ledger_lines=… root=…` | Line `<n>` of `roots.jsonl` no longer matches the ledger; see [Stored roots](#stored-roots) for each `reason`. |
@@ -318,7 +332,7 @@ provenance: stored_roots=1
 
 An event with no `index_doc` edge is not reported: the index may not have committed it yet.
 
-Orphans are expected, and permanent, after anything that removes an event from the live log while its edges stay in the append-only ledger: `dreamd forget`, the dream cycle's decay pruner, or `dreamd memory checkout` of an older snapshot. No command clears them. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger.
+Orphans are expected, and permanent, after anything that removes an event from the live log while its edges stay in the append-only ledger: the dream cycle's decay pruner, or `dreamd memory checkout` of an older snapshot. No command clears them. A `dreamd forget` leaves the same edges, but it also leaves a removal record, so they are printed as `forgotten` and the check passes. A record that doctor flags (`bad_signature`, `unsigned_after_signed`, `removal_root_mismatch`) explains nothing, and a deleted record is caught by the stored roots; in both cases the edges are orphans again. `dreamd doctor --repair` rebuilds the Tantivy index and does not touch the ledger.
 
 ### `dreamd forget <EVENT_ID>`
 
@@ -489,12 +503,24 @@ It matches the id only. At `DREAMD_LOG=debug` or `trace` the daemon log can also
 
 - Git history, until you rewrite it, and every clone, fork and remote until each one rewrites too.
 - The messages of dream cycle commits, which list cited and pinned ids (`cited:`, `pinned:`), until you rewrite history. They are counted under `remaining` as `git_commit_message`, and the printed command takes the id off those lines. They hold ids, not content.
-- The ledger keeps the event id in its old edge lines, and the removal record names it (ids only, never content).
+- The ledger keeps the event id in its old edge lines, and the removal record names it (ids only, never content). This is a stated boundary; see [The forgotten id stays in the ledger](#the-forgotten-id-stays-in-the-ledger).
 - Anything listed under `remaining` or `still_present`. Files under `working/`, `personal/`, `skills/` and `protocols/` are reported, never edited.
 - The logs. The daemon log is reported under `remaining` and never edited ([The daemon log](#the-daemon-log)). With `DREAMD_LOG=debug` or `trace`, `dreamd mcp` logs each request in full, content included, to its stderr, which your harness may keep ([SECURITY.md](../SECURITY.md)). That stderr is not dreamd's file, and the command does not read it.
 - Another event whose own content repeats the text. `forget` removes one event, by id.
 - Copies outside dreamd's files: another checkout of the project, backups, and any text already read out of dreamd, such as an agent's context or transcript, or another tool's memory.
 - A branch object's recurrence sidecar keeps counts that include the event (counts only).
+
+#### The forgotten id stays in the ledger
+
+`dreamd forget` does not take the event id out of `ledger.jsonl` (DMD-114). This is a boundary of what forget removes, chosen on purpose:
+
+- **The ledger holds ids, never content.** An edge line is `kind`, `from` and `to`: event ids, lesson ids and `skill_action` cluster keys. The rescan still checks the ledger for the event's text, and reports it if it is there.
+- **The id is the record that the event existed and was removed.** Together with the removal record, it is what lets an owner or an auditor see that a forget ran on that id. Removing it would erase the trace the forget is meant to leave.
+- **The file stays append-only, and roots stay stable.** A writer MUST NOT rewrite the ledger, and every stored root, signed root, membership proof and forget receipt commits to the leaves, orphans included ([Merkle root](#merkle-root)). Taking the id out would change the root under every one of them.
+
+So after a forget: the id's old edges stay; the receipt lists them under `orphans`, and its `root` still has the id as a leaf; the rescan lists the ledger under `kept_by_design` with `match=id`, and `verified: complete_in_store` counts that as kept, not as still present; and `doctor --provenance` prints the edges as `forgotten`, each with its removal record, and passes. The removal record also names the id, for the same reason.
+
+What this does not do: it does not hide that the event existed, from anyone who can read `.agent/.dreamd/provenance/`, an audit bundle, or a receipt. A later format may write a tombstone for the id and stop treating it as readable, but that is a plan, not shipped, and it would come with a new receipt schema.
 
 ### `dreamd proof <EVENT_ID>`
 
