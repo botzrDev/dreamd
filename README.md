@@ -20,13 +20,13 @@ Want to shape what comes next? Talk to us about a design partnership in [Discuss
 
 **The problem.** Coding agents now write their own memories. When one picks up a bad lesson, most teams can't tell where it came from or whether it's really gone.
 
-**What dreamd does today.** dreamd records the source of every memory your agents write and logs every removal, all on your own machines. The core is open source under Apache-2.0. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo:
+**What dreamd does today.** dreamd records the source of every memory your agents write and logs every removal in a signed record, all on your own machines. The core is open source under Apache-2.0. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo:
 
 - **Trace it.** `dreamd blame <query>` shows the stored memories behind an answer. Every lesson cites the events it came from.
 - **Remove it.** `dreamd forget <event-id>` takes a memory and the lesson state built from it out of the live record and search, and writes a receipt. It does not remove every copy: earlier git commits keep one until you rewrite them, and [What works today](#what-works-today) lists the other places a copy can stay.
-- **Review it.** Memory is plain JSONL and Markdown, committed with your code, so you review what agents learned in a pull request and undo it with `git revert`.
+- **Review it.** Memory is plain JSONL and Markdown, committed with your code, so you review what agents learned in a pull request and take back a dream cycle with `dreamd undo-cycle`.
 
-**What's next.** Signed records your auditors can check, and a managed plan where we keep your dreamd servers healthy while your data never leaves the building. Neither has shipped yet; see [What's next](#whats-next).
+**What's next.** Trust labels on every memory, and a managed plan where we keep your dreamd servers healthy while your data never leaves the building. Neither has shipped yet; see [What's next](#whats-next).
 
 **Who it's for.** First, coding teams of about ten or more developers running several coding agents. Next, teams that run agents for other people and won't send that memory to someone else's cloud.
 

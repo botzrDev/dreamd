@@ -1,4 +1,4 @@
-# dreamd — Agent Memory Skill
+# dreamd: Agent Memory Skill
 
 **Works with:** Claude Code, Cursor, and Cline have adapter docs in this repo. Any MCP client can call the two tools below.
 
@@ -6,7 +6,7 @@ dreamd gives you persistent memory across every coding agent you use. What Claud
 
 ---
 
-## Protocol note — do this first
+## Protocol note: do this first
 
 After `initialize`, send `notifications/initialized` before calling any tools, as the MCP lifecycle requires.  
 A search finds every node whose `append_node` returned before it. If the index needs more than one second to catch up, the search answers from what is already indexed, and the node shows up in a later search.
@@ -15,7 +15,7 @@ A search finds every node whose `append_node` returned before it. If the index n
 
 ## Two tools
 
-### `search_nodes` — recall from memory
+### `search_nodes`: recall from memory
 
 ```json
 {
@@ -26,10 +26,10 @@ A search finds every node whose `append_node` returned before it. If the index n
 
 | Field   | Type            | Required | Default |
 | ------- | --------------- | -------- | ------- |
-| `query` | string          | yes      | —       |
+| `query` | string          | yes      | none    |
 | `k`     | integer (0–100) | no       | 5       |
 
-Returns `{"results": [...]}`: raw events and consolidated lessons ranked together by BM25 × salience (recency, pain, importance, recurrence). `query` and `k` are the only arguments — there is no layer filter. Any text works as `query`: the user's request, code, paths and a `skill_action` are split into words, and quotes, colons, `AND`/`OR`, `+` and `-` are not operators.
+Returns `{"results": [...]}`: raw events and consolidated lessons ranked together by BM25 × salience (recency, pain, importance, recurrence). `query` and `k` are the only arguments; there is no layer filter. Any text works as `query`: the user's request, code, paths and a `skill_action` are split into words, and quotes, colons, `AND`/`OR`, `+` and `-` are not operators.
 
 Each result's first key is `id`: an `evt_` id for an event, an `lsn_` id for a lesson. It also carries `source` (`episodic` = a raw event, `semantic` = a lesson from `LESSONS.md`; lessons report `source_harness: "dreamd"`), `metadata.skill_action` (its cluster key) and `metadata.source_harness` (the harness that authored it), so you can quote the hit and see which tool taught it.
 
@@ -38,11 +38,11 @@ Each result's first key is `id`: an `evt_` id for an event, an `lsn_` id for a l
 - Starting a task in a project you've worked in before
 - The user references a past decision, error, or pattern
 - You're about to make a choice that may have a documented prior
-- Session start — `search_nodes` with the user's request as the query
+- Session start: `search_nodes` with the user's request as the query
 
 ---
 
-### `append_node` — write to memory
+### `append_node`: write to memory
 
 ```json
 {
@@ -58,13 +58,13 @@ Each result's first key is `id`: an `evt_` id for an event, an `lsn_` id for a l
 | Field              | Type   | Required | Notes                                                                                                             |
 | ------------------ | ------ | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | `content`          | string | **yes**  | The learning. One concrete fact or pattern.                                                                       |
-| `source_harness`   | string | **yes**  | Your agent identifier — see table below. Omitting causes a deserialization error.                                 |
+| `source_harness`   | string | **yes**  | Your agent identifier; see table below.  Omitting causes a deserialization error.                                 |
 | `skill_action`     | string | **yes**  | Clustering key. See naming rules below.                                                                           |
 | `pain`             | number | no       | 0–10. How disruptive is it to not know this? Default 5.0.                                                         |
 | `importance`       | number | no       | 0–10. How broadly applicable is this? Default 5.0.                                                                |
 | `client_dedup_key` | string | no       | Optional retry key, derived from the content. Resend the same key with the same arguments to retry one write: you get the first id back, with no second record. The same key with different content is stored as a new record. Keys are forgotten when the server restarts. |
 
-Returns an MCP JSON-RPC `CallToolResult` after the coordinator has `sync_data`'d the JSONL line (fdatasync-equivalent on Unix). The result text is `{"id":"evt_…","timestamp":"…","deduplicated":false}` — the server mints the id and timestamp. The HTTP learn path returns 201; the MCP tool does not.
+Returns an MCP JSON-RPC `CallToolResult` after the coordinator has `sync_data`'d the JSONL line (fdatasync-equivalent on Unix). The result text is `{"id":"evt_…","timestamp":"…","deduplicated":false}`; the server mints the id and timestamp. The HTTP learn path returns 201; the MCP tool does not.
 
 **Call `append_node` when:**
 
@@ -97,7 +97,7 @@ Returns an MCP JSON-RPC `CallToolResult` after the coordinator has `sync_data`'d
 ## `skill_action` naming rules
 
 Format: `language::domain::specific`  
-Charset: `[a-z0-9_]` segments joined by `::` — dots, hyphens, and slashes are rejected (`invalid skill_action: …`).
+Charset: `[a-z0-9_]` segments joined by `::`. Dots, hyphens, and slashes are rejected (`invalid skill_action: …`).
 
 ```
 rust::error_handling::axum_rejection
@@ -107,7 +107,7 @@ python::deps::virtualenv_activation
 general::git::rebase_conflict_resolution
 ```
 
-Keep it lowercase, `::` -separated, language-first. The domain segment groups related learnings for the dream cycle. Be consistent — `rust::deps::cargo_workspace` clusters with other `rust::deps::*` entries. Three events under one key, or under sibling keys with a shared parent, make a lesson; a bare language root like `rust` only counts events filed as exactly `rust`.
+Keep it lowercase, `::` -separated, language-first. The domain segment groups related learnings for the dream cycle. Be consistent: `rust::deps::cargo_workspace` clusters with other `rust::deps::*` entries. Three events under one key, or under sibling keys with a shared parent, make a lesson; a bare language root like `rust` only counts events filed as exactly `rust`.
 
 ---
 
@@ -121,7 +121,7 @@ search_nodes({ "query": "<the user's request>", "k": 10 })
 
 Read the results. If relevant learnings exist, apply them before proceeding.
 
-**During the session** — write a node when you learn something worth keeping:
+**During the session**: write a node when you learn something worth keeping:
 
 ```json
 append_node({
@@ -137,9 +137,9 @@ append_node({
 
 ## The dream cycle
 
-dreamd consolidates `episodic/AGENT_LEARNINGS.jsonl` into `semantic/LESSONS.md`. A key promotes when at least 3 of its events that no deeper key has claimed fall in the last 30 days, deepest key first, and a one-segment key such as `rust` counts only events filed as exactly `rust`. Each cycle writes **one** lesson — the highest-salience exemplar from the top cluster (summed salience, then more events, then the newest event, then the key ascending). Trigger it with `npx -y dreamd-mcp dream` (or `dreamd dream` after a cargo install). Nothing runs it for you. There is no MCP tool for it, and `dream_cycle_mode = "auto"` makes `watch` fail.
+dreamd consolidates `episodic/AGENT_LEARNINGS.jsonl` into `semantic/LESSONS.md`. A key promotes when at least 3 of its events that no deeper key has claimed fall in the last 30 days, deepest key first, and a one-segment key such as `rust` counts only events filed as exactly `rust`. Each cycle writes **one** lesson: the highest-salience exemplar from the top cluster (summed salience, then more events, then the newest event, then the key ascending). Trigger it with `npx -y dreamd-mcp dream` (or `dreamd dream` after a cargo install). Nothing runs it for you. There is no MCP tool for it, and `dream_cycle_mode = "auto"` makes `watch` fail.
 
-You can read `LESSONS.md` directly — it is plain UTF-8 markdown. A hand edit of `LESSONS.md` is kept: each cycle leaves the file as it is and says so, until you commit the edit with git or delete the file. After that, the next cycle rebuilds the lesson from the log, so record a correction you want kept with `append_node`. Durable JSONL appends go through `append_node` / the daemon, not hand-edits.
+You can read `LESSONS.md` directly; it is plain UTF-8 markdown. A hand edit of `LESSONS.md` is kept: each cycle leaves the file as it is and says so, until you commit the edit with git or delete the file. After that, the next cycle rebuilds the lesson from the log, so record a correction you want kept with `append_node`. Durable JSONL appends go through `append_node` / the daemon, not hand-edits.
 
 ---
 
@@ -147,11 +147,11 @@ You can read `LESSONS.md` directly — it is plain UTF-8 markdown. A hand edit o
 
 ```
 .agent/
-  episodic/AGENT_LEARNINGS.jsonl   # append-only event log — written by append_node
-  semantic/LESSONS.md              # consolidated lessons — written by dream cycle
-  personal/PREFERENCES.md          # user preferences — committed with `.agent/` unless you gitignore it
+  episodic/AGENT_LEARNINGS.jsonl   # append-only event log, written by append_node
+  semantic/LESSONS.md              # consolidated lessons, written by dream cycle
+  personal/PREFERENCES.md          # user preferences, committed with `.agent/` unless you gitignore it
   working/WORKSPACE.md             # scratch file
-  .dreamd/                         # implementation state — gitignored
+  .dreamd/                         # implementation state, gitignored
 ```
 
 All files are UTF-8 plaintext. `.agent/` is checked into git (except `.dreamd/`). You can `cat`, `grep`, and `git diff` the store. Durable appends go through `append_node`; the dream cycle overwrites `LESSONS.md`.
@@ -172,7 +172,7 @@ All files are UTF-8 plaintext. `.agent/` is checked into git (except `.dreamd/`)
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Skipping `notifications/initialized`                    | Send it after `initialize`, per the MCP lifecycle                                   |
 | Treating an empty `search_nodes` just after `append_node` as a timing miss | The search commits pending appends and waits at most one second. Empty after that usually means the query did not match. Under heavy disk load the commit can take longer, so search once more before concluding |
-| Using slashes in `skill_action` (`rust/borrow-checker`) | Use `::` (`rust::borrow_checker`) — slashes are rejected                            |
+| Using slashes in `skill_action` (`rust/borrow-checker`) | Use `::` (`rust::borrow_checker`); slashes are rejected                            |
 | Omitting `source_harness`                               | Required field; omitting causes a deserialization error                             |
 | No `.agent/` in the project                             | Both tools answer `this folder is not set up for dreamd` (-32600) and name the setup command; run `setup`, then restart the MCP server. `~/.agent/` is the daemon home, never a project store |
 | Writing vague content                                   | One concrete fact per node; vague content scores low on recall                      |
