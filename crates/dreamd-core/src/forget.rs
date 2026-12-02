@@ -419,6 +419,15 @@ pub enum Remaining {
     /// The search index: `reason` is `refresh_failed`, `merge_pending` or
     /// `files_not_removed`.
     Index { reason: &'static str },
+    /// A daemon log file with `lines` lines that hold the id (DMD-110):
+    /// `~/.agent/dreamd.log`, `<socket>.log`, or the rotated `.1` of either.
+    /// The log is shared by every project the daemon serves; dreamd never
+    /// edits it.
+    DaemonLog { file: String, lines: usize },
+    /// A daemon log file that exists but could not be read, so it was not
+    /// checked.
+    #[serde(rename = "daemon_log")]
+    DaemonLogUnchecked { file: String, unchecked: String },
 }
 
 /// `path` relative to the project root, `/`-joined.
@@ -506,6 +515,23 @@ impl ForgetOutcome {
             }),
         }
         Self { cleared, remaining }
+    }
+
+    /// Add one `daemon_log` entry per daemon log file that holds the id
+    /// ([`crate::copies::daemon_log`]), after every other place.
+    pub fn push_daemon_log(&mut self, hits: &[crate::copies::DaemonLogHit]) {
+        for hit in hits {
+            self.remaining.push(match &hit.unreadable {
+                None => Remaining::DaemonLog {
+                    file: hit.file.clone(),
+                    lines: hit.lines,
+                },
+                Some(e) => Remaining::DaemonLogUnchecked {
+                    file: hit.file.clone(),
+                    unchecked: e.clone(),
+                },
+            });
+        }
     }
 }
 
@@ -1039,6 +1065,41 @@ mod tests {
 
     fn text_of(v: &serde_json::Value) -> String {
         v.to_string()
+    }
+
+    /// DMD-110: a daemon log hit is one `daemon_log` entry after every other
+    /// place, with the file and a line count; an unreadable file says why.
+    #[test]
+    fn daemon_log_hits_go_last_under_remaining() {
+        use crate::copies::DaemonLogHit;
+        let (root, _lock, _g) = setup("daemon-log", &[learning('A', "x", false)]);
+        let report = preview(&root, &eid('A')).unwrap();
+        let mut outcome = ForgetOutcome::new(
+            &root,
+            &report,
+            IndexOutcome::RefreshFailed,
+            &GitScan::NoRepo,
+        );
+        outcome.push_daemon_log(&[
+            DaemonLogHit {
+                file: "~/.agent/dreamd.log".to_string(),
+                lines: 2,
+                unreadable: None,
+            },
+            DaemonLogHit {
+                file: "~/.agent/dreamd.log.1".to_string(),
+                lines: 0,
+                unreadable: Some("permission denied".to_string()),
+            },
+        ]);
+        assert_eq!(
+            serde_json::to_value(&outcome.remaining).unwrap(),
+            serde_json::json!([
+                {"place": "index", "reason": "refresh_failed"},
+                {"place": "daemon_log", "file": "~/.agent/dreamd.log", "lines": 2},
+                {"place": "daemon_log", "file": "~/.agent/dreamd.log.1", "unchecked": "permission denied"},
+            ])
+        );
     }
 
     /// A rescan that found nothing.

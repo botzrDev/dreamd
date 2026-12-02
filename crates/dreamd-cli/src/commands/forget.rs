@@ -45,7 +45,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use dreamd_core::copies::{self, GitScan};
+use dreamd_core::copies::{self, DaemonLogHit, GitScan};
 use dreamd_core::forget::{
     self, ForgetError, ForgetOutcome, ForgetReport, IndexOutcome, LessonEffect, Remaining,
 };
@@ -133,7 +133,10 @@ fn daemon_liveness(path: &Path) -> bool {
 /// `dreamd forget` entry point.
 ///
 /// `socket` is the resolved daemon address path (UDS on Unix,
-/// `~/.agent/server.json` off it; `None` means "no daemon"). `now_sec` is the
+/// `~/.agent/server.json` off it; `None` means "no daemon"). `daemon_log` is
+/// the log the daemon on that address writes; it and its `.1` are read for the
+/// id and never edited (DMD-110). `home` only shortens the log's name in the
+/// output to `~/…`. `now_sec` is the
 /// caller's clock, passed to the cascade. Must not be called from inside a
 /// Tokio runtime: the index refresh builds its own current-thread runtime.
 ///
@@ -151,6 +154,8 @@ fn daemon_liveness(path: &Path) -> bool {
 pub fn run(
     cwd: &Path,
     socket: Option<&Path>,
+    daemon_log: Option<&Path>,
+    home: Option<&Path>,
     id: &str,
     dry_run: bool,
     proof: Option<&Path>,
@@ -177,6 +182,11 @@ pub fn run(
         .dreamd_dir()
         .join(dreamd_core::server::INDEX_DIR_NAME)
         .is_dir();
+    let log_hits = || {
+        daemon_log
+            .map(|log| copies::daemon_log(log, home, &event_id))
+            .unwrap_or_default()
+    };
 
     if dry_run {
         let report = forget::preview(&root, &event_id)?;
@@ -186,7 +196,9 @@ pub fn run(
         } else {
             IndexOutcome::Absent
         };
-        let outcome = ForgetOutcome::new(&root, &report, index, &git);
+        let mut outcome = ForgetOutcome::new(&root, &report, index, &git);
+        let logs = log_hits();
+        outcome.push_daemon_log(&logs);
         writeln!(
             out,
             "would_remove={} lesson={}",
@@ -199,6 +211,7 @@ pub fn run(
         }
         write_remaining(out, &outcome.remaining)?;
         write_git_note(err, &event_id, &git)?;
+        write_log_note(err, &event_id, &logs)?;
         writeln!(err, "dreamd: dry run; nothing written")?;
         return Ok(());
     }
@@ -218,11 +231,14 @@ pub fn run(
     let content = verify::capture(&root, &event_id);
     let report = forget::cascade(&root, lock.ledger(), &event_id, now_sec)?;
     let git = copies::git_history(&root, &event_id);
+    let logs = log_hits();
     if report.cleared.is_empty() {
-        let outcome = ForgetOutcome::new(&root, &report, IndexOutcome::Absent, &git);
+        let mut outcome = ForgetOutcome::new(&root, &report, IndexOutcome::Absent, &git);
+        outcome.push_daemon_log(&logs);
         writeln!(out, "removed=false lesson={}", report.lesson.as_str())?;
         write_remaining(out, &outcome.remaining)?;
         write_git_note(err, &event_id, &git)?;
+        write_log_note(err, &event_id, &logs)?;
         return Ok(());
     }
 
@@ -231,7 +247,8 @@ pub fn run(
     } else {
         (IndexOutcome::Absent, None)
     };
-    let outcome = ForgetOutcome::new(&root, &report, index, &git);
+    let mut outcome = ForgetOutcome::new(&root, &report, index, &git);
+    outcome.push_daemon_log(&logs);
     // After the commit, the index merge and every writer's shutdown.
     let verification = verify::rescan(&root, &event_id, content.as_deref());
     drop(content);
@@ -270,6 +287,7 @@ pub fn run(
     write_remaining(out, &outcome.remaining)?;
     write_verification(out, &verification)?;
     write_git_note(err, &event_id, &git)?;
+    write_log_note(err, &event_id, &logs)?;
 
     match (index_err, proof_err) {
         (Some(e), _) | (None, Some(e)) => Err(e),
@@ -357,6 +375,13 @@ fn write_remaining(out: &mut impl Write, remaining: &[Remaining]) -> std::io::Re
             Remaining::DecayArchive { file } => writeln!(out, "remaining: decay_archive {file}")?,
             Remaining::MigrateBackup { file } => writeln!(out, "remaining: migrate_backup {file}")?,
             Remaining::Index { reason } => writeln!(out, "remaining: index reason={reason}")?,
+            Remaining::DaemonLog { file, lines } => {
+                writeln!(out, "remaining: daemon_log {file} lines={lines}")?
+            }
+            Remaining::DaemonLogUnchecked { file, unchecked } => writeln!(
+                out,
+                "remaining: daemon_log {file} unchecked (could not read the file: {unchecked})"
+            )?,
         }
     }
     Ok(())
@@ -444,6 +469,34 @@ fn write_git_note(err: &mut impl Write, id: &EventId, git: &GitScan) -> std::io:
          pushing the rewrite needs --force. Hosted copies (pull requests, caches) can keep it longer."
     )?;
     Ok(())
+}
+
+/// When a daemon log holds the id: which files, and how a user can remove the
+/// lines. dreamd edits none of them (DMD-110).
+fn write_log_note(
+    err: &mut impl Write,
+    id: &EventId,
+    logs: &[DaemonLogHit],
+) -> std::io::Result<()> {
+    let held: Vec<&str> = logs
+        .iter()
+        .filter(|h| h.unreadable.is_none())
+        .map(|h| h.file.as_str())
+        .collect();
+    if held.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        err,
+        "dreamd: the daemon log still holds {id} in {}. dreamd does not edit the log: \
+         every project the daemon serves writes to it.",
+        held.join(" and ")
+    )?;
+    writeln!(
+        err,
+        "dreamd: to remove it, stop the daemon, then delete those lines or the file. \
+         The daemon starts a new log when it next runs."
+    )
 }
 
 /// The paths a forget writes, relative to the project root, for `--dry-run`.
@@ -710,7 +763,9 @@ mod tests {
     ) -> (Result<(), ForgetCliError>, String, String) {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let r = run(cwd, socket, id, dry_run, proof, NOW_SEC, &mut out, &mut err);
+        let r = run(
+            cwd, socket, None, None, id, dry_run, proof, NOW_SEC, &mut out, &mut err,
+        );
         (
             r,
             String::from_utf8(out).unwrap(),

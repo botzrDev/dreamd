@@ -4,7 +4,7 @@ expression: "subcommand_help(\"forget\")"
 ---
 Remove one episodic event, the lesson state built from it, and the copies dreamd keeps of it.
 
-Clears the live log, LESSONS.md, the recurrence counts, the decay archive, the migrate backup, every autosnap and memory branch (each is rewritten without the event; refs keep their names), and the search index (pruned, then merged so the text leaves the segment files). Prints a `cleared:` line, and one `remaining:` line per place a copy is still kept.
+Clears the live log, LESSONS.md, the recurrence counts, the decay archive, the migrate backup, every autosnap and memory branch (each is rewritten without the event; refs keep their names), and the search index (pruned, then merged so the text leaves the segment files). Prints a `cleared:` line, and one `remaining:` line per place a copy is still kept. The daemon log and its `.1` are read for the id and listed as `daemon_log`, never edited.
 
 Then it rescans: it reads every file under .agent/ and every stored index document, deleted ones included, for the event id and text. It prints `verified: complete_in_store`, or `verified: partial` with one `still_present:` line per file that holds either, and exits 3. The provenance ledger keeps the id by design. A `not_checked:` line names what the rescan does not read, such as git history and MCP client transcripts.
 

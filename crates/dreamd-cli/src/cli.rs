@@ -242,7 +242,8 @@ pub enum Command {
     /// rewritten without the event; refs keep their names), and the search
     /// index (pruned, then merged so the text leaves the segment files).
     /// Prints a `cleared:` line, and one `remaining:` line per place a copy
-    /// is still kept.
+    /// is still kept. The daemon log and its `.1` are read for the id and
+    /// listed as `daemon_log`, never edited.
     ///
     /// Then it rescans: it reads every file under .agent/ and every stored
     /// index document, deleted ones included, for the event id and text. It
@@ -1178,6 +1179,18 @@ fn run_forget(args: ForgetArgs) -> ExitCode {
     #[cfg(not(unix))]
     let socket: Option<PathBuf> =
         home_dir().map(|h| dreamd_core::layout::DaemonHome::new(h.join(".agent")).server_json());
+    // The log the daemon on that address writes, as `run_status` resolves it
+    // (DRM-119): `~/.agent/dreamd.log`, else `<socket>.log`. Forget reads it
+    // for the id and never edits it (DMD-110).
+    let home = home_dir();
+    let daemon_log = home.as_deref().map(|h| {
+        let daemon_home = dreamd_core::layout::DaemonHome::new(h.join(".agent"));
+        #[cfg(unix)]
+        if let Some(socket) = socket.as_deref() {
+            return daemon_home.log_file_for(socket);
+        }
+        daemon_home.log_file()
+    });
     let now_sec = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1191,6 +1204,8 @@ fn run_forget(args: ForgetArgs) -> ExitCode {
     match commands::forget::run(
         &cwd,
         socket.as_deref(),
+        daemon_log.as_deref(),
+        home.as_deref(),
         &args.id,
         args.dry_run,
         args.proof.as_deref(),

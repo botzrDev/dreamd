@@ -104,7 +104,7 @@ Passing `dreamd dream --share-personal` — or sending `x-dreamd-share-personal:
 
 On every append — `POST /api/v1/learn` and MCP `append_node` alike — a pattern scrubber runs over `content` **before persistence** (on by default; disable with `redaction = false` in config). It replaces the secret shapes listed in [configuration.md](docs/configuration.md#redaction) with `[REDACTED]` — logging `redaction_hits` but not rejecting the request. `dreamd doctor` lists the stored records that match, by line and event id. It is a fixed pattern list, not a guarantee: a secret in any other shape is stored as written.
 
-Redaction applies to what is stored, not to logs. With `DREAMD_LOG=debug` or `trace`, the MCP server's library logs each request in full, before redaction, so an `append_node` that holds a secret puts it on `dreamd mcp`'s stderr, which your harness may keep in its MCP log. Keep `DREAMD_LOG` at its default when a session may handle secrets.
+Redaction applies to what is stored, not to logs. With `DREAMD_LOG=debug` or `trace`, the MCP server's library logs each request in full, before redaction, so an `append_node` that holds a secret puts it on `dreamd mcp`'s stderr, which your harness may keep in its MCP log. Keep `DREAMD_LOG` at its default when a session may handle secrets. `dreamd forget` does not read that stderr. It does read the daemon log for the forgotten id and reports the lines that hold it, without editing the log ([provenance.md](docs/provenance.md#the-daemon-log)). At `debug` or `trace` the daemon log can also hold content, which forget does not look for.
 
 ## Untrusted-input caps
 
