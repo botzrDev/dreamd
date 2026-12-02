@@ -312,11 +312,9 @@ fn forget_clears_dreamds_copies_and_reports_the_git_commits() {
     assert!(!expected_commits.is_empty());
     // A named branch, taken while the event is in the log. `dreamd memory` is
     // deprecated, and still ships: forget must clear what it stored. It takes
-    // an autosnap too, and autosnap refs are named to the second: in the
-    // cycle's second it would take over the cycle's ref, leaving the cycle's
-    // object unnamed, which forget reports instead of deleting for its first
-    // hour. Step past that second.
-    std::thread::sleep(Duration::from_millis(1100)); // next autosnap ref name
+    // an autosnap too, often in the cycle's second. Its ref then takes a
+    // suffixed name and leaves the cycle's ref alone (DMD-112), so forget
+    // clears both objects now; no step past the second is needed.
     let branch = run(project, home, &["memory", "branch", "keep"]);
     assert!(
         branch.status.success(),
