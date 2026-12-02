@@ -435,7 +435,16 @@ On stderr it prints a command you can run yourself:
 git filter-repo --blob-callback 'blob.data = (b"" if blob.data.startswith(b"---\nlast_updated:") else b"".join(l for l in blob.data.splitlines(True) if b"\"id\":\"evt_01M3YEGYSZVX7594HBPM64XHR6\"" not in l)) if b"evt_01M3YEGYSZVX7594HBPM64XHR6" in blob.data else blob.data'
 ```
 
-In every file of every commit that holds the id, it empties a `LESSONS.md` (as `forget` deletes a lesson built from the event) and drops the line holding the record's `"id":"<id>"` from any other file, which in dreamd's files is the event's own log line. Before you run it:
+In every file of every commit that holds the id, it empties a `LESSONS.md` (as `forget` deletes a lesson built from the event) and drops the line holding the record's `"id":"<id>"` from any other file, which in dreamd's files is the event's own log line.
+
+What it changes beyond the event, found by running it on a test repository with git-filter-repo 2.47.0 (DMD-79):
+
+- It does not look at paths. A file anywhere in the repository that starts with `---` and `last_updated:` and holds the id is emptied whole, and a line holding `"id":"<id>"` is dropped from any file, not only under `.agent/`. Files that mention the id another way are left as they were.
+- An emptied `LESSONS.md` loses every lesson it held, not only the one built from the event. Only past commits change: the live `LESSONS.md`, which `forget` already rewrote, no longer holds the id.
+- It drops commits the rewrite leaves empty.
+- It removes the `origin` remote, so add it back before you push.
+
+In that run every other event kept its log line in every commit, no reachable blob and no object in the rewritten clone held the event's text, and `dreamd forget --dry-run` in the clone reported no `git_history` or `git_reflog`. Before you run it:
 
 - It needs [git-filter-repo](https://github.com/newren/git-filter-repo), a separate install.
 - It rewrites the id of every commit on every branch, and ends with `git reset --hard`: commit or stash your work first.

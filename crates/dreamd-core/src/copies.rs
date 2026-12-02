@@ -654,6 +654,12 @@ pub const REFLOG_PRUNE_COMMAND: &str = "git reflog expire --expire=now --all && 
 /// as `dreamd forget` unlinks the live file when a lesson was built from the
 /// event, and drops every line holding the record's `"id":"<id>"` from every
 /// other file, which in dreamd's files is the record's own log line.
+///
+/// The callback does not look at paths (DMD-79): a file outside `.agent/`
+/// that starts with `---\nlast_updated:` and holds the id is emptied too, a
+/// line outside `.agent/` holding `"id":"<id>"` is dropped too, and an
+/// emptied `LESSONS.md` loses every lesson it held. `dreamd forget` says so
+/// next to the command.
 pub fn rewrite_command(id: &EventId) -> String {
     let id = id.as_str();
     format!(
