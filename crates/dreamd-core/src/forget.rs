@@ -401,8 +401,16 @@ pub enum Remaining {
     /// The git repository could not be read, so git history was not checked.
     #[serde(rename = "git_history")]
     GitUnchecked { unchecked: String },
+    /// Commits reachable from `HEAD` or any ref whose message names the id
+    /// (DMD-108), such as a dream cycle commit's `cited:` and `pinned:`
+    /// lines. Messages hold ids, never content.
+    GitCommitMessage {
+        commits: usize,
+        first: String,
+        last: String,
+    },
     /// Commits that only a reflog entry reaches, not `HEAD` or any ref, whose
-    /// dreamd files hold the id (DMD-116). Git keeps them until the entry
+    /// dreamd files or message hold the id (DMD-116, DMD-108). Git keeps them until the entry
     /// expires and `git gc` prunes them.
     GitReflog { commits: usize, paths: Vec<String> },
     /// A branch object the forget could not rewrite.
@@ -473,6 +481,13 @@ impl ForgetOutcome {
             GitScan::Scanned(_) | GitScan::NoRepo => {}
         }
         if let GitScan::Scanned(history) = git {
+            if history.message_commits > 0 {
+                remaining.push(Remaining::GitCommitMessage {
+                    commits: history.message_commits,
+                    first: history.message_first.clone().unwrap_or_default(),
+                    last: history.message_last.clone().unwrap_or_default(),
+                });
+            }
             if history.reflog_commits > 0 {
                 remaining.push(Remaining::GitReflog {
                     commits: history.reflog_commits,
@@ -1028,6 +1043,9 @@ mod tests {
             first: Some("1".repeat(40)),
             last: Some("2".repeat(40)),
             paths: vec![".agent/episodic/AGENT_LEARNINGS.jsonl".to_string()],
+            message_commits: 3,
+            message_first: Some("3".repeat(40)),
+            message_last: Some("4".repeat(40)),
             reflog_commits: 1,
             reflog_paths: vec![".agent/semantic/LESSONS.md".to_string()],
             workdir: std::path::PathBuf::from("/home/someone/project"),
@@ -1055,6 +1073,11 @@ mod tests {
                 "first": "1".repeat(40),
                 "last": "2".repeat(40),
                 "paths": [".agent/episodic/AGENT_LEARNINGS.jsonl"],
+            }, {
+                "place": "git_commit_message",
+                "commits": 3,
+                "first": "3".repeat(40),
+                "last": "4".repeat(40),
             }, {
                 "place": "git_reflog",
                 "commits": 1,

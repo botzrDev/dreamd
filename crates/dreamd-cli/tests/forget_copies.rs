@@ -928,3 +928,88 @@ fn a_daemon_log_line_holding_the_id_is_reported_and_left_in_place() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), log_bytes);
     assert_eq!(std::fs::read_to_string(&rotated).unwrap(), rotated_bytes);
 }
+
+/// DMD-108: a commit whose message alone names the forgotten id, as a dream
+/// cycle commit's `cited:` and `pinned:` lines do, is reported under
+/// `remaining` as `git_commit_message`, in the output, the stderr note and
+/// the receipt, and the printed command now rewrites messages too. No commit
+/// is changed.
+#[test]
+fn a_commit_message_naming_the_id_is_reported() {
+    let project = tempfile::tempdir().expect("project tempdir");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let (project, home) = (project.path(), home.path());
+
+    git(project, home, &["init", "-q"]);
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"forget_message\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
+    let init = run(project, home, &["init"]);
+    assert!(init.status.success(), "dreamd init: {}", describe(&init));
+    commit(project, home, "init");
+    // The event is never committed: only the message names it.
+    let id = append(project, home);
+    let message = format!(
+        "dreamd: cycle 2026-12-02\n\ncited: {id} {ARCHIVED_ID}\npinned: {id} {ARCHIVED_ID}"
+    );
+    git(
+        project,
+        home,
+        &["commit", "-q", "--allow-empty", "-m", &message],
+    );
+    let named = git(project, home, &["rev-parse", "HEAD"]);
+    let named = named.trim();
+    assert_eq!(commits_holding(project, home, &id), Vec::<String>::new());
+
+    let receipt = home.join("receipt.json");
+    let forget = run(
+        project,
+        home,
+        &["forget", &id, "--proof", receipt.to_str().unwrap()],
+    );
+    assert!(forget.status.success(), "forget: {}", describe(&forget));
+    let out = String::from_utf8_lossy(&forget.stdout);
+    let err = String::from_utf8_lossy(&forget.stderr);
+    assert!(out.starts_with("removed=true "), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l
+                == format!("remaining: git_commit_message commits=1 first={named} last={named}")),
+        "{out}"
+    );
+    assert!(!out.contains("remaining: git_history"), "{out}");
+    assert!(!out.contains("remaining: git_reflog"), "{out}");
+    assert!(!out.contains("git_commit_messages"), "{out}");
+    assert!(
+        err.contains(&format!("in the message of commit {}.", &named[..12])),
+        "{err}"
+    );
+    assert!(err.contains("git filter-repo --blob-callback"), "{err}");
+    assert!(err.contains("--message-callback"), "{err}");
+
+    let text = std::fs::read_to_string(&receipt).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["remaining"],
+        serde_json::json!([{
+            "place": "git_commit_message",
+            "commits": 1,
+            "first": named,
+            "last": named,
+        }])
+    );
+    assert!(!v["verification"]["not_checked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "git_commit_messages"));
+
+    // dreamd changed no commit.
+    assert_eq!(git(project, home, &["rev-parse", "HEAD"]).trim(), named);
+    assert_eq!(
+        git(project, home, &["log", "-1", "--format=%B"]).trim_end(),
+        message
+    );
+}
