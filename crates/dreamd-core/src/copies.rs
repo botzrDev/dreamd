@@ -675,19 +675,44 @@ pub const REFLOG_PRUNE_COMMAND: &str = "git reflog expire --expire=now --all && 
 /// A `git filter-repo` command that removes `id` from every commit in the
 /// repository, for a POSIX shell. dreamd never runs it.
 ///
-/// Its blob callback empties every rendered `LESSONS.md` that holds the id,
-/// as `dreamd forget` unlinks the live file when a lesson was built from the
-/// event, and drops every line holding the record's `"id":"<id>"` from every
-/// other file, which in dreamd's files is the record's own log line. Its
+/// Its blob callback ([`blob_callback`]) drops every `LESSONS.md` section that
+/// holds the id and drops every line holding the record's `"id":"<id>"` from
+/// every other file, which in dreamd's files is the record's own log line. Its
 /// message callback ([`message_callback`]) drops the id from the `cited:` and
 /// `pinned:` lines of every commit message (DMD-108).
 pub fn rewrite_command(id: &EventId) -> String {
     let id = id.as_str();
     format!(
-        "git filter-repo --blob-callback 'blob.data = (b\"\" if blob.data.startswith(b\"---\\nlast_updated:\") \
-         else b\"\".join(l for l in blob.data.splitlines(True) if b\"\\\"id\\\":\\\"{id}\\\"\" not in l)) \
-         if b\"{id}\" in blob.data else blob.data' --message-callback '{}'",
+        "git filter-repo --blob-callback '{}' --message-callback '{}'",
+        blob_callback(id),
         message_callback(id)
+    )
+}
+
+/// The body of the `git filter-repo --blob-callback` that [`rewrite_command`]
+/// prints, Python that sets `blob.data` (DMD-79). A blob that does not hold
+/// `id` is kept byte for byte.
+///
+/// A blob that starts `---\nlast_updated:` and holds a
+/// `<!-- dreamd:lesson id="` tag is a rendered `LESSONS.md`. It is split into
+/// its sections, each of which starts `---\nlast_updated:` (DMD-145), and every
+/// section that holds the id is dropped; the other sections are kept byte for
+/// byte, so a lesson for another cluster survives the rewrite. A version whose
+/// only section held the id becomes empty. A section the id is only a
+/// citation of is dropped whole, where the live `dreamd forget` keeps the
+/// lesson and drops the citation.
+///
+/// Every other blob loses each line that holds `"id":"<id>"`, the record's
+/// own log line, and keeps the rest. The callback sees no path, so a Markdown
+/// file of the user's whose front matter starts `last_updated:` is not taken
+/// for a `LESSONS.md` unless it also holds a dreamd lesson tag. Holds no `'`.
+pub fn blob_callback(id: &str) -> String {
+    format!(
+        "d = blob.data; s = b\"---\\nlast_updated:\"; \
+         blob.data = (b\"\".join(s + x for x in d.split(s)[1:] if b\"{id}\" not in x) \
+         if d.startswith(s) and b\"<!-- dreamd:lesson id=\\\"\" in d \
+         else b\"\".join(l for l in d.splitlines(True) if b\"\\\"id\\\":\\\"{id}\\\"\" not in l)) \
+         if b\"{id}\" in d else d"
     )
 }
 
@@ -1056,6 +1081,10 @@ mod tests {
         assert!(cmd.starts_with("git filter-repo --blob-callback '"));
         assert!(cmd.ends_with('\''));
         assert_eq!(cmd.matches('\'').count(), 4, "two single-quoted arguments");
+        assert!(cmd.starts_with(&format!(
+            "git filter-repo --blob-callback '{}'",
+            blob_callback(A)
+        )));
         assert!(cmd.contains(&format!("' --message-callback '{}'", message_callback(A))));
         assert!(cmd.contains(A));
     }
@@ -1100,6 +1129,69 @@ mod tests {
                 &format!("dreamd: cycle 2026-05-26\r\n\r\ncited: {A}0 {A}\r\npinned: {A}\r\n"),
                 &format!("dreamd: cycle 2026-05-26\r\n\r\ncited: {A}0\r\n"),
             ),
+        ];
+        let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let out = match std::process::Command::new("python3")
+            .arg("-c")
+            .arg(&script)
+            .args(cases.iter().map(|(input, _)| hex(input)))
+            .output()
+        {
+            Ok(out) => out,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => panic!("python3: {e}"),
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let got: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+        for (i, (input, want)) in cases.iter().enumerate() {
+            assert_eq!(
+                String::from_utf8_lossy(got[i]),
+                *want,
+                "case {i}: {input:?}"
+            );
+        }
+    }
+
+    /// DMD-79: the blob callback, run as `git filter-repo` runs it (the body
+    /// of a Python function of `blob`), drops the `LESSONS.md` sections and
+    /// the log lines that hold the id, and keeps every other byte. Skipped
+    /// where no `python3` is installed.
+    #[test]
+    fn blob_callback_drops_sections_and_lines_that_hold_the_id_only() {
+        let body = blob_callback(A);
+        let script = format!(
+            "import sys\n\
+             class B: pass\n\
+             def cb(blob):\n    {body}\n\
+             for arg in sys.argv[1:]:\n    \
+             b = B(); b.data = bytes.fromhex(arg); cb(b)\n    \
+             sys.stdout.buffer.write(b.data + b\"\\0\")\n"
+        );
+        let section = |cluster: &str, id: &str| {
+            format!(
+                "---\nlast_updated: \"2026-12-02T00:00:00Z\"\nprompt_version: \"deterministic-only\"\n\
+                 cluster_key: \"{cluster}\"\ncitations: \"{id}\"\n---\n\
+                 <!-- dreamd:lesson id=\"{id}\" cluster=\"{cluster}\" -->\nbody of {cluster}\n\
+                 <!-- /dreamd:lesson -->\n"
+            )
+        };
+        let mine = section("python::db", A);
+        let other = section("rust::fmt", "evt_b");
+        let log_a = format!("{{\"id\":\"{A}\",\"content\":\"x\"}}\n");
+        let log_b = "{\"id\":\"evt_b\",\"content\":\"y\"}\n".to_string();
+        let note = format!("---\nlast_updated: 2026-12-01\n---\nThe bad memory was {A}.\n");
+        let cases: Vec<(String, String)> = vec![
+            (mine.clone(), String::new()),
+            (format!("{mine}{other}"), other.clone()),
+            (format!("{other}{mine}"), other.clone()),
+            (other.clone(), other.clone()),
+            (format!("{log_b}{log_a}{log_b}"), format!("{log_b}{log_b}")),
+            (note.clone(), note),
+            ("no id here\n".to_string(), "no id here\n".to_string()),
         ];
         let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
         let out = match std::process::Command::new("python3")
