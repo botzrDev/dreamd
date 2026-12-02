@@ -24,7 +24,7 @@ workspace = true
 
 [features]
 default = []
-# AILAB-206 — Streamable HTTP MCP transport for `dreamd mcp --bind`
+# AILAB-206: Streamable HTTP MCP transport for `dreamd mcp --bind`
 # (`mcp::http`). rmcp's server half only: no streamable-HTTP client feature.
 # Off by default: it adds about 1.5 MB to the stripped binary, and the default
 # release build must stay under the NFR-2 size gate (`MAX_BYTES` in ci.yml). A build
@@ -32,7 +32,7 @@ default = []
 # CI clippy and tests run `--all-features`, so this code is still linted and
 # tested there.
 mcp-http = ["rmcp/transport-streamable-http-server"]
-# BZR-188 — fastembed is compiled only with this feature. The default
+# BZR-188: fastembed is compiled only with this feature. The default
 # release binary is the NFR-2 artifact and must not link it.
 # Deprecated in 1.2.0, removed in 2.0 (BZR-1245).
 vectors = ["dep:fastembed"]
@@ -56,31 +56,31 @@ lru = "0.18.2"
 # Logging facade for the whole crate; `observability::init_tracing` installs
 # the subscriber.
 tracing = "0.1"
-# WEG-32 — tracing baseline. `tracing-subscriber` is the subscriber
+# WEG-32: tracing baseline. `tracing-subscriber` is the subscriber
 # that lights up the existing `tracing` facade callsites (stderr console layer +
 # JSON file layer); `env-filter` reads DREAMD_LOG, `json` formats the file log
 # (and non-TTY console). `tracing-appender` provides the non-blocking file
 # writer + WorkerGuard. Both MIT. `observability::init_tracing` is the sole user.
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
-# WEG-67 — Axum 0.8 HTTP server. default-features = true pulls hyper +
+# WEG-67: Axum 0.8 HTTP server. default-features = true pulls hyper +
 # tower-service; tower-http is its own dependency below.
 axum = { version = "0.8", default-features = true }
-# BZR-194 — repeatable `exclude=` on `GET /api/v1/recall`. axum's `Query`
+# BZR-194: repeatable `exclude=` on `GET /api/v1/recall`. axum's `Query`
 # cannot collect a repeated key into a Vec, so `RecallParams::from_query`
 # splits pairs itself. Pinned to "0.7" to land on the 0.7.1 axum already
 # resolves (default `query` feature); adds no new crate to the graph.
 serde_urlencoded = "0.7"
-# AILAB-189 / WEG-144 — per-request HTTP spans (peer UID + request id) on the
+# AILAB-189 / WEG-144: per-request HTTP spans (peer UID + request id) on the
 # UDS router; `server::http::router::build_router` is the sole user. Pinned to
 # "0.6" to land on the 0.6.11 already resolved in Cargo.lock as a reqwest
 # transitive, so this adds no new version to the graph. `trace` and
 # `request-id` are not enabled on that transitive build, though, so turning
 # them on here is a real feature expansion rather than a no-op: `trace` brings
 # tower-http's own `tracing` integration, `request-id` brings its optional
-# `uuid` (v4) — deliberately preferred over taking a direct `uuid` dep in this
+# `uuid` (v4), deliberately preferred over taking a direct `uuid` dep in this
 # crate for one call site. `default-features = false` keeps compression /
-# fs / cors / auth off. MIT — already covered by the deny.toml global allow
+# fs / cors / auth off. MIT, already covered by the deny.toml global allow
 # list, no new per-crate exception.
 tower-http = { version = "0.6", default-features = false, features = ["trace", "request-id"] }
 # Tantivy (WEG-42). `server::tantivy_handle::TantivyIndexHandle` opens the
@@ -88,7 +88,7 @@ tower-http = { version = "0.6", default-features = false, features = ["trace", "
 # drives the 5-second commit cadence. The `tantivy_spike` helper binary uses
 # it too; a `[[bin]]` target in a library crate cannot see `[dev-dependencies]`.
 tantivy = "0.27"
-# WEG-43 salience collector — `OrderedFloat<f64>` for the BinaryHeap
+# WEG-43 salience collector: `OrderedFloat<f64>` for the BinaryHeap
 # `Ord` impl (f64 alone is only `PartialOrd`). Pin at "5" to match the
 # version already resolved transitively via tantivy (5.3.0 in Cargo.lock),
 # avoiding a duplicate compilation of the 4.x line.
@@ -100,7 +100,7 @@ ordered-float = "5"
 figment = { version = "0.10", features = ["toml"] }
 dirs = "5"
 toml = "0.8"
-# MCP server for `dreamd mcp` (WEG-77). Workspace dep — features ["server",
+# MCP server for `dreamd mcp` (WEG-77). Workspace dep; features ["server",
 # "transport-io"] pull in schemars; `macros` feature is on by default so
 # #[tool] / #[tool_router] / #[tool_handler] are available without an explicit
 # feature flag.
@@ -112,26 +112,26 @@ schemars = "1"
 # Patterns for the `redaction` module. Already resolved transitively via
 # tantivy, so the direct dep adds no new crate to the graph.
 regex = "1"
-# WEG-63 — the `autobiography` commit on dream-cycle completion. git2 wraps
+# WEG-63: the `autobiography` commit on dream-cycle completion. git2 wraps
 # libgit2 (C) and adds about 1–2 MB to the stripped binary, which counts
 # against the NFR-2 size gate (`MAX_BYTES` in ci.yml).
 git2 = "0.21"
-# WEG-72 — SO_PEERCRED middleware. `serve_uds` drives hyper-util's
+# WEG-72: SO_PEERCRED middleware. `serve_uds` drives hyper-util's
 # auto-HTTP connection builder so each accepted UDS stream is served via
 # HTTP/1.1 or HTTP/2. Pin to "0.1" to match the 0.1.20 already resolved
 # transitively via axum.
 hyper-util = { version = "0.1", features = ["server", "http1", "http2"] }
-# WEG-259 — HTTP-over-UDS client for the Remote MCP backend (`daemon_client`).
+# WEG-259: HTTP-over-UDS client for the Remote MCP backend (`daemon_client`).
 # hyper 1 (client + http1) drives the per-call `http1::handshake` request path;
 # http-body-util + bytes build/collect request and response bodies. All three
 # are pinned to the majors already resolved in Cargo.lock (hyper 1.9.0,
-# http-body-util 0.1.3, bytes 1.11.1) — no new majors, no extra HTTP client.
+# http-body-util 0.1.3, bytes 1.11.1) with no new majors, no extra HTTP client.
 hyper = { version = "1", features = ["client", "http1"] }
 http-body-util = "0.1"
 bytes = "1"
-# AILAB-204 — LLM client for the dream cycle's lesson composition.
+# AILAB-204: LLM client for the dream cycle's lesson composition.
 # `MIT OR Apache-2.0`; the production backend lives in `llm::GenaiBackend` and is
-# the only module that touches this crate. Pinned to "0.6" (resolved 0.6.5) —
+# the only module that touches this crate. Pinned to "0.6" (resolved 0.6.5);
 # 0.7 is still pre-release. The 30s per-attempt timeout is genai's own
 # `WebConfig::with_timeout`, so no extra HTTP/timeout crate is needed.
 #
@@ -139,22 +139,22 @@ bytes = "1"
 # is CDLA-Permissive-2.0, which needs the per-crate `deny.toml` exception
 # (permissive *data* license on the Mozilla CA bundle; reviewed).
 genai = "0.6"
-# AILAB-196 — pre-call token estimator behind the `cost_cap_usd` gate.
+# AILAB-196: pre-call token estimator behind the `cost_cap_usd` gate.
 # `llm::estimate_prompt_cost` counts the composition prompt before the HTTP call
 # so an over-cap cycle degrades to the deterministic body instead of billing for
 # it. The `cl100k_base` encoding is compiled in via `include_str!`, so counting
-# is pure CPU with no network at run time — deliberately no `async-openai`
+# is pure CPU with no network at run time, deliberately no `async-openai`
 # feature (that one pulls an HTTP client for a remote count dreamd never makes) and
 # no `dhat-heap`; `default = []`, so the bare dep is already the minimal set.
-# MIT, already in the global allow list — `deny.toml` needs no exception.
+# MIT, already in the global allow list; `deny.toml` needs no exception.
 tiktoken-rs = "0.12"
-# BZR-173 — `memory_store::MemoryStore` is an async trait held as
+# BZR-173: `memory_store::MemoryStore` is an async trait held as
 # `Arc<dyn MemoryStore>` by the MCP server; native `async fn` in traits is not
 # dyn-compatible. Already resolved transitively via rmcp and tantivy-common
 # (0.1.89 in Cargo.lock), so this adds no new crate to the graph. MIT OR
 # Apache-2.0.
 async-trait = "0.1"
-# BZR-160 — SHA-256 object ids and file digests for `snapshot` (`branches/1.0`,
+# BZR-160: SHA-256 object ids and file digests for `snapshot` (`branches/1.0`,
 # docs/branching.md). RustCrypto, MIT OR Apache-2.0. Hex is `{:02x}` over the
 # digest; no `hex` crate.
 sha2 = "0.10"
@@ -168,7 +168,7 @@ ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"
 # DMD-38: the 32-byte provenance key seed. Pinned to 0.2, as dreamd-cli is
 # (0.2.17 in Cargo.lock), so no second copy is added.
 getrandom = "0.2"
-# BZR-188 — optional embedder seam (`vectors` module). Behind the `vectors`
+# BZR-188: optional embedder seam (`vectors` module). Behind the `vectors`
 # feature only; the default release binary must not link it (NFR-2).
 # Apache-2.0.
 fastembed = { version = "5", optional = true }
@@ -185,9 +185,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "macros", "
 tempfile = "3"
 # Property tests: episodic scan (WEG-132), salience (WEG-47).
 proptest = "1"
-# WEG-48 — Criterion benchmark harness for recall() latency.
+# WEG-48: Criterion benchmark harness for recall() latency.
 criterion = "0.5"
-# WEG-67 — `tower::ServiceExt::oneshot` for axum router unit tests. Pinned
+# WEG-67: `tower::ServiceExt::oneshot` for axum router unit tests. Pinned
 # to "0.5" to match the tower 0.5.3 already resolved transitively via axum.
 tower = "0.5"
 # WEG-43 snapshot test for the salience collector. Uses the workspace pin
@@ -235,13 +235,13 @@ test = false
 bench = false
 doc = false
 
-# WEG-48 — Criterion benchmarks for recall() at n=1k/10k/100k.
+# WEG-48: Criterion benchmarks for recall() at n=1k/10k/100k.
 # `harness = false` is required for Criterion (it provides its own main).
 [[bench]]
 name = "recall"
 harness = false
 
-# BZR-1242 — recall over realistic `skill_action` keys with the recurrence
+# BZR-1242: recall over realistic `skill_action` keys with the recurrence
 # table warmed, and the cost of a cold table build.
 [[bench]]
 name = "recall_subtree"
