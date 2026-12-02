@@ -680,6 +680,11 @@ pub const REFLOG_PRUNE_COMMAND: &str = "git reflog expire --expire=now --all && 
 /// every other file, which in dreamd's files is the record's own log line. Its
 /// message callback ([`message_callback`]) drops the id from the `cited:` and
 /// `pinned:` lines of every commit message (DMD-108).
+///
+/// The blob callback does not look at paths (DMD-79): a line outside `.agent/`
+/// holding `"id":"<id>"` is dropped too, and a past `LESSONS.md` section that
+/// only cites the id is dropped whole. `dreamd forget` says so next to the
+/// command.
 pub fn rewrite_command(id: &EventId) -> String {
     let id = id.as_str();
     format!(

@@ -476,7 +476,13 @@ fn write_git_note(err: &mut impl Write, id: &EventId, git: &GitScan) -> std::io:
             err,
             "dreamd: that needs git-filter-repo (a separate install). It rewrites every commit id on every \
              branch, ends with `git reset --hard`, and refuses a repository that is not a fresh clone \
-             unless you add --force."
+             unless you add --force. It removes the `origin` remote and drops commits it leaves empty."
+        )?;
+        writeln!(
+            err,
+            "dreamd: it reads every file, not only .agent/: any line holding `\"id\":\"{id}\"` is \
+             dropped. In past LESSONS.md versions it drops each lesson that holds the id, including one \
+             that only cites it, and keeps the others."
         )?;
         writeln!(
             err,
@@ -733,6 +739,19 @@ mod tests {
 
         let reachable = git_note(1, 0);
         assert!(reachable.contains("git filter-repo"), "{reachable}");
+        assert!(reachable.contains("not only .agent/"), "{reachable}");
+        assert!(
+            reachable.contains("drops each lesson that holds the id"),
+            "{reachable}"
+        );
+        assert!(
+            reachable.contains("removes the `origin` remote"),
+            "{reachable}"
+        );
+        assert!(
+            reachable.contains("drops commits it leaves empty"),
+            "{reachable}"
+        );
         assert!(!reachable.contains("reflog"), "{reachable}");
 
         let reflog_only = git_note(0, 1);
@@ -749,6 +768,7 @@ mod tests {
             "{reflog_only}"
         );
         assert!(!reflog_only.contains("git filter-repo"), "{reflog_only}");
+        assert!(!reflog_only.contains("not only .agent/"), "{reflog_only}");
     }
 
     /// DMD-108: commits whose message alone names the id get the rewrite
