@@ -40,7 +40,8 @@
 //!
 //! `--provenance` prints the `provenance::verify` report (recomputed Merkle
 //! root, orphan edges, missing edges, corrupt lines) and fails the run on any
-//! fault. It only reads the ledger; it does not rewrite it, and `--repair`
+//! fault. An orphan edge of an event a removal record names is printed as
+//! `forgotten`, not as a fault (DMD-114). It only reads the ledger; it does not rewrite it, and `--repair`
 //! does not touch it either (BZR-148).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1089,7 +1090,9 @@ fn report_next_cycle_cost(
 /// ledger with its stored roots (`provenance::verify_roots`, DMD-125).
 /// Orphans, missing edges, corrupt lines, a stored root the ledger no longer
 /// matches, a corrupt stored-root line, and a verify error fail the check;
-/// `skipped_unknown_kind` is printed and does not. Reads only.
+/// `skipped_unknown_kind` is printed and does not. An orphan whose `from` id
+/// has an unflagged removal record is printed as `forgotten` and does not
+/// fail it either (DMD-114). Reads only.
 fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<bool> {
     let verified = dreamd_core::provenance::verify(agent_root).and_then(|report| {
         let roots = dreamd_core::provenance::verify_roots(agent_root)?;
@@ -1106,7 +1109,22 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
             return Ok(false);
         }
     };
-    let edge_faults = report.orphans.len() + report.missing.len() + report.corrupt_lines.len();
+    // DMD-114: the ledger keeps a forgotten event's id on purpose. An orphan
+    // whose `from` has a removal record that `verify_removals` did not flag
+    // is the trace of a `dreamd forget`, not a fault. Other orphans (the
+    // decay pruner, `memory checkout`, a hand edit of the log) still fail.
+    let flagged: BTreeSet<u64> = removals.faults.iter().map(|(line, _)| *line).collect();
+    let removed: BTreeMap<&str, u64> = removals
+        .records
+        .iter()
+        .filter(|e| !flagged.contains(&e.line))
+        .map(|e| (e.record.event_id.as_str(), e.line))
+        .collect();
+    let (forgotten, orphans): (Vec<_>, Vec<_>) = report
+        .orphans
+        .iter()
+        .partition(|edge| removed.contains_key(edge.from.as_str()));
+    let edge_faults = orphans.len() + report.missing.len() + report.corrupt_lines.len();
     let root_faults = roots.faults.len()
         + roots.corrupt_lines.len()
         + removals.faults.len()
@@ -1116,7 +1134,7 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
         writeln!(out, "provenance: ok root={}", report.root)?;
     } else {
         writeln!(out, "provenance: root={}", report.root)?;
-        for edge in &report.orphans {
+        for edge in &orphans {
             writeln!(
                 out,
                 "provenance: orphan line={} kind={} from={} to={}",
@@ -1204,6 +1222,20 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
             "ledger disagrees with the live memory files"
         };
         writeln!(out, "provenance: {faults} fault(s)  [WARNING: {warning}]")?;
+    }
+    for edge in &forgotten {
+        writeln!(
+            out,
+            "provenance: forgotten line={} kind={} from={} to={} removals_line={}",
+            edge.line,
+            edge.kind,
+            edge.from,
+            edge.to,
+            removed[edge.from.as_str()]
+        )?;
+    }
+    if !forgotten.is_empty() {
+        writeln!(out, "provenance: forgotten_edges={}", forgotten.len())?;
     }
     match &roots.last {
         Some(last) if root_faults == 0 => writeln!(
@@ -1973,6 +2005,46 @@ mod tests {
         assert!(!output.contains("provenance: ok"), "got: {output:?}");
         assert!(!ok, "an orphan edge must fail doctor; got: {output:?}");
         assert_eq!(fs::read(&ledger).unwrap(), body.as_bytes());
+    }
+
+    /// DMD-114: only a removal record doctor does not flag explains an
+    /// orphan. One whose root no stored root has leaves the edge an orphan.
+    #[test]
+    fn provenance_orphan_with_a_flagged_removal_record_stays_an_orphan() {
+        let cfg = Config::default();
+        let (root, _dir) = setup_agent_root("prov-orphan-flagged");
+        let ledger = root.provenance_ledger();
+        fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let id = "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        fs::write(
+            &ledger,
+            format!(
+                "{{\"schema_version\":\"provenance/1.0\",\"kind\":\"index_doc\",\"from\":\"{id}\",\"to\":\"{id}\"}}\n"
+            ),
+        )
+        .unwrap();
+        let hex = "0".repeat(64);
+        fs::write(
+            root.provenance_removals(),
+            format!(
+                "{{\"schema_version\":\"removal/1.0\",\"at\":\"2026-12-02T00:00:00Z\",\"event_id\":\"{id}\",\"ledger_root\":\"{hex}\",\"receipt_sha256\":\"{hex}\"}}\n"
+            ),
+        )
+        .unwrap();
+
+        let (ok, output, _) = run_with(&cfg, &root, None, None, provenance_flags());
+        assert!(
+            output.contains("provenance: removal_root_mismatch removals_line=1\n"),
+            "got: {output:?}"
+        );
+        assert!(
+            output.contains(&format!(
+                "provenance: orphan line=1 kind=index_doc from={id} to={id}\n"
+            )),
+            "got: {output:?}"
+        );
+        assert!(!output.contains("provenance: forgotten"), "got: {output:?}");
+        assert!(!ok, "got: {output:?}");
     }
 
     #[test]
