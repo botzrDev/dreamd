@@ -88,7 +88,7 @@ npx -y dreamd-mcp forget evt_... --proof forget-receipt.json
 git diff .agent/
 ```
 
-After a `forget`, `doctor --provenance` reports the removed event's old ledger edges as orphans and exits 1. That is expected: the ledger is append-only, so it keeps the record that the event once existed.
+After a `forget`, the ledger keeps the removed event's id in its old edge lines, on purpose: the ledger is append-only and holds ids, never content, so it keeps the record that the event once existed. `doctor --provenance` prints those edges as `forgotten`, with the removal record that explains them, and passes ([docs/provenance.md](./docs/provenance.md#the-forgotten-id-stays-in-the-ledger)).
 
 The npm shim does not put `dreamd` on `PATH`, so every command here runs as `npx -y dreamd-mcp <cmd>`. With a `dreamd` binary installed (see [Install](#install)), drop the prefix.
 

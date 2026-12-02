@@ -352,3 +352,77 @@ fn a_removal_record_hashes_the_receipt_and_its_deletion_is_caught() {
         "{after}"
     );
 }
+
+/// DMD-114: the ledger keeps a forgotten event's id on purpose. After a
+/// forget, its old edges are printed as `forgotten` with the removal record
+/// that explains them, and `doctor --provenance` passes. Without that record
+/// they are orphans again and fail it.
+#[test]
+fn a_forgotten_id_stays_in_the_ledger_and_doctor_passes() {
+    let env = store_after_one_cycle();
+    let id = "evt_01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    let receipt = env.project().join("receipt.json");
+    let ledger_before = std::fs::read(ledger_path(&env)).unwrap();
+    let out = env.run(&["forget", "--proof", receipt.to_str().unwrap(), id]);
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+
+    // The id stays: forget appends, never rewrites, the ledger.
+    let ledger_after = std::fs::read(ledger_path(&env)).unwrap();
+    assert!(ledger_after.starts_with(&ledger_before));
+    let ledger_text = String::from_utf8(ledger_after).unwrap();
+    let id_edges = ledger_text
+        .lines()
+        .filter(|l| l.contains(&format!("\"from\":\"{id}\"")))
+        .count();
+    assert!(id_edges > 0, "{ledger_text}");
+
+    // The receipt lists the same edges as orphans, and the rescan keeps the
+    // ledger under `kept_by_design`.
+    let receipt_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    let orphans = receipt_json["orphans"].as_array().unwrap();
+    assert_eq!(orphans.len(), id_edges, "{receipt_json}");
+    let kept = receipt_json["verification"]["kept_by_design"]
+        .as_array()
+        .unwrap();
+    assert!(
+        kept.iter()
+            .any(|k| k["area"] == "ledger" && k["match"] == "id"),
+        "{receipt_json}"
+    );
+
+    let (code, provenance) = doctor_provenance(&env);
+    assert_eq!(code, Some(0), "{provenance}");
+    assert!(provenance.contains("provenance: ok root="), "{provenance}");
+    assert!(!provenance.contains("provenance: orphan "), "{provenance}");
+    for orphan in orphans {
+        let line = format!(
+            "provenance: forgotten line={} kind={} from={id} to={} removals_line=1\n",
+            orphan["line"],
+            orphan["kind"].as_str().unwrap(),
+            orphan["to"].as_str().unwrap()
+        );
+        assert!(provenance.contains(&line), "{line} in {provenance}");
+    }
+    assert!(
+        provenance.contains(&format!("provenance: forgotten_edges={id_edges}\n")),
+        "{provenance}"
+    );
+    // The receipt's root is the ledger root doctor recomputes: the id is
+    // still a leaf, so nothing about the root changes.
+    let root = receipt_json["root"].as_str().unwrap();
+    assert!(
+        provenance.contains(&format!("provenance: ok root={root}\n")),
+        "{provenance}"
+    );
+
+    // With the record gone, nothing explains the edges: they are orphans.
+    std::fs::write(removals_path(&env), b"").unwrap();
+    let (code, after) = doctor_provenance(&env);
+    assert_eq!(code, Some(1), "{after}");
+    assert!(
+        after.contains(&format!("provenance: orphan line={} ", orphans[0]["line"])),
+        "{after}"
+    );
+    assert!(!after.contains("provenance: forgotten"), "{after}");
+}
