@@ -446,10 +446,19 @@ pub struct GitHistory {
     pub last: Option<String>,
     /// The repository paths that hold the id in at least one of them.
     pub paths: Vec<String>,
+    /// Commits reachable from `HEAD` or any ref whose message names the id
+    /// (DMD-108): a dream cycle commit lists the ids its lessons cite on its
+    /// `cited:` and `pinned:` lines. Counted whether or not the commit's files
+    /// also hold the id.
+    pub message_commits: usize,
+    /// The oldest of them, full hex id.
+    pub message_first: Option<String>,
+    /// The newest of them, full hex id.
+    pub message_last: Option<String>,
     /// Commits that only a reflog entry reaches, not `HEAD` or any ref, whose
-    /// dreamd files hold the id: left by a reset, a rebase, an amend or a
-    /// dropped stash entry. Git keeps them until the reflog entry expires and
-    /// `git gc` prunes them.
+    /// dreamd files or message hold the id: left by a reset, a rebase, an
+    /// amend or a dropped stash entry. Git keeps them until the reflog entry
+    /// expires and `git gc` prunes them.
     pub reflog_commits: usize,
     /// The repository paths that hold the id in at least one of them.
     pub reflog_paths: Vec<String>,
@@ -469,7 +478,7 @@ fn repo_path(base: &Path, path: &Path) -> String {
 
 /// Read the project's git repository for commits whose
 /// `.agent/episodic/AGENT_LEARNINGS.jsonl` or `.agent/semantic/LESSONS.md`
-/// holds `id`. Walks every commit reachable from `HEAD` and from every ref,
+/// holds `id`, and for commits whose message names it (DMD-108). Walks every commit reachable from `HEAD` and from every ref,
 /// then every commit that only an entry of the reflog of `HEAD` or of a ref
 /// reaches (DMD-116). Reads only. Unreachable objects that no reflog names
 /// are not looked for: finding them means reading every object in the
@@ -491,10 +500,15 @@ struct BlobCheck<'a> {
 }
 
 impl BlobCheck<'_> {
-    /// Whether a dreamd file of `commit` holds the id. Sets `seen[i]` for each
-    /// path `rels[i]` that does.
-    fn commit_holds(&mut self, commit: git2::Oid, seen: &mut [bool]) -> Result<bool, String> {
+    /// Whether a dreamd file of `commit` holds the id, and whether its message
+    /// names it. Sets `seen[i]` for each path `rels[i]` that holds it.
+    fn commit_holds(
+        &mut self,
+        commit: git2::Oid,
+        seen: &mut [bool],
+    ) -> Result<(bool, bool), String> {
         let commit = self.repo.find_commit(commit).map_err(|e| e.to_string())?;
+        let in_message = holds(commit.message_bytes(), self.needle);
         let tree = commit.tree().map_err(|e| e.to_string())?;
         let mut held = false;
         for (i, rel) in self.rels.iter().enumerate() {
@@ -515,7 +529,7 @@ impl BlobCheck<'_> {
                 seen[i] = true;
             }
         }
-        Ok(held)
+        Ok((held, in_message))
     }
 }
 
@@ -591,16 +605,26 @@ fn scan_git(agent_root: &AgentRoot, id: &EventId) -> Result<Option<GitHistory>, 
     };
     let mut first: Option<git2::Oid> = None;
     let mut last: Option<git2::Oid> = None;
+    let mut message_first: Option<git2::Oid> = None;
+    let mut message_last: Option<git2::Oid> = None;
     for oid in walk {
         let oid = oid.map_err(git)?;
-        if check.commit_holds(oid, &mut seen)? {
+        let (in_files, in_message) = check.commit_holds(oid, &mut seen)?;
+        if in_files {
             history.commits += 1;
             first.get_or_insert(oid);
             last = Some(oid);
         }
+        if in_message {
+            history.message_commits += 1;
+            message_first.get_or_insert(oid);
+            message_last = Some(oid);
+        }
     }
     history.first = first.map(|oid| oid.to_string());
     history.last = last.map(|oid| oid.to_string());
+    history.message_first = message_first.map(|oid| oid.to_string());
+    history.message_last = message_last.map(|oid| oid.to_string());
     history.paths = seen_paths(&rels, &seen);
 
     // Then the commits only a reflog entry reaches: every old and new value
@@ -634,7 +658,8 @@ fn scan_git(agent_root: &AgentRoot, id: &EventId) -> Result<Option<GitHistory>, 
     let mut reflog_seen = vec![false; rels.len()];
     for oid in reflog_walk {
         let oid = oid.map_err(git)?;
-        if check.commit_holds(oid, &mut reflog_seen)? {
+        let (in_files, in_message) = check.commit_holds(oid, &mut reflog_seen)?;
+        if in_files || in_message {
             history.reflog_commits += 1;
         }
     }
@@ -653,9 +678,11 @@ pub const REFLOG_PRUNE_COMMAND: &str = "git reflog expire --expire=now --all && 
 /// Its blob callback empties every rendered `LESSONS.md` that holds the id,
 /// as `dreamd forget` unlinks the live file when a lesson was built from the
 /// event, and drops every line holding the record's `"id":"<id>"` from every
-/// other file, which in dreamd's files is the record's own log line.
+/// other file, which in dreamd's files is the record's own log line. Its
+/// message callback ([`message_callback`]) drops the id from the `cited:` and
+/// `pinned:` lines of every commit message (DMD-108).
 ///
-/// The callback does not look at paths (DMD-79): a file outside `.agent/`
+/// The blob callback does not look at paths (DMD-79): a file outside `.agent/`
 /// that starts with `---\nlast_updated:` and holds the id is emptied too, a
 /// line outside `.agent/` holding `"id":"<id>"` is dropped too, and an
 /// emptied `LESSONS.md` loses every lesson it held. `dreamd forget` says so
@@ -665,7 +692,26 @@ pub fn rewrite_command(id: &EventId) -> String {
     format!(
         "git filter-repo --blob-callback 'blob.data = (b\"\" if blob.data.startswith(b\"---\\nlast_updated:\") \
          else b\"\".join(l for l in blob.data.splitlines(True) if b\"\\\"id\\\":\\\"{id}\\\"\" not in l)) \
-         if b\"{id}\" in blob.data else blob.data'"
+         if b\"{id}\" in blob.data else blob.data' --message-callback '{}'",
+        message_callback(id)
+    )
+}
+
+/// The body of the `git filter-repo --message-callback` that [`rewrite_command`]
+/// prints, a Python function of `message` (bytes) that returns the new
+/// message (DMD-108). It takes `id` off every line that starts `cited: ` or
+/// `pinned: ` and keeps the other ids, drops such a line once no id is left
+/// on it, then drops the blank lines that leaves at the end, keeping the
+/// message's own trailing newlines. Other lines, and every message that does
+/// not hold the id, are kept byte for byte, so a message a person wrote that
+/// names the id elsewhere still names it. Holds no `'`.
+pub fn message_callback(id: &str) -> String {
+    format!(
+        "m = message.splitlines(True); \
+         m = [b\" \".join(w for w in l.rstrip(b\"\\r\\n\").split(b\" \") if w != b\"{id}\") + l[len(l.rstrip(b\"\\r\\n\")):] \
+         if l.startswith((b\"cited: \", b\"pinned: \")) else l for l in m]; \
+         m = b\"\".join(l for l in m if l.strip() not in (b\"cited:\", b\"pinned:\")); \
+         return m.rstrip(b\"\\n\") + message[len(message.rstrip(b\"\\n\")):] if b\"{id}\" in message else message"
     )
 }
 
@@ -1015,8 +1061,76 @@ mod tests {
         let cmd = rewrite_command(&id);
         assert!(cmd.starts_with("git filter-repo --blob-callback '"));
         assert!(cmd.ends_with('\''));
-        assert_eq!(cmd.matches('\'').count(), 2, "one single-quoted argument");
+        assert_eq!(cmd.matches('\'').count(), 4, "two single-quoted arguments");
+        assert!(cmd.contains(&format!("' --message-callback '{}'", message_callback(A))));
         assert!(cmd.contains(A));
+    }
+
+    /// DMD-108: the message callback, run as `git filter-repo` runs it (the
+    /// body of a Python function of `message`), takes the id off the `cited:`
+    /// and `pinned:` lines and keeps everything else. Skipped where no
+    /// `python3` is installed.
+    #[test]
+    fn message_callback_drops_the_id_from_cited_and_pinned_lines_only() {
+        let body = message_callback(A);
+        let script = format!(
+            "import sys\n\
+             def cb(message):\n    {body}\n\
+             for arg in sys.argv[1:]:\n    \
+             sys.stdout.buffer.write(cb(bytes.fromhex(arg)) + b\"\\0\")\n"
+        );
+        let cases: [(&str, &str); 6] = [
+            (
+                &format!(
+                    "dreamd: cycle 2026-05-26\n\ncited: evt_b {A} evt_c\npinned: evt_b {A} evt_c"
+                ),
+                "dreamd: cycle 2026-05-26\n\ncited: evt_b evt_c\npinned: evt_b evt_c",
+            ),
+            (
+                &format!("dreamd: cycle 2026-05-26\n\ncited: {A}\npinned: {A}\n"),
+                "dreamd: cycle 2026-05-26\n",
+            ),
+            (
+                &format!("dreamd: cycle 2026-05-26\n\ncited: {A} evt_b\npinned: {A} evt_b\n"),
+                "dreamd: cycle 2026-05-26\n\ncited: evt_b\npinned: evt_b\n",
+            ),
+            (
+                "dreamd: cycle 2026-05-26\n\ncited: evt_b\npinned: evt_b",
+                "dreamd: cycle 2026-05-26\n\ncited: evt_b\npinned: evt_b",
+            ),
+            (
+                &format!("fix: note {A} by hand\n"),
+                &format!("fix: note {A} by hand\n"),
+            ),
+            (
+                &format!("dreamd: cycle 2026-05-26\r\n\r\ncited: {A}0 {A}\r\npinned: {A}\r\n"),
+                &format!("dreamd: cycle 2026-05-26\r\n\r\ncited: {A}0\r\n"),
+            ),
+        ];
+        let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let out = match std::process::Command::new("python3")
+            .arg("-c")
+            .arg(&script)
+            .args(cases.iter().map(|(input, _)| hex(input)))
+            .output()
+        {
+            Ok(out) => out,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => panic!("python3: {e}"),
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let got: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+        for (i, (input, want)) in cases.iter().enumerate() {
+            assert_eq!(
+                String::from_utf8_lossy(got[i]),
+                *want,
+                "case {i}: {input:?}"
+            );
+        }
     }
 
     /// DMD-110: the log and its `.1` are read for the id, a missing or clean

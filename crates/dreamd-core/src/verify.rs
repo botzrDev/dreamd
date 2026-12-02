@@ -81,7 +81,6 @@ pub const FRAGMENT_MIN_ALNUM: usize = FRAGMENT_BYTES / 2;
 /// Places the rescan does not read, in the order the receipt lists them.
 pub const NOT_CHECKED: &[&str] = &[
     "git_history_contents",
-    "git_commit_messages",
     "git_unreachable_objects",
     "git_remotes_and_clones",
     "mcp_client_transcripts",

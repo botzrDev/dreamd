@@ -55,11 +55,10 @@ the pruner changes what is stored. See [salience.md](./salience.md) and
 | Held lessons in a holdout pilot | Until the pilot ends (28 days by default) | The next cycle after the end serves them. `dreamd forget` removes an event from the held file. |
 | Provenance ledger, stored roots, removal records | Indefinitely, append-only | Never, by design. They hold ids, cluster keys, hashes and signatures, not memory content. A forgotten event's id stays in the ledger and in its removal record. |
 | Daemon log (`~/.agent/dreamd.log`, and `dreamd.log.1`) | Until you delete it. At a start, a log of 8 MiB or more is renamed to `.1`, replacing the older `.1`. | Only when you delete the lines or the file. Warning lines can hold an event id. `dreamd forget` reports the lines that hold the id and never edits the log, which every project the daemon serves writes to. |
-| Git history of `.agent/` | As long as the commits exist | Only when you rewrite history. `dreamd forget` names the commits and prints the command. Clones and remotes keep their copies until each one rewrites. |
+| Git history of `.agent/` | As long as the commits exist | Only when you rewrite history. `dreamd forget` names the commits, and the ones whose message names the event's id, and prints the command. Clones and remotes keep their copies until each one rewrites. |
 | Copies outside the store | Out of dreamd's reach | Agent transcripts, files an agent wrote, model providers that received the text, and your backups keep what they hold. The rescan lists working files under `.agent/` that still hold the event, for you to remove. |
 
-**Known gaps, planned:** dream cycle commit messages can keep a forgotten
-event's id (DMD-108), the git scan skips unreachable objects that no reflog
+**Known gaps, planned:** the git scan skips unreachable objects that no reflog
 names (DMD-116 counts the commits a reflog reaches), and two autosnaps in the
 same second can leave an object with no ref until the next cycle (DMD-112).
 The daemon log is reported, not edited (DMD-110), and debug stderr is not

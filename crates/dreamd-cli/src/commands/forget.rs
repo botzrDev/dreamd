@@ -352,6 +352,14 @@ fn write_remaining(out: &mut impl Write, remaining: &[Remaining]) -> std::io::Re
                 out,
                 "remaining: git_history unchecked (could not read the repository: {unchecked})"
             )?,
+            Remaining::GitCommitMessage {
+                commits,
+                first,
+                last,
+            } => writeln!(
+                out,
+                "remaining: git_commit_message commits={commits} first={first} last={last}"
+            )?,
             Remaining::GitReflog { commits, paths } => writeln!(
                 out,
                 "remaining: git_reflog commits={commits} paths={}",
@@ -394,7 +402,7 @@ fn write_git_note(err: &mut impl Write, id: &EventId, git: &GitScan) -> std::io:
     let GitScan::Scanned(history) = git else {
         return Ok(());
     };
-    if history.commits == 0 && history.reflog_commits == 0 {
+    if history.commits == 0 && history.message_commits == 0 && history.reflog_commits == 0 {
         return Ok(());
     }
     let short = |s: &Option<String>| {
@@ -413,22 +421,37 @@ fn write_git_note(err: &mut impl Write, id: &EventId, git: &GitScan) -> std::io:
             short(&history.last)
         )),
     };
+    let messages = match history.message_commits {
+        0 => None,
+        1 => Some(format!(
+            "the message of commit {}",
+            short(&history.message_first)
+        )),
+        n => Some(format!(
+            "the messages of {n} commits, from {} to {}",
+            short(&history.message_first),
+            short(&history.message_last)
+        )),
+    };
     let reflog = match history.reflog_commits {
         0 => None,
         1 => Some("1 commit only a reflog reaches".to_string()),
         n => Some(format!("{n} commits only a reflog reaches")),
     };
-    let range = match (reachable, reflog) {
-        (Some(a), Some(b)) => format!("{a}, and in {b}"),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
-        (None, None) => return Ok(()),
+    let places: Vec<String> = [reachable, messages, reflog]
+        .into_iter()
+        .flatten()
+        .collect();
+    let range = match places.as_slice() {
+        [] => return Ok(()),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{}, and in {last}", init.join(", in ")),
     };
     writeln!(
         err,
         "dreamd: git history still holds {id} in {range}. dreamd does not rewrite git history."
     )?;
-    if history.commits == 0 {
+    if history.commits == 0 && history.message_commits == 0 {
         // Only reflog entries reach it: no commit to rewrite, only entries to
         // expire and objects to prune.
         writeln!(
@@ -461,6 +484,11 @@ fn write_git_note(err: &mut impl Write, id: &EventId, git: &GitScan) -> std::io:
              `last_updated:` and holds the id is emptied whole, and any line holding `\"id\":\"{id}\"` \
              is dropped. An emptied LESSONS.md loses every lesson it held, not only the one built from \
              this event."
+        )?;
+        writeln!(
+            err,
+            "dreamd: it also takes the id off the cited: and pinned: lines of every commit message. \
+             A message line you wrote that names the id is left as it is."
         )?;
         if history.reflog_commits > 0 {
             writeln!(
@@ -668,10 +696,18 @@ mod tests {
     /// The stderr note for a git scan with `commits` reachable and `reflog`
     /// reflog-only commits holding the id.
     fn git_note(commits: usize, reflog: usize) -> String {
+        git_note_with_messages(commits, 0, reflog)
+    }
+
+    /// The same, with `messages` reachable commits whose message names the id.
+    fn git_note_with_messages(commits: usize, messages: usize, reflog: usize) -> String {
         let history = copies::GitHistory {
             commits,
             first: (commits > 0).then(|| "a".repeat(40)),
             last: (commits > 0).then(|| "b".repeat(40)),
+            message_commits: messages,
+            message_first: (messages > 0).then(|| "c".repeat(40)),
+            message_last: (messages > 0).then(|| "d".repeat(40)),
             reflog_commits: reflog,
             workdir: PathBuf::from("/p"),
             ..copies::GitHistory::default()
@@ -734,6 +770,34 @@ mod tests {
         );
         assert!(!reflog_only.contains("git filter-repo"), "{reflog_only}");
         assert!(!reflog_only.contains("not only .agent/"), "{reflog_only}");
+    }
+
+    /// DMD-108: commits whose message alone names the id get the rewrite
+    /// command, which now also rewrites messages.
+    #[test]
+    fn git_note_names_commit_messages_and_the_rewrite_that_clears_them() {
+        let only = git_note_with_messages(0, 1, 0);
+        assert!(
+            only.contains(&format!("in the message of commit {}.", "c".repeat(12))),
+            "{only}"
+        );
+        assert!(only.contains("git filter-repo"), "{only}");
+        assert!(only.contains("--message-callback"), "{only}");
+        assert!(only.contains("cited: and pinned: lines"), "{only}");
+        assert!(!only.contains(copies::REFLOG_PRUNE_COMMAND), "{only}");
+
+        let all = git_note_with_messages(2, 3, 1);
+        assert!(
+            all.contains(&format!(
+                "in 2 commits, from {} to {}, in the messages of 3 commits, from {} to {}, \
+                 and in 1 commit only a reflog reaches.",
+                "a".repeat(12),
+                "b".repeat(12),
+                "c".repeat(12),
+                "d".repeat(12)
+            )),
+            "{all}"
+        );
     }
 
     fn evt_id(suffix: char) -> String {
@@ -851,7 +915,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar\n\
              verified: complete_in_store files=3 index_documents=none text=too_short\n\
-             not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
         assert_eq!(ids(&jsonl), vec![evt_id('B')]);
         assert!(!root.wal_path().exists());
@@ -889,7 +953,7 @@ mod tests {
             format!(
                 "removed=true lesson=untouched proof={}\ncleared: live_log recurrence_sidecar\n\
                  verified: complete_in_store files=5 index_documents=none text=too_short\n\
-                 not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n",
+                 not_checked: git_history_contents git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n",
                 proof.display()
             )
         );
@@ -1010,7 +1074,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar\n\
              verified: complete_in_store files=3 index_documents=none text=too_short\n\
-             not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
         assert_eq!(ids(&jsonl), vec![evt_id('B')]);
         assert_ne!(
@@ -1063,7 +1127,7 @@ mod tests {
             out,
             "removed=true lesson=untouched\ncleared: live_log recurrence_sidecar index\n\
              verified: complete_in_store files=18 index_documents=1 text=checked\n\
-             not_checked: git_history_contents git_commit_messages git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
+             not_checked: git_history_contents git_unreachable_objects git_remotes_and_clones mcp_client_transcripts llm_providers daemon_home debug_stderr backups_and_sync freed_disk_blocks\n"
         );
 
         assert!(!hits(&root).contains(&evt_id('A')));

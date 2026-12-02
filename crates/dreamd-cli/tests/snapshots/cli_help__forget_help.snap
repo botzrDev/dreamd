@@ -8,7 +8,7 @@ Clears the live log, LESSONS.md, the recurrence counts, the decay archive, the m
 
 Then it rescans: it reads every file under .agent/ and every stored index document, deleted ones included, for the event id and text. It prints `verified: complete_in_store`, or `verified: partial` with one `still_present:` line per file that holds either, and exits 3. The provenance ledger keeps the id by design. A `not_checked:` line names what the rescan does not read, such as git history and MCP client transcripts.
 
-It never rewrites git history. When committed `.agent/` files hold the event, it prints how many commits, the first and last, and a `git filter-repo` command you can run. Until you run it, and until every clone and remote rewrites too, those commits keep the text. The messages of dream cycle commits name the id, and that command does not rewrite them.
+It never rewrites git history. When committed `.agent/` files hold the event, it prints how many commits, the first and last, and a `git filter-repo` command you can run. Until you run it, and until every clone and remote rewrites too, those commits keep the text. It also counts the commits whose message names the id, such as a dream cycle commit's `cited:` and `pinned:` lines, and that command takes the id off those lines.
 
 Stop a live `dreamd watch` first; the command refuses while the daemon is running.
 
