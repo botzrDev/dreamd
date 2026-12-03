@@ -432,10 +432,15 @@ fn skipped_wiring_card_omits_wired_rows_and_the_mcp_undo() {
     );
     // `--harness none` means a global config, so the block names the root
     // (DRM-153, LP-INSTALL-09).
+    // The root is the working directory as the process sees it: canonical
+    // on macOS (`/private/var/...`), and without Windows' `\\?\` verbatim
+    // prefix, which `canonicalize` adds there.
     let root = std::fs::canonicalize(project.path()).unwrap();
+    let root = root.to_str().unwrap();
+    let root = root.strip_prefix(r"\\?\").unwrap_or(root);
     let block = format!(
         r#"{{"mcpServers":{{"dreamd":{{"command":"npx","args":["-y","dreamd-mcp","--project-root",{}]}}}}}}"#,
-        serde_json::to_string(root.to_str().unwrap()).unwrap()
+        serde_json::to_string(root).unwrap()
     );
     assert!(
         stdout.contains(&block),

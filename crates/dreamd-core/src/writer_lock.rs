@@ -506,7 +506,7 @@ fn stamp_path(lock_path: &Path) -> PathBuf {
 }
 
 /// The sibling stamp file on Windows; see [`stamp_path`].
-const HOLDER_FILENAME: &str = "writer.holder";
+pub const HOLDER_FILENAME: &str = "writer.holder";
 
 fn read_stamp(path: &Path) -> Option<Holder> {
     let text = fs::read_to_string(stamp_path(path)).ok()?;

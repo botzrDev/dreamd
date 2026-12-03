@@ -430,9 +430,12 @@ fn mcp_relative_dreamd_sock_exits_one() {
         .output()
         .expect("run dreamd mcp with relative DREAMD_SOCK");
 
+    // Unix refuses the relative DREAMD_SOCK (exit 1). Windows has no socket
+    // and no in-process server: with no `dreamd watch`, it refuses (exit 2).
+    let expected = if cfg!(unix) { 1 } else { 2 };
     assert_eq!(
         out.status.code(),
-        Some(1),
+        Some(expected),
         "stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -442,7 +445,9 @@ fn mcp_relative_dreamd_sock_exits_one() {
         "stderr must be prefixed; got: {stderr}"
     );
     assert!(
-        stderr.contains("DREAMD_SOCK") || stderr.contains("absolute"),
+        stderr.contains("DREAMD_SOCK")
+            || stderr.contains("absolute")
+            || (cfg!(windows) && stderr.contains("start `dreamd watch`")),
         "got: {stderr}"
     );
 }
@@ -470,9 +475,12 @@ fn mcp_manual_only_overrides_auto_config_then_fails_on_sock() {
         .output()
         .expect("run dreamd mcp --manual-only");
 
+    // Unix refuses the relative DREAMD_SOCK (exit 1). Windows has no socket
+    // and no in-process server: with no `dreamd watch`, it refuses (exit 2).
+    let expected = if cfg!(unix) { 1 } else { 2 };
     assert_eq!(
         out.status.code(),
-        Some(1),
+        Some(expected),
         "stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );

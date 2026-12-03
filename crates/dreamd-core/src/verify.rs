@@ -63,7 +63,7 @@ use crate::copies::{self, holds};
 use crate::episodic;
 use crate::layout::AgentRoot;
 use crate::server::INDEX_DIR_NAME;
-use crate::writer_lock::WRITER_LOCK_FILENAME;
+use crate::writer_lock::{HOLDER_FILENAME, WRITER_LOCK_FILENAME};
 
 /// Text shorter than this many bytes is not matched, only the id.
 pub const MIN_TEXT_BYTES: usize = 16;
@@ -532,13 +532,14 @@ pub fn rescan(agent_root: &AgentRoot, id: &EventId, content: Option<&str>) -> Ve
         still_present.insert(finding(path, Match::Unreadable));
     }
 
-    // The project writer lock, which the caller holds, holds only the
-    // holder's pid and kind. Windows locks it against reads, so it is not
-    // read at all.
+    // The project writer lock, which the caller holds, and its Windows
+    // sibling stamp hold only the holder's pid and kind. Windows locks the
+    // lockfile against reads, so neither is read at all.
     let writer_lock = agent_root.dreamd_dir().join(WRITER_LOCK_FILENAME);
+    let holder = agent_root.dreamd_dir().join(HOLDER_FILENAME);
     let mut files_read = 0;
     let mut index_files = Vec::new();
-    for path in files.iter().filter(|p| **p != writer_lock) {
+    for path in files.iter().filter(|p| **p != writer_lock && **p != holder) {
         let f = finding(path, Match::Id);
         if f.area == Area::Index {
             index_files.push(path.clone());

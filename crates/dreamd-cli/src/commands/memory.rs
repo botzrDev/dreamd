@@ -506,14 +506,19 @@ mod tests {
         std::fs::write(root.episodic_jsonl(), b"{\"x\":2}\n").unwrap();
         run_branch(dir.path(), "b", 1_790_690_581, &mut Vec::new()).unwrap();
 
-        let sock = dir.path().join("dreamd.sock");
-        std::fs::write(&sock, b"").unwrap();
-        let err = run_checkout(dir.path(), "a", Some(&sock), &mut Vec::new()).unwrap_err();
-        assert!(err.to_string().contains("stop `dreamd watch`"), "{err}");
-        assert_eq!(
-            std::fs::read(root.episodic_jsonl()).unwrap(),
-            b"{\"x\":2}\n"
-        );
+        // A socket path that exists stands for a live daemon on Unix. On
+        // Windows the address is `server.json` and liveness is a loopback
+        // connect, which `decide_checkout_guard`'s own tests cover.
+        if cfg!(unix) {
+            let sock = dir.path().join("dreamd.sock");
+            std::fs::write(&sock, b"").unwrap();
+            let err = run_checkout(dir.path(), "a", Some(&sock), &mut Vec::new()).unwrap_err();
+            assert!(err.to_string().contains("stop `dreamd watch`"), "{err}");
+            assert_eq!(
+                std::fs::read(root.episodic_jsonl()).unwrap(),
+                b"{\"x\":2}\n"
+            );
+        }
 
         let mut out = Vec::new();
         run_checkout(dir.path(), "a", None, &mut out).unwrap();

@@ -51,6 +51,10 @@ fn wait_or_kill(child: &mut Child, secs: u64) -> ExitStatus {
     }
 }
 
+/// The in-process server answers the session. Windows has no in-process
+/// server (`dreamd mcp` there needs `dreamd watch`), so it refuses instead;
+/// see `mcp_without_a_daemon_refuses_on_windows`.
+#[cfg(unix)]
 #[test]
 fn mcp_normal_lifecycle_exits_zero_on_eof() {
     // A full, well-behaved session: initialize, notifications/initialized, then the
@@ -93,4 +97,26 @@ fn mcp_pre_init_disconnect_terminates_promptly() {
 
     // Panics if it doesn't exit within the deadline — that would be the orphan bug.
     let _ = wait_or_kill(&mut child, 20);
+}
+
+/// Windows has no in-process server: with no `dreamd watch` running,
+/// `dreamd mcp` refuses with exit 2 and names the daemon to start.
+#[cfg(windows)]
+#[test]
+fn mcp_without_a_daemon_refuses_on_windows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let out = Command::new(dreamd_bin())
+        .arg("mcp")
+        .current_dir(tmp.path())
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("run dreamd mcp");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr={stderr}");
+    assert!(
+        stderr.contains("start `dreamd watch` before `dreamd mcp`"),
+        "{stderr}"
+    );
 }
