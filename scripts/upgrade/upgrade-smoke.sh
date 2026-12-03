@@ -3,7 +3,8 @@
 # then the new binary on top of them.
 #
 # The old binary sets the project up the way 1.4.x did (`setup` writes the
-# project's .mcp.json, .cursor/mcp.json and CLAUDE.md block), records events
+# project's .mcp.json, .cursor/mcp.json and CLAUDE.md block; from 1.5.0 with
+# `--scope project`), records events
 # over MCP stdio, runs a dream cycle and commits the store. The new binary
 # then has to: read that store (doctor, recall, doctor --provenance), wire the
 # harness per user with `setup` while leaving the project files and every
@@ -69,7 +70,13 @@ CLAUDE_JSON_BEFORE='{
 '
 printf '%s' "$CLAUDE_JSON_BEFORE" > "$HOME/.claude.json"
 
-"$OLD" setup --yes --harness both > "$WORK/old-setup.out"
+# From 1.5.0 a plain setup wires the user files; `--scope project` keeps the
+# project files an older setup, or a team that commits them, has.
+OLD_SCOPE=()
+if "$OLD" setup --help 2>/dev/null | grep -q -- '--scope'; then
+  OLD_SCOPE=(--scope project)
+fi
+"$OLD" setup --yes --harness both "${OLD_SCOPE[@]}" > "$WORK/old-setup.out"
 [ -f .mcp.json ] || fail "the old setup wrote no .mcp.json"
 [ -f .cursor/mcp.json ] || fail "the old setup wrote no .cursor/mcp.json"
 cp .mcp.json "$WORK/mcp.json.old"
