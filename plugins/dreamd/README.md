@@ -4,7 +4,7 @@ dreamd is long-term memory for AI agents that you can trace, review and roll bac
 
 ## Setup
 
-In each project, run `npx -y dreamd-mcp init` once and commit the `.agent/` folder. If the project already has dreamd in its `.mcp.json` from `dreamd setup`, remove that entry so you don't run it twice.
+In each project, run `npx -y dreamd-mcp init` once and commit the `.agent/` folder. If dreamd is already wired from `dreamd setup` (in `~/.claude.json`, or a project `.mcp.json` from `--scope project` or a setup before 1.5.0), remove that entry so you don't run it twice.
 
 ## What it runs
 

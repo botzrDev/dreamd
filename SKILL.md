@@ -196,7 +196,7 @@ All files are UTF-8 plaintext. `.agent/` is checked into git (except `.dreamd/`)
 
 Add to `.mcp.json` in your project root (Claude Code) or your harness's equivalent config file.
 
-`npx -y dreamd-mcp setup` writes this block for you (`.mcp.json` for Claude Code, `.cursor/mcp.json` for Cursor) and scaffolds `.agent/`; the tools need that folder to exist.
+`npx -y dreamd-mcp setup` writes this block for you, once per user (`~/.claude.json` for Claude Code, `~/.cursor/mcp.json` for Cursor; `--scope project` writes `.mcp.json` and `.cursor/mcp.json` instead), and scaffolds `.agent/`; the tools need that folder to exist.
 
 No Rust required. Node ≥ 18. Prebuilt binaries: linux-x86_64, darwin-x86_64, darwin-aarch64.
 

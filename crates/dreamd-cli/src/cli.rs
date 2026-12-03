@@ -781,10 +781,17 @@ pub struct SetupArgs {
     /// except with `--dry-run`.
     #[arg(short = 'y', long)]
     pub yes: bool,
-    /// Harness(es) to wire up: `claude` writes .mcp.json, `cursor` writes
-    /// .cursor/mcp.json, `both` writes both, `none` writes neither.
+    /// Harness(es) to wire up: `claude`, `cursor`, `both`, or `none` (writes
+    /// no MCP config).
     #[arg(long, value_enum, default_value_t = commands::setup::Harness::Both)]
     pub harness: commands::setup::Harness,
+    /// Where to wire them. `user` (default) writes ~/.claude.json,
+    /// ~/.cursor/mcp.json and a block in ~/.claude/CLAUDE.md once, for every
+    /// folder with a store. `project` writes .mcp.json, .cursor/mcp.json and
+    /// the block in AGENTS.md or CLAUDE.md in this project, for a team that
+    /// commits them.
+    #[arg(long, value_enum, default_value_t = commands::setup::Scope::User)]
+    pub scope: commands::setup::Scope,
     /// Do not write any harness MCP config.
     #[arg(long)]
     pub no_write_mcp: bool,
@@ -1377,7 +1384,10 @@ fn run_mcp(args: McpArgs) -> ExitCode {
                 }
             }
         }
-        None => cwd,
+        None => commands::mcp::discovery_root(
+            &cwd,
+            std::env::var_os(commands::mcp::WORKSPACE_FOLDERS_ENV).as_deref(),
+        ),
     };
     // DRM-103: the config of the store this server will use, found from
     // `effective_root` the way the server finds it. With no store it is the
@@ -1831,10 +1841,16 @@ fn run_setup(args: SetupArgs, interactive: commands::setup::Interactive) -> Exit
     // logging threads if any check under setup ever opens the index (AILAB-575).
     let mut out = crate::pipe::stdout();
     let mut err = crate::pipe::stderr();
+    let Some(user_home) = home_dir() else {
+        eprintln!("dreamd: error — {}", no_home_message());
+        return ExitCode::from(2);
+    };
     let req = commands::setup::SetupRequest {
         cwd: &cwd,
         daemon_home: &daemon_home,
         harness: args.harness,
+        scope: args.scope,
+        user_home: &user_home,
         write_mcp: !args.no_write_mcp,
         force: args.force,
         start_watch: args.wants_start_watch(),

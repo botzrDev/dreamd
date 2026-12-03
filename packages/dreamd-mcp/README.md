@@ -64,7 +64,7 @@ While git has no commit of `.agent/`, `setup` prints the command that commits it
 git add .agent .gitignore && git commit -m "Add dreamd memory" -- .agent .gitignore
 ```
 
-`setup` prompts when it has a TTY; in scripts pass `--yes` with `--harness claude|cursor|both|none`. It rewrites each MCP config as 2-space pretty-printed JSON, so an existing `.mcp.json` or `.cursor/mcp.json` can come back reformatted; other MCP servers in the file are kept. `npx -y dreamd-mcp init` scaffolds the store only, same as `setup --harness none`. `setup --no-write-mcp` skips only the MCP config files; the `CLAUDE.md` block and the Cursor rule are still written. Adapter quickstarts: [Claude Code](https://github.com/botzrDev/dreamd/tree/main/adapters/claude-code) · [Cursor](https://github.com/botzrDev/dreamd/tree/main/adapters/cursor) · [Cline](https://github.com/botzrDev/dreamd/tree/main/adapters/cline)
+`setup` prompts when it has a TTY; in scripts pass `--yes` with `--harness claude|cursor|both|none`. By default it wires each harness once per user: `~/.claude.json` (every other byte of that file is kept), `~/.cursor/mcp.json`, and the dreamd block in `~/.claude/CLAUDE.md`. `--scope project` writes `.mcp.json`, `.cursor/mcp.json` and the project's `CLAUDE.md` or `AGENTS.md` instead. It rewrites each project or Cursor MCP config as 2-space pretty-printed JSON, so an existing `.mcp.json` or `.cursor/mcp.json` can come back reformatted; other MCP servers in the file are kept. `npx -y dreamd-mcp init` scaffolds the store only, same as `setup --harness none`. `setup --no-write-mcp` skips only the MCP config files; the `CLAUDE.md` block and the Cursor rule are still written. Adapter quickstarts: [Claude Code](https://github.com/botzrDev/dreamd/tree/main/adapters/claude-code) · [Cursor](https://github.com/botzrDev/dreamd/tree/main/adapters/cursor) · [Cline](https://github.com/botzrDev/dreamd/tree/main/adapters/cline)
 
 **Several agents at once.** `npx -y dreamd-mcp` connects to a shared daemon if one is running, and otherwise runs a standalone in-process server. Sequential use across tools is safe. To point several agents at the same project simultaneously, start one daemon per machine with `npx -y dreamd-mcp watch` so every write goes through a single serialized writer.
 
@@ -116,7 +116,7 @@ It stops this `$HOME`'s local `dreamd mcp` / `dreamd watch` processes, removes t
 
 Left in place: `~/.agent/registry.toml`, `~/.agent/dreamd.log`, `~/.agent/star-asked`, every project's `.agent/` store, and the login service (remove that with `dreamd service uninstall`). To wipe a project's store, delete `.agent/` and re-run `npx -y dreamd-mcp init` ([troubleshooting](https://github.com/botzrDev/dreamd/blob/main/docs/troubleshooting.md#how-do-i-reset-or-clear-memory)); back it up first if it has value.
 
-**Then remove the client config entry.** `uninstall` does not edit harness configs. Delete the `dreamd` block from `.mcp.json`, Cursor settings or Cline `cline_mcp_settings.json` and reload the client, or the harness respawns dreamd next session.
+**Then remove the client config entry.** `uninstall` does not edit harness configs. Delete the `dreamd` block from `~/.claude.json`, `~/.cursor/mcp.json`, a project `.mcp.json` or Cline `cline_mcp_settings.json` and reload the client, or the harness respawns dreamd next session.
 
 ### Manual fallback
 

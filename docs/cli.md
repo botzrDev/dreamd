@@ -67,13 +67,20 @@ When the systemd unit, LaunchAgent or scheduled task that `dreamd service instal
 
 `dreamd setup` scaffolds `.agent/` and writes harness MCP config.
 
+Since 1.5.0 it wires the harness once per user (`--scope user`, the default, DMD-73). It writes the `dreamd` entry into `~/.claude.json` (Claude Code's user-level `mcpServers`) and `~/.cursor/mcp.json`, and the dreamd block into `~/.claude/CLAUDE.md`. Every other byte of an existing `~/.claude.json` is kept: the entry is inserted, and the file is not reordered or reformatted. Every folder with a `.agent/` store then gets dreamd's tools, and a `git clean -fd` in a repo cannot disconnect them. In a folder with no store, both tools answer that the folder is not set up and name the setup command, and nothing is written. The Cursor rule stays in the project (`.cursor/rules/dreamd-recall.mdc`), because Cursor has no user-level rule file. Run setup once in each project to scaffold its store; the user-level files are then already wired and are left byte for byte.
+
+Cursor may start a server from `~/.cursor/mcp.json` outside the project. When the working directory finds no store, `dreamd mcp` looks in the folders Cursor names in `WORKSPACE_FOLDER_PATHS` and uses the first one with a store. If Cursor answers "not set up" in a project that has one, use `--scope project` for Cursor, or the `--project-root` form in [adapters/cursor/README.md](../adapters/cursor/README.md).
+
+`--scope project` writes the project files instead, as before 1.5.0: `.mcp.json`, `.cursor/mcp.json`, and the dreamd block in `AGENTS.md` or `CLAUDE.md`. Use it for a team that commits those files. Project files from an earlier setup are left as they are; where a project and the user config both name `dreamd`, the harness uses the project entry, and both run the same `npx -y dreamd-mcp`.
+
 Like `init`, it refuses with exit 2 when the project root's `.agent/` would be the daemon home `~/.agent/`, before any prompt, plan line or write, `--dry-run` included. Run it in a project folder below your home directory.
 
 | Flag | Effect |
 |---|---|
 | `-y`, `--yes` | Accept defaults. Required when stdin is not a tty, except with `--dry-run`. |
-| `--harness claude\|cursor\|both\|none` | Which MCP config to write. Default `both`: `.mcp.json` and `.cursor/mcp.json`. |
-| `--no-write-mcp` | Write no MCP config (`.mcp.json`, `.cursor/mcp.json`). The habit files for `--harness` (the dreamd block in `CLAUDE.md` or `AGENTS.md`, the Cursor rule) are still written. For the store and `.gitignore` only, like `dreamd init`, use `--harness none`. |
+| `--harness claude\|cursor\|both\|none` | Which harness to wire. Default `both`. |
+| `--scope user\|project` | Where to wire it. Default `user`: `~/.claude.json`, `~/.cursor/mcp.json` and `~/.claude/CLAUDE.md`. `project`: `.mcp.json`, `.cursor/mcp.json` and the block in `AGENTS.md` or `CLAUDE.md`. |
+| `--no-write-mcp` | Write no MCP config. The habit files for `--harness` (the dreamd block in `~/.claude/CLAUDE.md`, or in `CLAUDE.md` or `AGENTS.md` with `--scope project`, and the Cursor rule) are still written. For the store and `.gitignore` only, like `dreamd init`, use `--harness none`. |
 | `--force` | Replace an existing `mcpServers.dreamd` entry that does not run `npx -y dreamd-mcp`. |
 | `--start-watch` | Start the daemon in the background after scaffolding. When this run starts it, the card's Undo lines name `dreamd uninstall --keep-caches`, which stops it and removes the registry entry, before the line that deletes `.agent/`. |
 | `--no-start-watch` | Print the `dreamd watch` command instead (the default). |

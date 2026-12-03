@@ -9,15 +9,17 @@ cd ~/your-project
 npx -y dreamd-mcp setup --harness claude
 ```
 
-Scaffolds `.agent/` (via `init`) and writes the dreamd block into `.mcp.json` at the project root. It also merges a `<!-- dreamd:start -->` block that tells the next session to search memory and quote a hit. Without an `AGENTS.md` at the project root, the block goes into `CLAUDE.md`. With one, the block goes into `AGENTS.md`: once a `CLAUDE.md` exists, Claude Code loads `AGENTS.md` only through a line `@AGENTS.md` in it. A missing `CLAUDE.md`, an empty one, or one that holds only a dreamd block becomes that one line. A `CLAUDE.md` that already imports `AGENTS.md` loses only its dreamd block. Any other `CLAUDE.md` keeps its block, `AGENTS.md` is not touched, and the card says how to load `AGENTS.md`. Add `--yes` for non-interactive shells. `npx -y dreamd-mcp init` is the scaffold-only primitive if you'd rather wire MCP by hand.
+Scaffolds `.agent/` (via `init`), writes the dreamd entry into `~/.claude.json` (Claude Code's user-level MCP servers) and merges a `<!-- dreamd:start -->` block into `~/.claude/CLAUDE.md` that tells each session to search memory and quote a hit. Both are user-level, so one run serves every project with a `.agent/` store, and a `git clean -fd` cannot remove them. Every other byte of `~/.claude.json` is kept. In a folder with no store, dreamd's tools answer that it is not set up. Run setup in each further project to scaffold its store.
+
+With `--scope project`, setup writes the project files instead, as before 1.5.0: the dreamd block into `.mcp.json` at the project root and the habit block into the project. Without an `AGENTS.md` at the project root, the block goes into `CLAUDE.md`. With one, the block goes into `AGENTS.md`: once a `CLAUDE.md` exists, Claude Code loads `AGENTS.md` only through a line `@AGENTS.md` in it. A missing `CLAUDE.md`, an empty one, or one that holds only a dreamd block becomes that one line. A `CLAUDE.md` that already imports `AGENTS.md` loses only its dreamd block. Any other `CLAUDE.md` keeps its block, `AGENTS.md` is not touched, and the card says how to load `AGENTS.md`. Add `--yes` for non-interactive shells. `npx -y dreamd-mcp init` is the scaffold-only primitive if you'd rather wire MCP by hand.
 
 ## 2. MCP config
 
-`setup --harness claude` already wrote the project-level config — skip to step 3. Wire it by hand only if you ran `--no-write-mcp` / `--harness none`, or want dreamd in every project.
+`setup --harness claude` already wrote the user-level config, so skip to step 3. Wire it by hand only if you ran `--no-write-mcp` / `--harness none`.
 
-**Project-level:** copy [`.mcp.json.example`](./.mcp.json.example) to `.mcp.json` at your project root.
+**User-level (all projects):** what `setup` writes. By hand: `claude mcp add --scope user dreamd -- npx -y dreamd-mcp`. Each project still needs its own `.agent/` (`npx -y dreamd-mcp init`).
 
-**User-level (all projects):** register it at user scope with `claude mcp add --scope user dreamd -- npx -y dreamd-mcp` — `setup` only writes inside the project. Each project still needs its own `.agent/` (`npx -y dreamd-mcp init`).
+**Project-level:** `setup --scope project`, or copy [`.mcp.json.example`](./.mcp.json.example) to `.mcp.json` at your project root.
 
 The block in `.mcp.json.example`:
 
@@ -32,7 +34,7 @@ The block in `.mcp.json.example`:
 }
 ```
 
-**Resumed sessions:** Claude Code reads a project's `.mcp.json` from the folder the session started in. A session that was started in another folder and is then resumed does not load this repo's `.mcp.json`, so dreamd's tools are missing from it. Start a new session from the repo root.
+**Resumed sessions:** with the user-level entry, every session has dreamd's tools, and the server finds the store from the folder the session started in. With a project `.mcp.json` only, a session that was started in another folder and is then resumed does not load this repo's `.mcp.json`, so dreamd's tools are missing from it. Start a new session from the repo root.
 
 ## 3. Start the daemon (multi-agent setups)
 
