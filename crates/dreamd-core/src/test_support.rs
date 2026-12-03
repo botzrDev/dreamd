@@ -32,3 +32,22 @@ impl Drop for DirGuard {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// Set a directory's mtime. Windows opens a directory only with
+/// `FILE_FLAG_BACKUP_SEMANTICS` and write access, so a plain `File::open`
+/// is refused there.
+pub fn set_dir_mtime(dir: &std::path::Path, mtime: SystemTime) {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(dir);
+    file.and_then(|f| f.set_modified(mtime))
+        .unwrap_or_else(|e| panic!("set mtime of {}: {e}", dir.display()));
+}

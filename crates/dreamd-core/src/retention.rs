@@ -344,7 +344,7 @@ mod tests {
     }
 
     fn age(dir: &Path, mtime: SystemTime) {
-        fs::File::open(dir).unwrap().set_modified(mtime).unwrap();
+        crate::test_support::set_dir_mtime(dir, mtime);
     }
 
     fn hours_ago(h: u64) -> SystemTime {

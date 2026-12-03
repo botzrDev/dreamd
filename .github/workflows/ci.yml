@@ -130,6 +130,19 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends git-filter-repo
 
+      - name: Put test temp dirs outside the user profile
+        # DMD-75: Windows' default temp dir is under C:\Users\<runner>, whose
+        # `.agent/` daemon home is then an ancestor of every test project, so
+        # store discovery from a temp dir walks up into it. Tests point HOME
+        # at their own temp home, so the real one is not skipped as the
+        # daemon home. Linux and macOS temp dirs are not under HOME.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dreamd-tests"
+          echo "TMP=$RUNNER_TEMP\\dreamd-tests" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP\\dreamd-tests" >> "$GITHUB_ENV"
+
       - name: Run tests
         # --no-fail-fast: one run lists every failing test binary, not only
         # the first (macOS and Windows are only tested here).

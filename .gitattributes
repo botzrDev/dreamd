@@ -1,3 +1,8 @@
+# Check out every text file with LF line endings, on Windows too. Golden
+# files, insta snapshots and the bundled prompts are compared byte for byte
+# (DMD-75).
+* text=auto eol=lf
+
 # Signed records written by dreamd 1.4.5. Their bytes are what the
 # signatures cover, so no line-ending conversion on checkout.
 crates/dreamd-core/tests/fixtures/signing-1.4.5/** -text

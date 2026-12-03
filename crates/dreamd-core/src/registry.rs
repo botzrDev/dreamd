@@ -244,7 +244,7 @@ mod tests {
         } else {
             for root in entries {
                 writeln!(f, "[[projects]]").unwrap();
-                writeln!(f, r#"root = "{}""#, root).unwrap();
+                writeln!(f, r#"root = '{}'"#, root).unwrap();
             }
         }
         f
@@ -265,7 +265,7 @@ mod tests {
 
         let mut f = NamedTempFile::new().unwrap();
         writeln!(f, "[[projects]]").unwrap();
-        writeln!(f, r#"root = "{}""#, canonical_str).unwrap();
+        writeln!(f, r#"root = '{}'"#, canonical_str).unwrap();
 
         let result = resolve_project(f.path(), dir.path()).unwrap();
         assert_eq!(result.unwrap().root, canonical_str);
@@ -301,7 +301,7 @@ mod tests {
 
         let mut f = NamedTempFile::new().unwrap();
         writeln!(f, "[[projects]]").unwrap();
-        writeln!(f, r#"root = "{}""#, canonical_str).unwrap();
+        writeln!(f, r#"root = '{}'"#, canonical_str).unwrap();
 
         // Query with the raw temp dir path (not pre-canonicalized by test)
         let result = resolve_project(f.path(), dir.path()).unwrap();
@@ -316,7 +316,7 @@ mod tests {
             .iter()
             .map(|root| {
                 let canonical = std::fs::canonicalize(root).unwrap();
-                format!("[[projects]]\nroot = \"{}\"\n", canonical.display())
+                format!("[[projects]]\nroot = '{}'\n", canonical.display())
             })
             .collect()
     }
