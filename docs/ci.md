@@ -41,7 +41,7 @@ Every Rust job installs the same pinned toolchain, `dtolnay/rust-toolchain` on i
 | [Alpha suite](#alpha-suite) | No (`continue-on-error`) | `scripts/alpha/alpha-suite.sh` — cross-harness append → recall against a real daemon |
 | [Notify on main CI failure](#notify-on-main-ci-failure) | No | Slack webhook on `main` push failure |
 
-Jobs marked **Yes** block merge when they fail. Informational jobs either use `continue-on-error` (Windows test, Windows size, alpha) or carry no threshold, so only a build failure can turn them red (vectors size, macOS size, macOS idle-RSS, coverage).
+Jobs marked **Yes** block merge when they fail. Informational jobs either use `continue-on-error` (Windows size, alpha) or carry no threshold, so only a build failure can turn them red (vectors size, macOS size, macOS idle-RSS, coverage).
 
 Lint, security audit, license policy, MCP shim and DCO start immediately. Every other job declares `needs: lint`, so a red lint **skips** test, the size and RSS gates, the tarball sentinel, coverage, alpha and the install funnel — fix lint first, then read the rest.
 
@@ -100,13 +100,13 @@ Enforces license allowlist and advisory policy defined in `deny.toml`. CI pins `
 ## Test
 
 **Runs on:** `ubuntu-latest`, `macos-latest`, `windows-latest`  
-**Blocks merge:** Linux + macOS yes; Windows **no** (`continue-on-error`)
+**Blocks merge:** Linux + macOS yes. Windows fails the run like them since DMD-75; it blocks merge once it is a required check in the branch rules
 
 ```bash
 cargo test --all-features --workspace
 ```
 
-Windows is in the matrix for visibility but is non-gating (`continue-on-error`). The crate **compiles** on Windows (AILAB-174). `dreamd watch` boots there over loopback TCP with a bearer token (AILAB-192). Learn, the dream cycle, and the Tantivy index run there. `uds` / `uds_server` / `client` stay Unix-only. The matrix job stays informational. `windows-replace-probe` is a required job: it runs `io::tests` and fails unless `windows_parent_flush_uses_production_open` and `injected_failure_preserves_original_and_keeps_tmp` both ran and passed.
+Windows runs the whole suite and fails the run when a test fails (DMD-75). The crate **compiles** on Windows (AILAB-174). `dreamd watch` boots there over loopback TCP with a bearer token (AILAB-192). Learn, the dream cycle, and the Tantivy index run there. `uds` / `uds_server` / `client` stay Unix-only. `windows-replace-probe` is a required job: it runs `io::tests` and fails unless `windows_parent_flush_uses_production_open` and `injected_failure_preserves_original_and_keeps_tmp` both ran and passed.
 
 ### Reproduce a specific OS locally
 

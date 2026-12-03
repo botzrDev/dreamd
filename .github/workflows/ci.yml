@@ -101,11 +101,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # Windows `watch` serves loopback TCP + bearer, and `write_atomic`, the
-    # dream cycle and the Tantivy index all run there (docs/windows.md). This
-    # matrix job stays continue-on-error: it already fails the BZR-1232 lock
-    # tests, so a probe buried here is invisible. The required probe is
-    # `windows-replace-probe`. Linux and macOS remain hard gates.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # dream cycle and the Tantivy index all run there (docs/windows.md). The
+    # whole suite passes on Windows since DMD-75, so the Windows job fails the
+    # run like Linux and macOS.
     permissions:
       contents: read
     steps:

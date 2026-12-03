@@ -61,8 +61,8 @@ v1.0.0 does.
 The Unix transport stays Unix-only: `~/.agent/dreamd.sock`, the `SO_PEERCRED`
 peer-UID check, and the `dreamd dream` UDS proxy. Windows serves the same
 axum router over loopback TCP. `dreamd dream` on Windows runs in-process; it
-does not proxy over a socket. The Windows test matrix stays
-`continue-on-error`. A separate job, `windows-replace-probe`, is a merge gate
+does not proxy over a socket. The whole test suite runs on
+Windows and fails the CI run like Linux and macOS (DMD-75). A separate job, `windows-replace-probe`, is a merge gate
 and runs the `io::tests` replace tests, including the production parent-open
 test.
 
