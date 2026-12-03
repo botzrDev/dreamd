@@ -85,7 +85,8 @@ fn find_project(registry: &Registry, agent_root: &Path) -> io::Result<Option<Pro
 
 /// The identity of one version of `registry.toml`. `update_registry` replaces
 /// the file by rename, so on Unix every write gives it a new inode, even
-/// inside one mtime tick.
+/// inside one mtime tick. Windows has no stable file index in `std`; there the
+/// renamed-in file keeps its own creation time, which the key holds instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileKey {
     len: u64,
@@ -94,6 +95,8 @@ struct FileKey {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
 }
 
 impl FileKey {
@@ -107,6 +110,8 @@ impl FileKey {
             dev: meta.dev(),
             #[cfg(unix)]
             ino: meta.ino(),
+            #[cfg(not(unix))]
+            created: meta.created().ok(),
         }
     }
 }
@@ -244,7 +249,7 @@ mod tests {
         } else {
             for root in entries {
                 writeln!(f, "[[projects]]").unwrap();
-                writeln!(f, r#"root = "{}""#, root).unwrap();
+                writeln!(f, r#"root = '{}'"#, root).unwrap();
             }
         }
         f
@@ -265,7 +270,7 @@ mod tests {
 
         let mut f = NamedTempFile::new().unwrap();
         writeln!(f, "[[projects]]").unwrap();
-        writeln!(f, r#"root = "{}""#, canonical_str).unwrap();
+        writeln!(f, r#"root = '{}'"#, canonical_str).unwrap();
 
         let result = resolve_project(f.path(), dir.path()).unwrap();
         assert_eq!(result.unwrap().root, canonical_str);
@@ -301,7 +306,7 @@ mod tests {
 
         let mut f = NamedTempFile::new().unwrap();
         writeln!(f, "[[projects]]").unwrap();
-        writeln!(f, r#"root = "{}""#, canonical_str).unwrap();
+        writeln!(f, r#"root = '{}'"#, canonical_str).unwrap();
 
         // Query with the raw temp dir path (not pre-canonicalized by test)
         let result = resolve_project(f.path(), dir.path()).unwrap();
@@ -316,7 +321,7 @@ mod tests {
             .iter()
             .map(|root| {
                 let canonical = std::fs::canonicalize(root).unwrap();
-                format!("[[projects]]\nroot = \"{}\"\n", canonical.display())
+                format!("[[projects]]\nroot = '{}'\n", canonical.display())
             })
             .collect()
     }

@@ -508,7 +508,7 @@ mod tests {
         let canonical = fs::canonicalize(&project).unwrap();
         let mut reg = tempfile::NamedTempFile::new().unwrap();
         writeln!(reg, "[[projects]]").unwrap();
-        writeln!(reg, "root = \"{}\"", canonical.display()).unwrap();
+        writeln!(reg, "root = '{}'", canonical.display()).unwrap();
 
         let mut buf = Vec::new();
         run(&project, None, Some(reg.path()), &[], &mut buf).unwrap();

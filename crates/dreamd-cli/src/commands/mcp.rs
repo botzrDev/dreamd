@@ -364,7 +364,9 @@ mod tests {
         }
         let err = resolve_project_root(Path::new("/nonexistent/x"), &src, None, Launcher::Binary)
             .expect_err("a path that does not exist");
-        assert!(err.contains("no .agent/ store in /nonexistent/x."), "{err}");
+        // Windows prefixes the current drive: `D:/nonexistent/x`.
+        assert!(err.contains("no .agent/ store in "), "{err}");
+        assert!(err.contains("/nonexistent/x. Pass the folder"), "{err}");
 
         // `B/.agent` sits one level above the cwd, the way `~/B` is meant.
         std::fs::create_dir_all(dir.path().join("B/.agent")).unwrap();

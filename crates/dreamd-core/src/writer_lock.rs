@@ -338,13 +338,14 @@ impl WriterLock {
         let path = dreamd_dir.join(WRITER_LOCK_FILENAME);
 
         let file = lock_file(&path)?;
-        let guard = StoreGuard::new(path, &file, kind)?;
+        let guard = StoreGuard::new(path.clone(), &file, kind)?;
         probe_legacy_writer(
             &dreamd_dir
                 .join(INDEX_DIR_NAME)
                 .join(LEGACY_INDEX_LOCK_FILENAME),
         )?;
         write_stamp(
+            &path,
             &file,
             Holder {
                 pid: std::process::id(),
@@ -492,18 +493,37 @@ fn still_names(path: &Path, file: &File) -> io::Result<bool> {
 }
 
 /// The holder's stamp, or `None` if it cannot be read or parsed.
+/// The file a contender reads the holder's stamp from. On Windows the lock
+/// (`LockFileEx`) also stops every other handle from reading the lockfile's
+/// bytes, so the holder writes its stamp to a sibling file too, and a
+/// contender reads that one.
+fn stamp_path(lock_path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        lock_path.with_file_name(HOLDER_FILENAME)
+    } else {
+        lock_path.to_path_buf()
+    }
+}
+
+/// The sibling stamp file on Windows; see [`stamp_path`].
+pub const HOLDER_FILENAME: &str = "writer.holder";
+
 fn read_stamp(path: &Path) -> Option<Holder> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = fs::read_to_string(stamp_path(path)).ok()?;
     serde_json::from_str(text.trim_end()).ok()
 }
 
-fn write_stamp(file: &File, holder: Holder) -> Result<(), WriterLockError> {
+fn write_stamp(path: &Path, file: &File, holder: Holder) -> Result<(), WriterLockError> {
     let mut stamp = serde_json::to_string(&holder).map_err(io::Error::other)?;
     stamp.push('\n');
     file.set_len(0)?;
     let mut f = file;
     f.seek(SeekFrom::Start(0))?;
     f.write_all(stamp.as_bytes())?;
+    let sibling = stamp_path(path);
+    if sibling != path {
+        fs::write(sibling, stamp.as_bytes())?;
+    }
     Ok(())
 }
 
@@ -539,7 +559,7 @@ mod tests {
     }
 
     fn stamp_on_disk(root: &AgentRoot) -> String {
-        fs::read_to_string(root.dreamd_dir().join(WRITER_LOCK_FILENAME)).unwrap()
+        fs::read_to_string(stamp_path(&root.dreamd_dir().join(WRITER_LOCK_FILENAME))).unwrap()
     }
 
     fn write_status(root: &AgentRoot, status: &str) {
@@ -680,7 +700,7 @@ mod tests {
         drop(WriterLock::acquire(&root, WriterKind::Checkout).unwrap());
         // A longer stamp than the next one, so a missing truncate would show.
         fs::write(
-            root.dreamd_dir().join(WRITER_LOCK_FILENAME),
+            stamp_path(&root.dreamd_dir().join(WRITER_LOCK_FILENAME)),
             "{\"pid\":4294967295,\"kind\":\"checkout\"}\ntrailing bytes\n",
         )
         .unwrap();

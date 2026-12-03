@@ -225,46 +225,46 @@ pub fn run(
                 all_ok = false;
             }
         }
+    }
 
-        // AILAB-700 — lessons the last semantic pass could not index because
-        // their exemplar event was gone from the episodic log. Read from the
-        // sidecar the pass writes, never recomputed here: doctor re-resolving
-        // LESSONS.md would be a second parser for the same rule. Absent file
-        // (never dreamed) or an empty list prints nothing — a healthy store
-        // stays quiet.
-        match dreamd_core::server::read_semantic_pass_record(agent_root) {
-            Ok(Some(record)) if !record.skipped_lesson_ids.is_empty() => {
-                let count = record.skipped_lesson_ids.len();
-                let first = record.skipped_lesson_ids[0].as_str();
-                let and_more = match count - 1 {
-                    0 => String::new(),
-                    n => format!(" and {n} more"),
-                };
-                writeln!(
-                    out,
-                    "semantic_lessons: {count} not indexed  [WARNING: exemplar event \
+    // AILAB-700 — lessons the last semantic pass could not index because
+    // their exemplar event was gone from the episodic log. Read from the
+    // sidecar the pass writes, never recomputed here: doctor re-resolving
+    // LESSONS.md would be a second parser for the same rule. Absent file
+    // (never dreamed) or an empty list prints nothing — a healthy store
+    // stays quiet.
+    match dreamd_core::server::read_semantic_pass_record(agent_root) {
+        Ok(Some(record)) if !record.skipped_lesson_ids.is_empty() => {
+            let count = record.skipped_lesson_ids.len();
+            let first = record.skipped_lesson_ids[0].as_str();
+            let and_more = match count - 1 {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            writeln!(
+                out,
+                "semantic_lessons: {count} not indexed  [WARNING: exemplar event \
                      missing from the episodic log for lesson {first}{and_more} \
                      (cluster {}); recall cannot return these lessons. Likely an \
                      unpinned or archived exemplar — see `dreamd archive \
                      --force-unpin`.]",
-                    record.cluster_key,
-                )?;
-                all_ok = false;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                // Fails the check: an unreadable sidecar means doctor cannot
-                // answer the question it was asked — whether any lesson is
-                // missing from recall — and silence there is indistinguishable
-                // from a clean pass. `index_freshness`'s own error arm above
-                // already takes the same posture.
-                writeln!(
-                    out,
-                    "semantic_lessons: unreadable  [WARNING: could not read the semantic \
+                record.cluster_key,
+            )?;
+            all_ok = false;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            // Fails the check: an unreadable sidecar means doctor cannot
+            // answer the question it was asked — whether any lesson is
+            // missing from recall — and silence there is indistinguishable
+            // from a clean pass. `index_freshness`'s own error arm above
+            // already takes the same posture.
+            writeln!(
+                out,
+                "semantic_lessons: unreadable  [WARNING: could not read the semantic \
                      pass report: {e}]"
-                )?;
-                all_ok = false;
-            }
+            )?;
+            all_ok = false;
         }
     }
 

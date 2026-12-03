@@ -1390,10 +1390,10 @@ mod tests {
         fs::remove_file(root.lessons_md()).unwrap();
         let two_hours_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
         for (_, id) in &seeded {
-            fs::File::open(root.branches_objects_dir().join(id))
-                .unwrap()
-                .set_modified(two_hours_ago)
-                .unwrap();
+            crate::test_support::set_dir_mtime(
+                &root.branches_objects_dir().join(id),
+                two_hours_ago,
+            );
         }
 
         run_deterministic(&root).await;
@@ -1437,10 +1437,10 @@ mod tests {
         fs::remove_file(root.lessons_md()).unwrap();
         let two_hours_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
         for (_, id) in &seeded {
-            fs::File::open(root.branches_objects_dir().join(id))
-                .unwrap()
-                .set_modified(two_hours_ago)
-                .unwrap();
+            crate::test_support::set_dir_mtime(
+                &root.branches_objects_dir().join(id),
+                two_hours_ago,
+            );
         }
         seeded
     }
@@ -1450,7 +1450,7 @@ mod tests {
         let dir = root.branches_objects_dir().join(format!("{fill:064x}"));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(snapshot::MANIFEST_FILE), b"{}\n").unwrap();
-        fs::File::open(&dir).unwrap().set_modified(mtime).unwrap();
+        crate::test_support::set_dir_mtime(&dir, mtime);
         dir
     }
 

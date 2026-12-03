@@ -989,10 +989,7 @@ mod tests {
 
         let orphan_dir = root.branches_objects_dir().join(&orphan);
         let old = std::time::SystemTime::now() - 2 * crate::retention::OBJECT_GC_GRACE;
-        fs::File::open(&orphan_dir)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+        crate::test_support::set_dir_mtime(&orphan_dir, old);
 
         let copies = find(&root, &EventId::parse(A).unwrap()).unwrap();
         let out = scrub(&root, &copies);

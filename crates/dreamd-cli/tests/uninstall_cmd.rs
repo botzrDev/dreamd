@@ -845,6 +845,8 @@ fn plan_on_tty(f: &Fixture, req: &uninstall::UninstallRequest<'_>) -> String {
             text = text.replace(&canonical.display().to_string(), name);
         }
         text = text.replace(&dir.display().to_string(), name);
+        // Windows joins with `\`; the snapshot uses `/`.
+        text = text.replace(&format!("{name}\\"), &format!("{name}/"));
     }
     text
 }
