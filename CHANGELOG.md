@@ -6,6 +6,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-03
+
 Install once per user, and forget that reaches further. `dreamd setup` now wires Claude Code and Cursor once for your user account (`~/.claude.json`, `~/.cursor/mcp.json`, `~/.claude/CLAUDE.md`) instead of in each project, so one run serves every folder with a `.agent/` store and a `git clean -fd` in a repo can no longer disconnect it; `--scope project` keeps the old project files for teams that commit them. `dreamd forget` now also reports the commit messages, the git reflog, the daemon log and the files under `.agent/` that keep part of a forgotten memory, and its printed `git filter-repo` command now rewrites those commit messages too and says what else it changes. `dreamd doctor --provenance` passes after a forget, and two autosnaps in the same second no longer overwrite each other. The whole test suite passes on Windows. Recall is still BM25 × salience. The record schema (`1.0.0`), the index schema (`index/1.3`) and the forget receipt (`forget-receipt/1.2`) are unchanged, so no store migration or index rebuild is needed.
 
 **Upgrading from 1.4.x.** A client refuses a daemon of another version, so a 1.4.x `dreamd watch` left running answers every 1.5.0 MCP tool call with `version mismatch` until it is replaced. Run `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch`, and reload your MCP harness. If a `dreamd service` unit runs the daemon, run the `service install` and `service restart` commands `update` prints. With a cargo-installed `dreamd`, end the old daemon and run `dreamd watch`. The project `.mcp.json`, `.cursor/mcp.json` and `CLAUDE.md` or `AGENTS.md` block an earlier setup wrote keep working. To move to the per-user install, run `npx -y dreamd-mcp setup` once in a project: it adds the user-level entries and leaves the project files byte for byte. Where both name `dreamd`, the harness uses the project entry; remove it from the project files if you no longer want it. On an offline host, keep the hand-written config from [docs/air-gapped.md](docs/air-gapped.md) and do not run a plain `setup`, because the user-level entry runs `npx -y dreamd-mcp`.
@@ -21,6 +23,8 @@ Install once per user, and forget that reaches further. `dreamd setup` now wires
 - **The README, the air-gapped guide and these notes describe the per-user install and the upgrade from 1.4.x.** The README quick start, install section and "What dreamd writes" table name the user-level files `setup` writes, and the install section has an upgrade note for 1.4.x. [docs/air-gapped.md](docs/air-gapped.md) now uses the 1.4.6 release, its checksum and version line; the offline smoke test passed with the 1.4.6 Linux binary under `unshare --net`. The DMD-116 entry above, lost from this file in a merge, is back.
 
 ### Fixed
+
+- **On Windows, the daemon sees a `registry.toml` written twice in one clock tick.** The registry cache keyed the file on Windows by its length, mtime and creation time. Two versions written in the same tick share both times, and a file renamed onto a name removed less than 15 seconds before takes the old file's creation time (file system tunneling), so a project registered then could go unseen until the next change. The key now holds the file id (volume serial and file index), which every rename-replace changes, as the inode does on Unix. The release CI for 1.5.0 caught it in `a_same_size_same_mtime_replacement_is_still_seen`.
 
 - **The whole test suite passes on Windows, and the Windows CI job now fails the run** (DMD-75, DMD-123). 43 tests failed on Windows. Most were the tests, and four were dreamd: a writer refused on Windows could not name the holder, because Windows locks the lockfile's bytes against reads, so the holder now also writes its stamp to `.agent/.dreamd/writer.holder` there; `dreamd doctor` skipped the `semantic_lessons` check on Windows; the registry cache missed a replacement `registry.toml` of the same size and mtime on Windows, so its key now holds the file's creation time there; and `forget`'s rescan skips `writer.holder` like `writer.lock`. `.gitattributes` now checks text files out with LF line endings everywhere. In CI, Windows test temp dirs sit outside the user profile, so store discovery from a temp dir cannot reach the runner's own `~/.agent/`.
 
@@ -629,7 +633,8 @@ There is no 1.1.0 tag. This release ships the deprecations prepared for that ver
 - `~/.agent/` is created atomically at mode `0700` and `registry.toml` is stamped `0600`, closing the brief world-readable window during directory creation.
 - `schema_version` is now server-stamped on the raw `POST /api/v1/learn` path (previously client-trusted).
 
-[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.4.6...HEAD
+[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/botzrDev/dreamd/compare/v1.4.6...v1.5.0
 [1.4.6]: https://github.com/botzrDev/dreamd/compare/v1.4.5...v1.4.6
 [1.4.5]: https://github.com/botzrDev/dreamd/compare/v1.4.1...v1.4.5
 [1.4.1]: https://github.com/botzrDev/dreamd/compare/v1.4.0...v1.4.1

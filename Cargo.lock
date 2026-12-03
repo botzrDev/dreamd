@@ -1311,7 +1311,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "dreamd"
-version = "1.4.6"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "dreamd-core"
-version = "1.4.6"
+version = "1.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "dreamd-protocol"
-version = "1.4.6"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "proptest",

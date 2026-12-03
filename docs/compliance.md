@@ -13,7 +13,7 @@ agents learn. It does not stop a bad memory from being written.
 
 **Status** says where each feature is:
 
-- **1.4.5**, **1.4.6**: released. 1.4.6 is the latest release and has everything 1.4.5 has.
+- **1.4.5**, **1.4.6**, **1.5.0**: released. 1.5.0 is the latest release and has everything the earlier ones have.
 - **main**: merged, not yet in a release. It is planned for the next one.
 - **Planned**: a ticket, not built. Do not count on it.
 
@@ -21,7 +21,7 @@ agents learn. It does not stop a bad memory from being written.
 
 | Rule (in a line) | What dreamd does | Status |
 |---|---|---|
-| **GDPR Art. 17**, right to erasure: delete a person's data without undue delay when asked. | `dreamd forget <id>` removes one event from the live log, drops or rewrites the lesson that cites it, and clears dreamd's own copies under `.agent/` (decay archive, migrate backup, autosnaps and branches, index segments). It then reads `.agent/` again and prints `verified: complete_in_store` or lists each file that still holds the event. It names the git commits that keep a copy and prints a `git filter-repo` command; it never rewrites git history itself. See [provenance.md](./provenance.md#dreamd-forget-event_id). | 1.4.5 |
+| **GDPR Art. 17**, right to erasure: delete a person's data without undue delay when asked. | `dreamd forget <id>` removes one event from the live log, drops or rewrites the lesson that cites it, and clears dreamd's own copies under `.agent/` (decay archive, migrate backup, autosnaps and branches, index segments). It then reads `.agent/` again and prints `verified: complete_in_store` or lists each file that still holds the event. It names the git commits that keep a copy and prints a `git filter-repo` command; it never rewrites git history itself. From 1.5.0 it also reports commit messages that name the event, commits only a reflog reaches, daemon log lines and files under `.agent/` that hold part of the text, and the printed command rewrites those messages. See [provenance.md](./provenance.md#dreamd-forget-event_id). | 1.4.5, extended in 1.5.0 |
 | GDPR Art. 17: show that the erasure was done. | Every forget appends a signed removal record (event id, time, ledger root, receipt hash, never content) to `provenance/removals.jsonl`. `--proof` also writes a signed `forget-receipt/1.2`: what was cleared, what remains, and what the rescan found. `dreamd doctor --provenance` lists the removal records. | 1.4.5 |
 | GDPR Art. 5(1)(c) and (e), data minimization and storage limitation. | Secrets in known shapes (API keys, tokens) are redacted before an event is written, on by default (`redaction = true`, [configuration.md](./configuration.md#redaction)). Unpinned events leave the live log after 90 days (see the retention table below). There is no time-based purge of the decay archive or the provenance files. | 1.4.5 |
 | **EU AI Act Art. 12**, record-keeping: a high-risk AI system logs events automatically over its lifetime, so its behavior can be traced. | Every lesson, index entry and recurrence count is an edge in an append-only provenance ledger, from the event that produced it. Each dream cycle and forget stores the ledger's Merkle root, signed with a per-user Ed25519 key, so a hand edit of the ledger shows up in `doctor --provenance`. `dreamd proof <id>` shows that an event is under a signed root. dreamd records what the agent learned; it does not log the AI system's own inputs and outputs. See [provenance.md](./provenance.md). | 1.4.5 |
@@ -59,9 +59,7 @@ the pruner changes what is stored. See [salience.md](./salience.md) and
 | Copies outside the store | Out of dreamd's reach | Agent transcripts, files an agent wrote, model providers that received the text, and your backups keep what they hold. The rescan lists working files under `.agent/` that still hold the event, for you to remove. |
 
 **Known gaps, planned:** the git scan skips unreachable objects that no reflog
-names (DMD-116 counts the commits a reflog reaches), and two autosnaps in the
-same second can leave an object with no ref until the next cycle (DMD-112).
-The daemon log is reported, not edited (DMD-110), and debug stderr is not
+names (DMD-116 counts the commits a reflog reaches). The daemon log is reported, not edited (DMD-110), and debug stderr is not
 dreamd's file: keep `DREAMD_LOG` at its default when a session may handle
 secrets.
 
