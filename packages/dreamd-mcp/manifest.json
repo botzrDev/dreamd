@@ -2,13 +2,13 @@
     "version": "1.5.0",
     "binaries": {
         "linux-x86_64": {
-            "sha256": "PENDING_LINUX_X86_64"
+            "sha256": "1b01eb3535cb8061672762646a1cde23cbb0d817dfbf9d08bb711da1596f4595"
         },
         "darwin-x86_64": {
-            "sha256": "PENDING_DARWIN_X86_64"
+            "sha256": "0c581ff2e475102693609327a2651c5290dfac66a8701189da9b728c20fa11d9"
         },
         "darwin-aarch64": {
-            "sha256": "PENDING_DARWIN_AARCH64"
+            "sha256": "47d299437af02170669a9353c3060000814efa05a3ef7c15b694d7bd3137bae2"
         }
     }
 }
