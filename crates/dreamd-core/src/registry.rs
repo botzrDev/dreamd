@@ -84,9 +84,13 @@ fn find_project(registry: &Registry, agent_root: &Path) -> io::Result<Option<Pro
 }
 
 /// The identity of one version of `registry.toml`. `update_registry` replaces
-/// the file by rename, so on Unix every write gives it a new inode, even
-/// inside one mtime tick. Windows has no stable file index in `std`; there the
-/// renamed-in file keeps its own creation time, which the key holds instead.
+/// the file by rename, so every write gives it a new file id, even inside one
+/// mtime tick: the inode on Unix, and on Windows the volume serial and file
+/// index from the `file-id` crate (`std` has no stable file index there).
+/// The creation time is not enough on Windows: two files created in the same
+/// clock tick share it, and a file renamed onto a name removed less than 15
+/// seconds before takes the removed file's creation time (file system
+/// tunneling).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileKey {
     len: u64,
@@ -95,12 +99,15 @@ struct FileKey {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    id: Option<file_id::FileId>,
+    #[cfg(not(any(unix, windows)))]
     created: Option<SystemTime>,
 }
 
 impl FileKey {
-    fn of(meta: &std::fs::Metadata) -> Self {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn of(path: &Path, meta: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Self {
@@ -110,7 +117,11 @@ impl FileKey {
             dev: meta.dev(),
             #[cfg(unix)]
             ino: meta.ino(),
-            #[cfg(not(unix))]
+            // `None` when the file id cannot be read; the length and mtime
+            // still key the cache then.
+            #[cfg(windows)]
+            id: file_id::get_file_id(path).ok(),
+            #[cfg(not(any(unix, windows)))]
             created: meta.created().ok(),
         }
     }
@@ -149,7 +160,7 @@ impl RegistryCache {
     pub fn resolve(&self, agent_root: &Path) -> io::Result<Option<ProjectEntry>> {
         let mut cached = self.cached.lock().expect("registry cache poisoned");
         let key = match std::fs::metadata(&self.path) {
-            Ok(meta) => FileKey::of(&meta),
+            Ok(meta) => FileKey::of(&self.path, &meta),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 *cached = None;
                 return Ok(None);
