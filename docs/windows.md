@@ -43,9 +43,9 @@ install` (logon task + `auth.json`), and `dreamd watch` over loopback TCP with
 a bearer token. `io::write_atomic` runs there. The dream cycle runs there: the
 log's identity is a volume serial and a file index, so a model lesson is kept
 when the log did not change during the call. `dreamd watch` opens the Tantivy
-index and live appends are indexed. Tantivy does not delete a segment file
-that is still mapped; the file stays in the index directory until that mapping
-is gone. `dreamd doctor --repair` removes the directory and rebuilds it from
+index and live appends are indexed. Where Windows refuses to delete a segment
+file that is still mapped, the file stays in the index directory until that
+mapping is gone. `dreamd doctor --repair` removes the directory and rebuilds it from
 the log, and it refuses while `dreamd watch` is live.
 
 **There is no prebuilt Windows binary on the npm path.** The `dreamd-mcp` shim
@@ -178,8 +178,9 @@ daemon-liveness question; `dreamd service status` is the supervisor one.
 ## Index files that stay mapped
 
 Tantivy deletes a segment file after it is no longer part of a commit. On
-Windows that delete fails while the file is still mapped. The failure is
-expected: Tantivy retries later, and the index directory holds the file until
+Windows that delete can fail while the file is still mapped (Windows versions
+and file systems that delete with POSIX semantics remove the name at once).
+The failure is expected: Tantivy retries later, and the index directory holds the file until
 the mapping is gone. The directory can grow across commits for that reason.
 
 `dreamd doctor --repair` removes `.agent/.dreamd/index` and rebuilds it from

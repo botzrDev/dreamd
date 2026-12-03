@@ -187,11 +187,13 @@ fn memory_branch_output_is_unchanged() {
 #[test]
 fn vectors_enable_prints_the_deprecation_notice_first() {
     let tmp = tempfile::tempdir().unwrap();
-    // No HOME, so neither build can download a model.
+    // No HOME (and on Windows no USERPROFILE, its fallback), so neither
+    // build can download a model.
     let out = Command::new(dreamd_bin())
         .args(["vectors", "enable"])
         .current_dir(tmp.path())
         .env_remove("HOME")
+        .env_remove("USERPROFILE")
         .output()
         .expect("run dreamd vectors enable");
 
@@ -365,7 +367,12 @@ fn watch_without_agent_dir_exits_two() {
         .output()
         .expect("run dreamd watch");
 
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("dreamd watch:"),
@@ -423,7 +430,12 @@ fn mcp_relative_dreamd_sock_exits_one() {
         .output()
         .expect("run dreamd mcp with relative DREAMD_SOCK");
 
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("dreamd mcp:"),
@@ -458,7 +470,12 @@ fn mcp_manual_only_overrides_auto_config_then_fails_on_sock() {
         .output()
         .expect("run dreamd mcp --manual-only");
 
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !stderr.contains("dream_cycle_mode = auto is not supported"),

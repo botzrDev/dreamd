@@ -3505,9 +3505,12 @@ mod tests {
     }
 }
 
-/// The pinned Tantivy keeps a segment file that is still mapped. On Windows
-/// `delete` of that file fails, garbage collection retries later, and the
-/// index directory holds the file until the mapping is dropped.
+/// The pinned Tantivy keeps a segment file that is still mapped. Where
+/// Windows refuses to delete a mapped file, garbage collection retries later,
+/// and the index directory holds the file until the mapping is dropped.
+/// Where Windows deletes it with POSIX semantics (current runners), the name
+/// goes at once. Either way garbage collection does not fail, the mapping
+/// still reads, and the file is gone once the mapping is dropped.
 /// `dreamd doctor --repair` removes the directory only after the daemon
 /// (the process that holds the mappings) has stopped.
 #[cfg(windows)]
@@ -3530,9 +3533,10 @@ fn windows_mmapped_segment_file_survives_gc_until_unmap() {
     let mapped = managed.open_read(path).unwrap();
     let living = HashSet::new();
     managed.garbage_collect(|| living.clone()).unwrap();
-    assert!(
-        managed.exists(path).unwrap(),
-        "a mapped file stays in the index directory"
+    assert_eq!(
+        mapped.read_bytes().unwrap().as_slice(),
+        &[1, 2, 3],
+        "the mapping still reads after garbage collection"
     );
     drop(mapped);
     managed.garbage_collect(|| living).unwrap();

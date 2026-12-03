@@ -926,7 +926,12 @@ mod tests {
 
         let err = begin_cycle(&root, CycleKind::Dream, NOW_SEC).unwrap_err();
 
-        assert!(err.to_string().contains("Not a directory"), "{err}");
+        // Unix: ENOTDIR. Windows: ERROR_ALREADY_EXISTS (183).
+        let text = err.to_string();
+        assert!(
+            text.contains("Not a directory") || text.contains("os error 183"),
+            "{err}"
+        );
         assert_eq!(status(&root), "failed");
         assert!(!root.wal_path().exists());
     }
