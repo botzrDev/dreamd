@@ -26,6 +26,7 @@ fn project_and_home() -> (tempfile::TempDir, tempfile::TempDir) {
 fn run_setup(project: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(dreamd_bin())
         .arg("setup")
+        .args(["--scope", "project"])
         .args(args)
         .current_dir(project)
         .env("HOME", home)

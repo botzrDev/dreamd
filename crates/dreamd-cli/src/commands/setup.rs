@@ -80,9 +80,22 @@ pub enum Harness {
 }
 
 impl Harness {
-    /// Project-relative MCP config files this harness reads (adapter READMEs).
-    /// Empty for [`Harness::None`]. The global `~/.cursor/mcp.json` is out of
-    /// scope by design — `setup` only writes inside the project.
+    /// The MCP config files this harness reads at `scope`, as messages name
+    /// them. Empty for [`Harness::None`].
+    pub(crate) fn targets_at(self, scope: Scope) -> &'static [&'static str] {
+        match scope {
+            Scope::Project => self.config_targets(),
+            Scope::User => match self {
+                Self::Claude => &[CLAUDE_USER_CONFIG],
+                Self::Cursor => &[CURSOR_USER_CONFIG],
+                Self::Both => &[CLAUDE_USER_CONFIG, CURSOR_USER_CONFIG],
+                Self::None => &[],
+            },
+        }
+    }
+
+    /// Project-relative MCP config files this harness reads (adapter READMEs),
+    /// what `--scope project` writes. Empty for [`Harness::None`].
     pub(crate) fn config_targets(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &[".mcp.json"],
@@ -116,6 +129,49 @@ impl std::fmt::Display for Harness {
         };
         f.write_str(s)
     }
+}
+
+/// Where setup writes the harness MCP config and the Claude Code habit block
+/// (DMD-73).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Scope {
+    /// Once per user: `~/.claude.json`, `~/.cursor/mcp.json` and
+    /// `~/.claude/CLAUDE.md`. Every folder with a store gets dreamd, and a
+    /// repo cleanup cannot disconnect it. A folder with no store answers "not
+    /// set up". The default.
+    #[default]
+    User,
+    /// In the project, as before 1.5.0: `.mcp.json`, `.cursor/mcp.json`, and
+    /// the block in `AGENTS.md` or `CLAUDE.md`. For a team that commits them.
+    Project,
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::User => "user",
+            Self::Project => "project",
+        })
+    }
+}
+
+/// The user-level MCP configs, as every message names them (DMD-73).
+const CLAUDE_USER_CONFIG: &str = "~/.claude.json";
+const CURSOR_USER_CONFIG: &str = "~/.cursor/mcp.json";
+/// The user-level Claude Code memory file that carries the habit block.
+const CLAUDE_USER_MD: &str = "~/.claude/CLAUDE.md";
+
+/// `~/x` under `home`.
+fn under_home(home: &Path, tilde: &str) -> PathBuf {
+    home.join(tilde.trim_start_matches("~/"))
+}
+
+/// One MCP config file setup wires: its label and where it is.
+struct McpTarget {
+    label: &'static str,
+    path: PathBuf,
+    /// Keep every other byte of an existing file (user-level configs).
+    keep_bytes: bool,
 }
 
 // In dreamd-core so the daemon client's version-mismatch sentence can name the
@@ -198,6 +254,11 @@ pub struct SetupRequest<'a> {
     /// Daemon home (normally `~/.agent`) holding `registry.toml`.
     pub daemon_home: &'a Path,
     pub harness: Harness,
+    /// `--scope`: user-level files (the default) or project files (DMD-73).
+    pub scope: Scope,
+    /// The user's home, where `--scope user` writes. `cli.rs` passes the real
+    /// one; tests pass a temp dir.
+    pub user_home: &'a Path,
     /// `false` when `--no-write-mcp` was given.
     pub write_mcp: bool,
     /// `--force`: replace an incompatible `mcpServers.dreamd` entry. Never
@@ -279,7 +340,7 @@ pub fn run(
             // them.
             out.flush()?;
             if req.interactive.ask_harness {
-                harness = prompt_harness(&mut input, err)?;
+                harness = prompt_harness_at(req.scope, &mut input, err)?;
             }
             if req.interactive.ask_watch {
                 start_watch = prompt_start_watch(&mut input, err)?;
@@ -297,6 +358,7 @@ pub fn run(
     let req = &settled;
 
     writeln!(out, "harness: {}", req.harness)?;
+    writeln!(out, "scope: {}", req.scope)?;
 
     if req.dry_run {
         let agent_dir = AgentRoot::new(&project_root).agent_dir();
@@ -334,7 +396,7 @@ pub fn run(
         // privacy disclosure are exactly what a first-run user needs to see.
         let init_outcome = init::run(req.cwd, &DaemonHome::new(req.daemon_home), false, out, err)?;
         let wired = apply_mcp(&wiring, out, err)?;
-        let habits = install_habit(&project_root, req.harness)?;
+        let habits = install_habit(&project_root, req.harness, req.scope, req.user_home)?;
         // After the config is on disk, and before `watch` takes the log: a
         // sentence typed here is appended through the coordinator, then the
         // card tells them the words to ask next. `--yes` never reads stdin.
@@ -383,6 +445,7 @@ pub fn run(
             wired: &wired,
             habits: &habits,
             harness: req.harness,
+            scope: req.scope,
             project_root: &project_root,
             daemon_live: daemon.live,
             started_daemon: daemon.started,
@@ -428,11 +491,15 @@ fn read_answer(input: &mut dyn BufRead) -> String {
 /// *stdin*, so under `dreamd setup > log.txt` on a terminal a stdout prompt
 /// would render nothing while `read_line` blocked, and the question would end
 /// up in the file. `dreamd reset` prompts on stderr for the same reason.
-fn write_harness_prompt(err: &mut dyn Write) -> std::io::Result<()> {
+fn write_harness_prompt(err: &mut dyn Write, scope: Scope) -> std::io::Result<()> {
+    let (claude, cursor) = match scope {
+        Scope::Project => (".mcp.json", ".cursor/mcp.json"),
+        Scope::User => (CLAUDE_USER_CONFIG, CURSOR_USER_CONFIG),
+    };
     writeln!(err)?;
     writeln!(err, "  Which coding agent are you wiring up?")?;
-    writeln!(err, "    1) Claude Code        \u{2192} .mcp.json")?;
-    writeln!(err, "    2) Cursor             \u{2192} .cursor/mcp.json")?;
+    writeln!(err, "    1) Claude Code        \u{2192} {claude}")?;
+    writeln!(err, "    2) Cursor             \u{2192} {cursor}")?;
     writeln!(err, "    3) Both")?;
     writeln!(err, "    4) Skip \u{2014} I'll wire it myself")?;
     // No newline: the cursor sits after the colon, where the user types.
@@ -454,15 +521,25 @@ fn parse_harness_answer(answer: &str) -> Option<Harness> {
 /// Ask which harness to wire. Re-asks exactly once on unparseable input, then
 /// takes the default rather than looping — a wizard that cannot
 /// be escaped is worse than one that guesses.
+#[cfg(test)]
 pub(crate) fn prompt_harness(
     input: &mut dyn BufRead,
     err: &mut dyn Write,
 ) -> std::io::Result<Harness> {
-    write_harness_prompt(err)?;
+    prompt_harness_at(Scope::Project, input, err)
+}
+
+/// [`prompt_harness`], naming the files `scope` writes (DMD-73).
+pub(crate) fn prompt_harness_at(
+    scope: Scope,
+    input: &mut dyn BufRead,
+    err: &mut dyn Write,
+) -> std::io::Result<Harness> {
+    write_harness_prompt(err, scope)?;
     if let Some(harness) = parse_harness_answer(&read_answer(input)) {
         return Ok(harness);
     }
-    write_harness_prompt(err)?;
+    write_harness_prompt(err, scope)?;
     Ok(parse_harness_answer(&read_answer(input)).unwrap_or(HARNESS_PROMPT_DEFAULT))
 }
 
@@ -508,6 +585,26 @@ enum McpWiring {
     Planned(Vec<TargetPlan>),
 }
 
+/// The MCP config files `req` wires, in order.
+fn mcp_targets(req: &SetupRequest<'_>, project_root: &Path) -> Vec<McpTarget> {
+    req.harness
+        .targets_at(req.scope)
+        .iter()
+        .map(|&label| match req.scope {
+            Scope::Project => McpTarget {
+                label,
+                path: project_root.join(label),
+                keep_bytes: false,
+            },
+            Scope::User => McpTarget {
+                label,
+                path: under_home(req.user_home, label),
+                keep_bytes: true,
+            },
+        })
+        .collect()
+}
+
 /// Read and classify every harness config target. Refuses (`Malformed`, or
 /// `Conflict` without `--force`) before anything is written: setup calls this
 /// before the scaffold, so a refusal writes nothing (DRM-158). Under
@@ -521,7 +618,7 @@ fn plan_mcp(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<McpWiring, SetupError> {
-    let targets = req.harness.config_targets();
+    let targets = mcp_targets(req, project_root);
     let skipped = if !req.write_mcp {
         Some("mcp config: skipped (--no-write-mcp)")
     } else if targets.is_empty() {
@@ -538,8 +635,8 @@ fn plan_mcp(
     }
 
     let mut plans = Vec::with_capacity(targets.len());
-    for label in targets {
-        match setup_mcp::plan(project_root, label) {
+    for target in targets {
+        match setup_mcp::plan_at(target.path, target.label, target.keep_bytes) {
             Ok(planned) => plans.push(planned),
             // Unparseable config: refuse before writing anything, even under
             // `--force`.
@@ -890,6 +987,8 @@ enum Habit {
     ClaudeBlockRemoved,
     /// The always-on Cursor rule.
     CursorRule,
+    /// The dreamd block in `~/.claude/CLAUDE.md` (`--scope user`, DMD-73).
+    UserClaudeBlock,
 }
 
 /// The card's `habit` value for `habit`.
@@ -902,6 +1001,7 @@ fn habit_row(habit: Habit) -> &'static str {
         Habit::ClaudeImport => concatcp!(CLAUDE_MD, "  (imports ", AGENTS_MD, ")"),
         Habit::ClaudeBlockRemoved => concatcp!(CLAUDE_MD, "  (dreamd block removed)"),
         Habit::CursorRule => CURSOR_RULE,
+        Habit::UserClaudeBlock => concatcp!(CLAUDE_USER_MD, "  (dreamd block)"),
     }
 }
 
@@ -916,6 +1016,7 @@ fn habit_undo(habit: Habit) -> Option<String> {
         Habit::ClaudeImport => Some(format!("Delete {CLAUDE_MD}.")),
         Habit::ClaudeBlockRemoved => None,
         Habit::CursorRule => Some(format!("Delete {CURSOR_RULE}.")),
+        Habit::UserClaudeBlock => Some(remove_block(CLAUDE_USER_MD)),
     }
 }
 
@@ -933,6 +1034,8 @@ struct Card<'a> {
     wired: &'a [&'static str],
     habits: &'a [Habit],
     harness: Harness,
+    /// Where the MCP config and the Claude Code block went (DMD-73).
+    scope: Scope,
     /// The root a `--harness none` MCP block names (LP-INSTALL-09).
     project_root: &'a Path,
     daemon_live: bool,
@@ -1046,6 +1149,14 @@ fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<(
     write_card_row(out, "daemon", &daemon)?;
     writeln!(out)?;
 
+    if card.scope == Scope::User && !card.wired.is_empty() {
+        writeln!(
+            out,
+            "  Every folder with a .agent/ store now gets dreamd. Elsewhere its tools answer \"not set up\"."
+        )?;
+        writeln!(out)?;
+    }
+
     if card.habits.contains(&Habit::ClaudeBlockWithoutImport) {
         writeln!(out, "  Note: {NO_IMPORT_NOTE}")?;
         writeln!(out)?;
@@ -1064,7 +1175,7 @@ fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<(
     if card.wired.is_empty() {
         // Same rule as `write_next_steps`: name the files the chosen harness
         // reads, or fall back to a generic phrase when there are none.
-        let targets = card.harness.config_targets();
+        let targets = card.harness.targets_at(card.scope);
         if targets.is_empty() {
             writeln!(
                 out,
@@ -1220,7 +1331,7 @@ fn write_next_steps(
     project_root: &Path,
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
-    let targets = req.harness.config_targets();
+    let targets = req.harness.targets_at(req.scope);
     // Only hand out the copy-paste block when setup did not write the config
     // itself (`--no-write-mcp` / `--harness none`).
     let show_mcp_step = !req.write_mcp || targets.is_empty();
@@ -1561,7 +1672,14 @@ fn write_habit_plan(
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
     let (claude, cursor) = habit_targets(req.harness);
-    if claude {
+    if claude && req.scope == Scope::User {
+        let path = under_home(req.user_home, CLAUDE_USER_MD);
+        let line = match user_claude_md(&path)? {
+            Some(_) => concatcp!("dry-run: would merge a dreamd block into ", CLAUDE_USER_MD),
+            None => concatcp!("dry-run: ", CLAUDE_USER_MD, " already has the dreamd block"),
+        };
+        writeln!(out, "{line}")?;
+    } else if claude {
         for line in plan_claude_habit_at(project_root)?.dry_run {
             writeln!(out, "{line}")?;
         }
@@ -1579,10 +1697,24 @@ fn write_habit_plan(
 ///
 /// Returns the card's habit rows, in order: `AGENTS.md`, `CLAUDE.md`, then the
 /// Cursor rule.
-fn install_habit(project_root: &Path, harness: Harness) -> std::io::Result<Vec<Habit>> {
+fn install_habit(
+    project_root: &Path,
+    harness: Harness,
+    scope: Scope,
+    user_home: &Path,
+) -> std::io::Result<Vec<Habit>> {
     let (claude, cursor) = habit_targets(harness);
     let mut habits = Vec::with_capacity(3);
-    if claude {
+    if claude && scope == Scope::User {
+        let path = under_home(user_home, CLAUDE_USER_MD);
+        if let Some(text) = user_claude_md(&path)? {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            dreamd_core::io::write_atomic(&path, text.as_bytes())?;
+        }
+        habits.push(Habit::UserClaudeBlock);
+    } else if claude {
         let plan = plan_claude_habit_at(project_root)?;
         if let Some(text) = &plan.agents_md {
             std::fs::write(project_root.join(AGENTS_MD), text)?;
@@ -1599,6 +1731,15 @@ fn install_habit(project_root: &Path, harness: Harness) -> std::io::Result<Vec<H
         habits.push(Habit::CursorRule);
     }
     Ok(habits)
+}
+
+/// The new `~/.claude/CLAUDE.md` bytes with the dreamd block merged in, or
+/// `None` when the file already holds exactly that (DMD-73). Every other byte
+/// of the file is kept.
+fn user_claude_md(path: &Path) -> std::io::Result<Option<String>> {
+    let before = read_habit_file(path)?;
+    let after = merge_claude_md(before.as_deref().unwrap_or(""));
+    Ok((before.as_deref() != Some(after.as_str())).then_some(after))
 }
 
 fn write_first_lesson_prompt(err: &mut dyn Write) -> std::io::Result<()> {
@@ -1959,6 +2100,23 @@ mod tests {
         assert_eq!(harness, HARNESS_PROMPT_DEFAULT);
     }
 
+    /// DMD-73: at the default scope the prompt names the user-level files.
+    #[test]
+    fn harness_prompt_names_the_user_files_at_user_scope() {
+        let (_, printed) = ask(
+            |input, err| prompt_harness_at(Scope::User, input, err),
+            "1\n",
+        );
+        assert!(
+            printed.contains("1) Claude Code        \u{2192} ~/.claude.json\n"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("2) Cursor             \u{2192} ~/.cursor/mcp.json\n"),
+            "{printed}"
+        );
+    }
+
     #[test]
     fn harness_prompt_copy_is_the_ratified_block() {
         let (_, printed) = ask(prompt_harness, "1\n");
@@ -2027,6 +2185,7 @@ mod tests {
             wired,
             habits,
             harness,
+            scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),
             daemon_live,
             started_daemon: false,
@@ -2313,6 +2472,8 @@ mod tests {
             cwd: dir,
             daemon_home: dir,
             harness: Harness::Claude,
+            scope: Scope::User,
+            user_home: dir,
             write_mcp: true,
             force: false,
             start_watch: false,
@@ -2488,6 +2649,7 @@ mod tests {
             wired: &[".mcp.json"],
             habits: &[HABIT_CLAUDE],
             harness: Harness::Claude,
+            scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),
             daemon_live: false,
             started_daemon: false,
@@ -2523,6 +2685,7 @@ mod tests {
                 wired: &[".mcp.json"],
                 habits: &[HABIT_CLAUDE],
                 harness: Harness::Claude,
+                scope: Scope::Project,
                 project_root: Path::new(CARD_ROOT),
                 daemon_live: true,
                 started_daemon,
@@ -2599,6 +2762,7 @@ mod tests {
             wired: &[".mcp.json"],
             habits: &[HABIT_CLAUDE],
             harness: Harness::Claude,
+            scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),
             daemon_live: false,
             started_daemon: false,
@@ -2831,6 +2995,8 @@ mod tests {
             cwd: project.path(),
             daemon_home: home.path(),
             harness: Harness::None,
+            scope: Scope::Project,
+            user_home: home.path(),
             write_mcp: false,
             force: false,
             start_watch: false,
@@ -2862,7 +3028,7 @@ mod tests {
         // row.
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            install_habit(dir.path(), Harness::Both).unwrap(),
+            install_habit(dir.path(), Harness::Both, Scope::Project, dir.path()).unwrap(),
             vec![HABIT_CLAUDE, HABIT_CURSOR],
             "the labels it wrote, in order"
         );
@@ -2875,9 +3041,11 @@ mod tests {
         assert!(claude.contains("claude-code"), "{claude}");
 
         let only = tempfile::tempdir().unwrap();
-        assert!(install_habit(only.path(), Harness::None)
-            .unwrap()
-            .is_empty());
+        assert!(
+            install_habit(only.path(), Harness::None, Scope::Project, only.path())
+                .unwrap()
+                .is_empty()
+        );
         assert!(!only.path().join("CLAUDE.md").exists());
         assert!(!only.path().join(".cursor/rules/dreamd-recall.mdc").exists());
     }
@@ -2964,6 +3132,7 @@ mod tests {
             wired: &[],
             habits: &[],
             harness: Harness::None,
+            scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),
             daemon_live: false,
             started_daemon: false,

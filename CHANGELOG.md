@@ -6,6 +6,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- **`dreamd setup` installs dreamd once per user by default** (DMD-73). The new `--scope user` default writes the `dreamd` entry into `~/.claude.json` and `~/.cursor/mcp.json` and the dreamd block into `~/.claude/CLAUDE.md`, and writes no project MCP file. One run serves every folder with a `.agent/` store, and a `git clean -fd` in a repo can no longer disconnect it; in a folder with no store, the tools answer that it is not set up. Every other byte of an existing `~/.claude.json` is kept: the entry is inserted, not reformatted. A `~/.claude.json` that is not valid JSON is refused and nothing is written. The Cursor rule stays in the project. `--scope project` writes `.mcp.json`, `.cursor/mcp.json` and the project's `CLAUDE.md` or `AGENTS.md` block, as before. When `dreamd mcp` finds no store from its working directory, it now tries the folders in Cursor's `WORKSPACE_FOLDER_PATHS` and uses the first with a store. See [docs/cli.md](docs/cli.md#setup). Library: `setup::Scope`, `SetupRequest::scope`, `SetupRequest::user_home`.
+
 ### Fixed
 
 - **`dreamd forget` says what its `git filter-repo` command changes beyond the event** (DMD-79). Run on a test repository with git-filter-repo 2.47.0, the printed command removed the event from every commit and kept every other event's log line, but it also emptied a file outside `.agent/` that starts with `---` and `last_updated:` and holds the id, dropped a line holding `"id":"<id>"` from a file outside `.agent/`, emptied past versions of `LESSONS.md` that held other lessons too, dropped commits it left empty and removed the `origin` remote. Its commit message rewrite (DMD-108) took the id off a dream cycle commit's `cited:` and `pinned:` lines and kept the other ids. The stderr note and [docs/provenance.md](docs/provenance.md#git-history) now say so. The command is unchanged.

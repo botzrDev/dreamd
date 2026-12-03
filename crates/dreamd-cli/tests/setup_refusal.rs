@@ -69,6 +69,7 @@ impl Env {
     fn setup(&self, args: &[&str]) -> Output {
         Command::new(dreamd_bin())
             .arg("setup")
+            .args(["--scope", "project"])
             .args(args)
             .current_dir(self.project())
             .env("HOME", self.home.path())

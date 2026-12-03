@@ -181,8 +181,11 @@ Any MCP-aware harness works the same way: the command is the binary and the
 argument is `mcp`. It serves the two tools `search_nodes` and `append_node`
 over stdio. Other harnesses: [adapters.md](./adapters.md).
 
-A later `dreamd setup` leaves this entry alone, because it does not run
-`npx -y dreamd-mcp`; only `setup --force` would replace it.
+A later `dreamd setup --scope project` leaves this entry alone, because it does
+not run `npx -y dreamd-mcp`; only `setup --force` would replace it. A plain
+`dreamd setup` (`--scope user`, the default since 1.5.0) would add an
+`npx -y dreamd-mcp` entry to `~/.claude.json` and `~/.cursor/mcp.json`, which
+an offline machine cannot run, so do not run it there.
 
 ## 6. Optional: one daemon for several agents
 

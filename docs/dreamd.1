@@ -19,6 +19,9 @@ Print help
 dreamd\-archive(1)
 Maintain the on\-disk memory log; its one operation is unpinning entries (\-\-force\-unpin)
 .TP
+dreamd\-audit(1)
+Write an audit bundle: one folder an auditor can check offline
+.TP
 dreamd\-blame(1)
 Show which stored memories drove a query\*(Aqs recall ranking
 .TP
@@ -30,6 +33,9 @@ Run a dream cycle: write LESSONS.md and prune decayed episodic events. Uses a co
 .TP
 dreamd\-forget(1)
 Remove one episodic event, the lesson state built from it, and the copies dreamd keeps of it
+.TP
+dreamd\-holdout(1)
+Start or inspect a holdout pilot: lessons for new clusters are served or held back at random, 1:1
 .TP
 dreamd\-init(1)
 Scaffold a new per\-project .agent/ store and register it
@@ -72,6 +78,9 @@ Print daemon liveness, resolved project, last dream cycle, and recent log
 .TP
 dreamd\-uninstall(1)
 Stop local dreamd servers, unregister this project, and clear caches
+.TP
+dreamd\-undo\-cycle(1)
+Undo one dream cycle: put back the LESSONS.md, pins and archived events it changed, and keep every event appended before or after it
 .TP
 dreamd\-update(1)
 Stop local dreamd servers, keep the cached binaries of this version and of an installed service, and remove the others

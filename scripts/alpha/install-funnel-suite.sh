@@ -151,7 +151,7 @@ echo "=== dreamd install-funnel suite (sandbox HOME=$SANDBOX) ==="
 # ── 1. Cold install — the first thing a new user runs ────────────────────────
 echo "--- cold setup (--yes --harness claude) ---"
 COLD="$(new_project cold)"
-run_in "$COLD" setup --yes --harness claude
+run_in "$COLD" setup --yes --scope project --harness claude
 expect_rc 0 "cold setup"
 if [ -d "$COLD/.agent" ]; then ok "scaffolded .agent/"; else bad "no .agent/ after setup"; fi
 if reason="$(is_floating "$COLD/.mcp.json")"; then
@@ -170,7 +170,7 @@ expect_rc 0 "doctor on the fresh scaffold"
 # ── 3. Re-running setup is a no-op, not a rewrite (the "already wired" row) ───
 echo "--- second setup is idempotent ---"
 snapshot "$COLD/.mcp.json"
-run_in "$COLD" setup --yes --harness claude
+run_in "$COLD" setup --yes --scope project --harness claude
 expect_rc 0 "second setup"
 if unchanged "$COLD/.mcp.json"; then
   ok ".mcp.json byte-identical after re-run (already-wired no-op)"
@@ -303,14 +303,14 @@ cat > "$PINNED/.mcp.json" <<'JSON'
 JSON
 OTHER_BEFORE="$(server_json "$PINNED/.mcp.json" other)"
 snapshot "$PINNED/.mcp.json"
-run_in "$PINNED" setup --yes --harness claude
+run_in "$PINNED" setup --yes --scope project --harness claude
 expect_rc 1 "[pinned] setup without --force refuses"
 if unchanged "$PINNED/.mcp.json"; then
   ok "[pinned] nothing written on refusal"
 else
   bad "[pinned] file changed despite the refusal"
 fi
-run_in "$PINNED" setup --yes --harness claude --force
+run_in "$PINNED" setup --yes --scope project --harness claude --force
 expect_rc 0 "[pinned] setup --force"
 if reason="$(is_floating "$PINNED/.mcp.json")"; then
   ok "[pinned] --force rewrote it to the floating pin"
@@ -334,7 +334,7 @@ cat > "$LOCALCMD/.mcp.json" <<'JSON'
 }
 JSON
 snapshot "$LOCALCMD/.mcp.json"
-run_in "$LOCALCMD" setup --yes --harness claude
+run_in "$LOCALCMD" setup --yes --scope project --harness claude
 expect_rc 1 "[command=dreamd] setup without --force refuses"
 if unchanged "$LOCALCMD/.mcp.json"; then
   ok "[command=dreamd] local-build entry left intact"
@@ -353,7 +353,7 @@ printf '%s' '{
     }
 }' > "$COMPAT/.mcp.json"
 snapshot "$COMPAT/.mcp.json"
-run_in "$COMPAT" setup --yes --harness claude
+run_in "$COMPAT" setup --yes --scope project --harness claude
 expect_rc 0 "[--project-root] compatible block accepted"
 if unchanged "$COMPAT/.mcp.json"; then
   ok "[--project-root] file byte-identical (no rewrite)"
@@ -366,9 +366,9 @@ fi
 MALFORMED="$(new_project conflict-malformed)"
 printf '%s\n' '{ "mcpServers": { "dreamd": ' > "$MALFORMED/.mcp.json"
 snapshot "$MALFORMED/.mcp.json"
-run_in "$MALFORMED" setup --yes --harness claude
+run_in "$MALFORMED" setup --yes --scope project --harness claude
 expect_rc 1 "[malformed] setup refuses"
-run_in "$MALFORMED" setup --yes --harness claude --force
+run_in "$MALFORMED" setup --yes --scope project --harness claude --force
 expect_rc 1 "[malformed] --force still refuses (parse failure)"
 if unchanged "$MALFORMED/.mcp.json"; then
   ok "[malformed] unreadable file left untouched"
@@ -388,7 +388,7 @@ cat > "$ATOMIC/.cursor/mcp.json" <<'JSON'
 }
 JSON
 snapshot "$ATOMIC/.cursor/mcp.json"
-run_in "$ATOMIC" setup --yes --harness both
+run_in "$ATOMIC" setup --yes --scope project --harness both
 expect_rc 1 "[both] atomic pre-flight refuses"
 if [ -e "$ATOMIC/.mcp.json" ]; then
   bad "[both] .mcp.json was created despite the .cursor conflict — not atomic"
