@@ -133,6 +133,22 @@ BM25 × salience.
   reported. A SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops
   the native daemon.
 
+## Shipped in v1.5.0
+
+Install once per user, and a forget that reaches further. Recall is unchanged:
+BM25 × salience. No store migration.
+
+- **Per-user install.** `dreamd setup` wires Claude Code and Cursor once for
+  your user account, so one run serves every project with a `.agent/` store.
+  `--scope project` keeps the old project files for teams that commit them.
+- **Forget reaches further.** `forget` also reports the commit messages, the
+  git reflog, the daemon log and files under `.agent/` that keep part of a
+  forgotten memory. Its printed `git filter-repo` command now rewrites those
+  commit messages too. `doctor --provenance` passes after a forget.
+- **Windows.** The whole test suite passes on Windows, and the Windows CI job
+  fails the run.
+- **Fixes**, listed in [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Shipped in v1.4.6
 
 Audit handover. Recall is unchanged: BM25 × salience.

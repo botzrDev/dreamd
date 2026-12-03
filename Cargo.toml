@@ -7,8 +7,8 @@ members = [
 ]
 
 [workspace.package]
-# 1.4.6. Audit handover: `dreamd audit export` writes one signed bundle an auditor checks offline with `dreamd verify --bundle`; `dreamd holdout` runs a randomized pilot for `dreamd report`; ed25519-dalek 3.0 (RUSTSEC-2026-0620), same keys and signatures; air-gapped install guide and compliance map. 1.4.5 was the trust baseline: forget clears dreamd's own copies under .agent/, signed ledger roots and forget receipt, undo-cycle, dreamd report. Recall is still BM25 × salience.
-version = "1.4.6"
+# 1.5.0. Install once per user: `dreamd setup` wires ~/.claude.json, ~/.cursor/mcp.json and ~/.claude/CLAUDE.md (`--scope project` keeps the project files); forget also reports commit messages, the git reflog, the daemon log and text fragments under .agent/; doctor --provenance passes after a forget; the test suite passes on Windows.
+version = "1.5.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/botzrDev/dreamd"

@@ -6,6 +6,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-03
+
 Install once per user, and forget that reaches further. `dreamd setup` now wires Claude Code and Cursor once for your user account (`~/.claude.json`, `~/.cursor/mcp.json`, `~/.claude/CLAUDE.md`) instead of in each project, so one run serves every folder with a `.agent/` store and a `git clean -fd` in a repo can no longer disconnect it; `--scope project` keeps the old project files for teams that commit them. `dreamd forget` now also reports the commit messages, the git reflog, the daemon log and the files under `.agent/` that keep part of a forgotten memory, and its printed `git filter-repo` command now rewrites those commit messages too and says what else it changes. `dreamd doctor --provenance` passes after a forget, and two autosnaps in the same second no longer overwrite each other. The whole test suite passes on Windows. Recall is still BM25 × salience. The record schema (`1.0.0`), the index schema (`index/1.3`) and the forget receipt (`forget-receipt/1.2`) are unchanged, so no store migration or index rebuild is needed.
 
 **Upgrading from 1.4.x.** A client refuses a daemon of another version, so a 1.4.x `dreamd watch` left running answers every 1.5.0 MCP tool call with `version mismatch` until it is replaced. Run `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch`, and reload your MCP harness. If a `dreamd service` unit runs the daemon, run the `service install` and `service restart` commands `update` prints. With a cargo-installed `dreamd`, end the old daemon and run `dreamd watch`. The project `.mcp.json`, `.cursor/mcp.json` and `CLAUDE.md` or `AGENTS.md` block an earlier setup wrote keep working. To move to the per-user install, run `npx -y dreamd-mcp setup` once in a project: it adds the user-level entries and leaves the project files byte for byte. Where both name `dreamd`, the harness uses the project entry; remove it from the project files if you no longer want it. On an offline host, keep the hand-written config from [docs/air-gapped.md](docs/air-gapped.md) and do not run a plain `setup`, because the user-level entry runs `npx -y dreamd-mcp`.
@@ -629,7 +631,8 @@ There is no 1.1.0 tag. This release ships the deprecations prepared for that ver
 - `~/.agent/` is created atomically at mode `0700` and `registry.toml` is stamped `0600`, closing the brief world-readable window during directory creation.
 - `schema_version` is now server-stamped on the raw `POST /api/v1/learn` path (previously client-trusted).
 
-[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.4.6...HEAD
+[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/botzrDev/dreamd/compare/v1.4.6...v1.5.0
 [1.4.6]: https://github.com/botzrDev/dreamd/compare/v1.4.5...v1.4.6
 [1.4.5]: https://github.com/botzrDev/dreamd/compare/v1.4.1...v1.4.5
 [1.4.1]: https://github.com/botzrDev/dreamd/compare/v1.4.0...v1.4.1
