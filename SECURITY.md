@@ -26,11 +26,11 @@ Security fixes land on `main` and the latest release.
 
 | Version | Supported |
 |---|---|
-| `1.4.x` | Yes |
+| `1.5.x` | Yes |
 | `main` | Yes |
 | Anything else | No |
 
-`1.4.x` is the current release line. Fixes land on `main` and the latest release.
+`1.5.x` is the current release line. Fixes land on `main` and the latest release.
 
 ## Verifying a release
 

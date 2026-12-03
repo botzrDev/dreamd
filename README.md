@@ -106,7 +106,7 @@ That matters more now that memory is an attack surface. The OWASP Top 10 for Age
 
 ## What works today
 
-Released in **v1.4.6**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test, build, a binary-size gate and DCO; the Windows jobs are informational.
+Released in **v1.5.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test on Linux, macOS and Windows, build, a binary-size gate, an upgrade-and-forget end-to-end test and DCO.
 
 | You need to | dreamd gives you |
 |---|---|
@@ -167,10 +167,10 @@ Your project `.mcp.json`, `.cursor/mcp.json` and `CLAUDE.md` or `AGENTS.md` bloc
 ### Cargo
 
 ```bash
-cargo install dreamd --version ^1.4
+cargo install dreamd --version ^1.5
 ```
 
-That requirement installs the newest 1.4 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
+That requirement installs the newest 1.5 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
 
 ### No outbound network
 
@@ -266,6 +266,7 @@ The prebuilt Linux x86_64 binary is one static build with no glibc requirement, 
 
 | Version | What |
 |---|---|
+| **v1.5.0** (2026-12-03) | Install once per user: `dreamd setup` wires `~/.claude.json`, `~/.cursor/mcp.json` and `~/.claude/CLAUDE.md` (`--scope project` keeps the project files); `forget` also reports commit messages, the git reflog, the daemon log and partial copies under `.agent/`, and its `git filter-repo` command rewrites those messages; `doctor --provenance` passes after a forget; the test suite passes on Windows |
 | **v1.4.6** (2026-11-30) | Audit handover: `dreamd audit export` writes one signed bundle an auditor checks offline with `dreamd verify --bundle`; `dreamd holdout` runs a randomized pilot for `dreamd report`; ed25519-dalek 3.0 clears RUSTSEC-2026-0620 with the same keys and signatures; air-gapped install guide and compliance map |
 | **v1.4.5** (2026-11-29) | The trust baseline: `forget` clears the copies dreamd keeps under `.agent/`, reads `.agent/` again and names the git commits that keep a copy; stored ledger roots and the forget receipt are signed; new `dreamd report`, `undo-cycle`, `proof` and `verify`; several lessons per cycle with `lesson_clusters`; rmcp 3.12.0 clears five advisories |
 | **v1.4.1** (2026-11-27) | In daemon mode, a project whose path ends in a space or tab is refused instead of reaching another folder; after `update`, an installed `dreamd service` still starts, and one whose binary is gone is reported; a SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops the native daemon |
