@@ -9,7 +9,7 @@ cd ~/your-project
 npx -y dreamd-mcp setup --harness cursor
 ```
 
-Scaffolds `.agent/` (via `init`) and writes the dreamd block into `.cursor/mcp.json` in the project. Add `--yes` for non-interactive shells. `npx -y dreamd-mcp init` is the scaffold-only primitive if you'd rather wire MCP by hand.
+Scaffolds `.agent/` (via `init`) and writes the dreamd block into `~/.cursor/mcp.json`, Cursor's global config, so every project with a `.agent/` store gets dreamd. `--scope project` writes `.cursor/mcp.json` in the project instead. Add `--yes` for non-interactive shells. `npx -y dreamd-mcp init` is the scaffold-only primitive if you'd rather wire MCP by hand.
 
 ## 2. Start the daemon (recommended)
 
@@ -21,11 +21,11 @@ npx -y dreamd-mcp watch &
 
 ## 3. MCP config
 
-`setup --harness cursor` already wrote the project-level config — skip to step 4. Wire it by hand only if you ran `--no-write-mcp` / `--harness none`, or want the global config.
+`setup --harness cursor` already wrote the global config, so skip to step 4. Wire it by hand only if you ran `--no-write-mcp` / `--harness none`.
 
-**Project-level:** copy [`.mcp.json.example`](./.mcp.json.example) into `.cursor/mcp.json`.
+**Global (`~/.cursor/mcp.json`):** what `setup` writes, the plain `npx -y dreamd-mcp` block. Cursor can start a global server outside the project; `dreamd mcp` then looks in the folders Cursor names in `WORKSPACE_FOLDER_PATHS` and uses the first one with a `.agent/` store. If dreamd answers "not set up" in a project that has a store, use `setup --scope project`, or [`.mcp.json.global.example`](./.mcp.json.global.example), which names one project with `--project-root`.
 
-**Global (`~/.cursor/mcp.json`):** use [`.mcp.json.global.example`](./.mcp.json.global.example) — adds `--project-root` for non-project CWD launches. `setup` only writes inside the project, so the global file is always a manual step.
+**Project-level:** `setup --scope project`, or copy [`.mcp.json.example`](./.mcp.json.example) into `.cursor/mcp.json`.
 
 Or: Cursor Settings → Tools & Integrations → add MCP server.
 

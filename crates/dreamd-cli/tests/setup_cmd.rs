@@ -31,6 +31,7 @@ fn project_and_home() -> (tempfile::TempDir, tempfile::TempDir) {
 fn run_setup(project: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(dreamd_bin())
         .arg("setup")
+        .args(["--scope", "project"])
         .args(args)
         .current_dir(project)
         .env("HOME", home)
@@ -246,6 +247,7 @@ const NO_IMPORT_NOTE: &str = "  Note: CLAUDE.md does not import AGENTS.md, so Cl
 fn run_setup_isolated(project: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(dreamd_bin())
         .arg("setup")
+        .args(["--scope", "project"])
         .args(args)
         .current_dir(project)
         .env("HOME", home)

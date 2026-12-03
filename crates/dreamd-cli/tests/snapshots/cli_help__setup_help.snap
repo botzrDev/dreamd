@@ -11,10 +11,19 @@ Options:
           Accept defaults without prompting. Required when stdin is not a tty, except with `--dry-run`
 
       --harness <HARNESS>
-          Harness(es) to wire up: `claude` writes .mcp.json, `cursor` writes .cursor/mcp.json, `both` writes both, `none` writes neither
+          Harness(es) to wire up: `claude`, `cursor`, `both`, or `none` (writes no MCP config)
           
           [default: both]
           [possible values: claude, cursor, both, none]
+
+      --scope <SCOPE>
+          Where to wire them. `user` (default) writes ~/.claude.json, ~/.cursor/mcp.json and a block in ~/.claude/CLAUDE.md once, for every folder with a store. `project` writes .mcp.json, .cursor/mcp.json and the block in AGENTS.md or CLAUDE.md in this project, for a team that commits them
+
+          Possible values:
+          - user:    Once per user: `~/.claude.json`, `~/.cursor/mcp.json` and `~/.claude/CLAUDE.md`. Every folder with a store gets dreamd, and a repo cleanup cannot disconnect it. A folder with no store answers "not set up". The default
+          - project: In the project, as before 1.5.0: `.mcp.json`, `.cursor/mcp.json`, and the block in `AGENTS.md` or `CLAUDE.md`. For a team that commits them
+          
+          [default: user]
 
       --no-write-mcp
           Do not write any harness MCP config
@@ -32,4 +41,4 @@ Options:
           Print the planned actions without writing anything
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')

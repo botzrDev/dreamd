@@ -41,6 +41,7 @@ fn project_and_home() -> (tempfile::TempDir, tempfile::TempDir) {
 fn run_setup_with_stdin(project: &Path, home: &Path, args: &[&str], stdin_payload: &str) -> Output {
     let mut child = Command::new(dreamd_bin())
         .arg("setup")
+        .args(["--scope", "project"])
         .args(args)
         .current_dir(project)
         .env("HOME", home)
@@ -79,6 +80,7 @@ fn run_setup_with_env(
 ) -> Output {
     let mut cmd = Command::new(dreamd_bin());
     cmd.arg("setup")
+        .args(["--scope", "project"])
         .args(args)
         .current_dir(project)
         .env("HOME", home)

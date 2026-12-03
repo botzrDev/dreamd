@@ -66,8 +66,9 @@ as `dreamd-mcp` 1.4.6. `blame`, `salience-drift`, `forget`,
 
 ## MCP configuration
 
-`setup` writes this block for you (`.mcp.json` for Claude Code, `.cursor/mcp.json`
-for Cursor). By hand:
+`setup` writes this block for you, once per user (`~/.claude.json` for Claude Code,
+`~/.cursor/mcp.json` for Cursor; `--scope project` writes `.mcp.json` and
+`.cursor/mcp.json` instead). By hand:
 
 ### Claude Code: add to `.mcp.json` in your project root:
 

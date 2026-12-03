@@ -61,6 +61,33 @@ pub fn run(cwd: &Path, args: &McpArgs) -> ExitCode {
     }
 }
 
+/// The environment variable Cursor sets for an MCP server it starts, naming
+/// the open workspace folders (DMD-73).
+pub(crate) const WORKSPACE_FOLDERS_ENV: &str = "WORKSPACE_FOLDER_PATHS";
+
+/// Where `dreamd mcp` looks for a store when no `--project-root` is given
+/// (DMD-73). A harness that starts the server from a user-level config may
+/// start it outside the project: Cursor's `~/.cursor/mcp.json` server can
+/// start in the user's folder. When `cwd` finds no store, the first folder in
+/// `workspace_folders` (Cursor's [`WORKSPACE_FOLDERS_ENV`]) that does is used
+/// instead. The list is split on commas and on the platform's path list
+/// separator, and only absolute paths count. Otherwise `cwd`, which then
+/// answers "not set up".
+pub(crate) fn discovery_root(cwd: &Path, workspace_folders: Option<&std::ffi::OsStr>) -> PathBuf {
+    use dreamd_core::layout::AgentRoot;
+    if AgentRoot::discover(cwd).is_ok() {
+        return cwd.to_path_buf();
+    }
+    let Some(list) = workspace_folders.and_then(|v| v.to_str()) else {
+        return cwd.to_path_buf();
+    };
+    list.split(',')
+        .flat_map(|part| std::env::split_paths(part.trim()).collect::<Vec<_>>())
+        .filter(|candidate| candidate.is_absolute())
+        .find(|candidate| AgentRoot::discover(candidate).is_ok())
+        .unwrap_or_else(|| cwd.to_path_buf())
+}
+
 /// `--project-root` as `dreamd mcp` uses it (DRM-102): `raw` made absolute
 /// against `cwd`, which must hold `.agent/` itself, and whose `.agent/` is not
 /// `daemon_home`. `Err` is the usage message, exit 2. A leading `~` is not
@@ -160,6 +187,29 @@ mod tests {
     use std::net::SocketAddr;
 
     use super::*;
+
+    /// DMD-73: a server started outside the project finds the store in
+    /// Cursor's workspace folder list; one started inside keeps its own.
+    #[test]
+    fn discovery_root_falls_back_to_a_workspace_folder_with_a_store() {
+        let outside = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join(".agent")).unwrap();
+        let list = format!(
+            "relative/dir,{}, {}",
+            bare.path().display(),
+            project.path().display()
+        );
+        let list = std::ffi::OsString::from(list);
+        assert_eq!(discovery_root(outside.path(), Some(&list)), project.path());
+        assert_eq!(discovery_root(outside.path(), None), outside.path());
+        let none = std::ffi::OsString::from(bare.path());
+        assert_eq!(discovery_root(outside.path(), Some(&none)), outside.path());
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join(".agent")).unwrap();
+        assert_eq!(discovery_root(other.path(), Some(&list)), other.path());
+    }
 
     fn args(bind: Option<&str>, insecure: bool) -> McpArgs {
         McpArgs {

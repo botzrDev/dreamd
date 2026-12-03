@@ -375,6 +375,21 @@ impl Needles {
         }
     }
 
+    /// Leaves out runs that the text dreamd itself writes into a new store
+    /// holds: the commented `config.toml` template and the scaffold
+    /// `WORKSPACE.md`. Those files are written before any event, so such a
+    /// run is the scaffold's own wording, not a copy of the event.
+    fn drop_scaffold(&mut self) {
+        for t in [
+            crate::config::CONFIG_TEMPLATE,
+            crate::layout::DEFAULT_WORKSPACE_MD,
+        ] {
+            for w in t.as_bytes().windows(FRAGMENT_BYTES) {
+                self.fragments.remove(w);
+            }
+        }
+    }
+
     fn has_fragment(&self, bytes: &[u8]) -> bool {
         !self.fragments.is_empty()
             && bytes
@@ -500,6 +515,7 @@ fn segment_of(file_name: &str) -> Option<&str> {
 pub fn rescan(agent_root: &AgentRoot, id: &EventId, content: Option<&str>) -> Verification {
     let mut needles = Needles::new(id, content);
     needles.drop_shared(agent_root, id);
+    needles.drop_scaffold();
     let agent_dir = agent_root.agent_dir();
     let mut files = Vec::new();
     let mut unreadable = Vec::new();
@@ -878,6 +894,23 @@ mod tests {
             &root,
             &eid('A'),
             Some("Heading\n--------------------------------\n                    code"),
+        );
+        assert_eq!(v.status, Status::CompleteInStore, "{v:?}");
+    }
+
+    /// The scaffold's own wording, such as "the dream cycle" in the
+    /// `config.toml` template, is not a copy of the event.
+    #[test]
+    fn the_config_template_wording_is_not_a_fragment() {
+        let (root, _g) = store("verify-template");
+        write(
+            &root.dreamd_dir().join("config.toml"),
+            crate::config::CONFIG_TEMPLATE,
+        );
+        let v = rescan(
+            &root,
+            &eid('A'),
+            Some("Leave ANTHROPIC_API_KEY and OPENAI_API_KEY unset offline so the dream cycle stays deterministic."),
         );
         assert_eq!(v.status, Status::CompleteInStore, "{v:?}");
     }
