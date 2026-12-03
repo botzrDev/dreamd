@@ -33,6 +33,7 @@ Every Rust job installs the same pinned toolchain, `dtolnay/rust-toolchain` on i
 | [DCO sign-off](#dco-sign-off) | **Yes** (PRs only) | Every commit must have `Signed-off-by` trailer |
 | [MCP shim](#mcp-shim) | **Yes** | `node --test` in `packages/dreamd-mcp` |
 | [Install funnel](#install-funnel) | **Yes** | `scripts/alpha/install-funnel-suite.sh` (setup / doctor / update / conflicts) |
+| [Upgrade and forget](#upgrade-and-forget-end-to-end) | Once required in the branch rules | `scripts/upgrade/upgrade-smoke.sh` and `scripts/forget/forget-e2e.sh` |
 | [Binary size report (vectors feature)](#binary-size-reporting) | No | Informational stripped size of a `--features vectors` build; no limit |
 | [Binary size (macOS)](#binary-size-reporting) | No | Informational size report |
 | [Binary size (Windows)](#binary-size-reporting) | No | Informational, unstripped; `continue-on-error` |
@@ -252,6 +253,26 @@ timeout 180 bash scripts/alpha/install-funnel-suite.sh
 ```
 
 Cold `setup`, floating npx pin, `doctor` on the scaffold, idempotent re-run, `update --dry-run`, and the AILAB-548 MCP-conflict taxonomy. Starts no daemon.
+
+---
+
+## Upgrade and forget, end to end
+
+**Runs on:** `ubuntu-latest`  
+**Blocks merge:** once it is a required check in the branch rules; it is in `notify-failure`
+
+```bash
+cargo build --release -p dreamd
+# The release in UPGRADE_FROM (ci.yml), downloaded and checked against checksums.txt
+bash scripts/upgrade/upgrade-smoke.sh "$RUNNER_TEMP/old/dreamd" target/release/dreamd
+bash scripts/forget/forget-e2e.sh target/release/dreamd
+```
+
+`upgrade-smoke.sh`: the old release runs `setup` (project files), records events over MCP stdio, dreams and commits. The new binary then reads that store (`doctor`, `recall`, `doctor --provenance`), runs `setup` at the user scope and must leave the project files and every other byte of `~/.claude.json` as they were, appends and dreams on top, and forgets an old event with a receipt `verify` accepts. Move `UPGRADE_FROM` to each new release.
+
+`forget-e2e.sh`: events, two dream cycles (one through `dreamd watch`), a memory branch, then `forget` of a lesson's exemplar. It checks the receipt, that no file under `.agent/` outside the ledger and no recall result holds the id, then runs the printed `git filter-repo` command and checks that no commit, commit message or object left after a prune holds the id, while the other events stay in history.
+
+The [air-gapped workflow](../.github/workflows/airgap.yml) also runs on every pull request that changes `crates/`, `Cargo.toml` or `Cargo.lock`.
 
 ---
 

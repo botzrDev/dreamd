@@ -748,10 +748,63 @@ jobs:
         # "=== RESULT: N passed, N failed ===".
         run: timeout 180 bash scripts/alpha/install-funnel-suite.sh
 
+  # ── Upgrade from the last release, and forget end to end ─────────────────────
+  upgrade-and-forget:
+    name: Upgrade and forget, end to end
+    needs: lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # The release the upgrade starts from. Move it with each release.
+      UPGRADE_FROM: v1.4.6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Install git-filter-repo
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends git-filter-repo
+
+      - name: Build dreamd (release)
+        run: cargo build --release -p dreamd
+
+      - name: Download the release to upgrade from
+        # The published linux-x86_64 tarball, checked against the release's
+        # checksums.txt, whose names carry a dist/ prefix.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/old"
+          cd "$RUNNER_TEMP/old"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${UPGRADE_FROM}"
+          curl -fsSL --retry 3 -o linux-x86_64.tar.gz "$base/linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o checksums.txt "$base/checksums.txt"
+          want="$(grep '/linux-x86_64.tar.gz$' checksums.txt | cut -d' ' -f1)"
+          echo "$want  linux-x86_64.tar.gz" | sha256sum -c -
+          tar xzf linux-x86_64.tar.gz
+          ./dreamd --version
+
+      - name: Upgrade smoke (old store and setup, new binary on top)
+        run: timeout 300 bash scripts/upgrade/upgrade-smoke.sh "$RUNNER_TEMP/old/dreamd" target/release/dreamd
+
+      - name: Forget end to end (store, receipt, printed history rewrite)
+        run: timeout 300 bash scripts/forget/forget-e2e.sh target/release/dreamd
+
   # ── Notify on main CI failure (WEG-257) ──────────────────────────────────────
   notify-failure:
     name: Notify on main CI failure
-    needs: [lint, test, size-gate, tarball-sentinel, idle-rss-gate, linux-compat, audit, deny]
+    needs: [lint, test, size-gate, tarball-sentinel, idle-rss-gate, linux-compat, audit, deny, upgrade-and-forget]
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
