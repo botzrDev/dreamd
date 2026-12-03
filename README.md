@@ -33,7 +33,7 @@ Want to shape what comes next? Talk to us about a design partnership in [Discuss
 Self-hosted, single binary, Apache-2.0, no telemetry.
 
 ```bash
-npx -y dreamd-mcp setup   # scaffold .agent/ and wire your harness
+npx -y dreamd-mcp setup   # scaffold .agent/ and wire your harness once per user
 ```
 
 ![dreamd blame finds the memory behind a bad answer, dreamd forget removes it and writes a receipt, and the same query no longer returns it](docs/assets/blame-forget.gif)
@@ -56,9 +56,11 @@ git add .agent .gitignore && git commit -m "Add dreamd memory" -- .agent .gitign
 
 `.agent/` holds the memory, and only `.agent/.dreamd/` is gitignored. To keep memory out of git instead, add `.agent/` to `.gitignore`.
 
-Reload your harness. `setup` wired the dreamd MCP server, so the harness spawns `npx -y dreamd-mcp` itself. Ask the agent to search memory for something it learned earlier: it calls `search_nodes` and gets each hit with the harness that wrote it.
+Reload your harness. `setup` wired the dreamd MCP server once for your user account: in `~/.claude.json` for Claude Code and `~/.cursor/mcp.json` for Cursor, so the harness spawns `npx -y dreamd-mcp` itself in every folder. Ask the agent to search memory for something it learned earlier: it calls `search_nodes` and gets each hit with the harness that wrote it.
 
-`setup` prompts when it has a TTY. In scripts, pass `--yes --harness claude|cursor|both` (`--harness none` or `--no-write-mcp` scaffolds without touching any MCP config). When several agents write at once, run the shared daemon too: `npx -y dreamd-mcp watch`.
+In your next project, run `npx -y dreamd-mcp setup` again to scaffold that project's `.agent/` store. The user-level config is already wired and is left as it is. In a folder with no store, the tools answer that it is not set up.
+
+`setup` prompts when it has a TTY. In scripts, pass `--yes --harness claude|cursor|both` (`--harness none` or `--no-write-mcp` scaffolds without touching any MCP config). For a team that commits its harness config to the repo, `--scope project` writes `.mcp.json` and `.cursor/mcp.json` in the project instead, as setup did before 1.5.0. When several agents write at once, run the shared daemon too: `npx -y dreamd-mcp watch`.
 
 Adapters: [Claude Code](./adapters/claude-code/README.md) · [Cursor](./adapters/cursor/README.md) · [Cline](./adapters/cline/README.md)
 
@@ -145,13 +147,22 @@ Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 ### npm (recommended)
 
 ```bash
-npx -y dreamd-mcp setup   # scaffold .agent/ and write the harness MCP config
+npx -y dreamd-mcp setup   # scaffold .agent/ and write the per-user harness MCP config
 npx -y dreamd-mcp         # MCP server (stdio): your harness spawns this
 ```
 
 The npm package downloads a prebuilt binary for Linux x86_64 and macOS. On native Windows the shim exits 1 and names WSL2. A `dreamd.exe` built from source, or taken from a GitHub release asset, runs learn, the dream cycle, and the Tantivy index there. See [docs/windows.md](./docs/windows.md). From 1.2.1 the shim forwards every `dreamd` command.
 
 stdio is the default transport. `dreamd mcp --bind 127.0.0.1:<port>` is an opt-in Streamable HTTP server at `/mcp`. It is unauthenticated, and it is only in source builds with `--features mcp-http`. See [docs/mcp-transports.md](./docs/mcp-transports.md).
+
+### Upgrading from 1.4.x
+
+Nothing in your store changes: the record schema (`1.0.0`) and the index schema are the same, so there is no migration and no index rebuild.
+
+1. Replace a running daemon. A client refuses a daemon of another version, so a 1.4.x `dreamd watch` left running answers every MCP call with `version mismatch`. Run `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch` if you use the daemon. If a `dreamd service` unit runs it, also run the `service install` and `service restart` commands `update` prints. With a cargo-installed `dreamd`, stop the old daemon and run `dreamd watch`.
+2. Reload your MCP harness.
+
+Your project `.mcp.json`, `.cursor/mcp.json` and `CLAUDE.md` or `AGENTS.md` block from an earlier setup keep working as they are. To switch to the per-user install, run `npx -y dreamd-mcp setup` in a project once: it adds the `dreamd` entry to `~/.claude.json` and `~/.cursor/mcp.json` and the block to `~/.claude/CLAUDE.md`, and leaves the project files byte for byte. Where a project and the user config both name `dreamd`, the harness uses the project entry, and both run the same `npx -y dreamd-mcp`. You can then remove the `dreamd` entry and block from the project files, or keep them if your team commits them. An offline host keeps the hand-written config from [docs/air-gapped.md](./docs/air-gapped.md#5-point-the-agent-harness-at-the-binary): do not run a plain `setup` there.
 
 ### Cargo
 
@@ -187,11 +198,14 @@ Recall ranks episodes and lessons with BM25 × salience (age decay, pain, import
 |---|---|---|
 | `<project>/.agent/` | Episodic JSONL, semantic lessons, personal prefs | **Yes** (this is the shared memory) |
 | `<project>/.agent/.dreamd/` | Local index, daemon state, `config.toml`, provenance ledger, decay archive (`snapshots/`), memory branches (`branches/`) | No (gitignored by `init`); `git clean -fdX` deletes it, see [troubleshooting](docs/troubleshooting.md#git-clean--fdx-deleted-agentdreamd) |
+| `~/.claude.json` | The `dreamd` entry under `mcpServers` (Claude Code), from `setup`. Every other byte of the file is kept | No |
+| `~/.claude/CLAUDE.md` | The dreamd block that tells each Claude Code session to search memory, from `setup` | No |
+| `~/.cursor/mcp.json` | The `dreamd` entry for Cursor, from `setup` | No |
 | `~/.agent/registry.toml` | Which projects have a store | No |
 | `~/.agent/dreamd.sock` | Daemon API socket (while running) | No |
 | `~/.agent/star-asked` | Set after setup has asked for a GitHub star, once per user | No |
 
-`setup` scaffolds the store by calling `init`, then writes the harness MCP config. For Claude Code it also writes a dreamd block. With an `AGENTS.md` at the project root, the block goes there, and a missing `CLAUDE.md` becomes the one line `@AGENTS.md`, which Claude Code needs to keep loading `AGENTS.md`; a `CLAUDE.md` of your own that does not import `AGENTS.md` keeps the block instead. Without an `AGENTS.md`, the block goes into `CLAUDE.md`. Both are idempotent. To uninstall from a machine, run `npx -y dreamd-mcp uninstall`. On a tty it waits for `y`; pass `--yes` in a script. Without a tty and without `--yes` it exits 2 and changes nothing. Project `.agent/` stores are left in place. `npx -y` is npx's flag, not dreamd's `--yes`. `npx -y dreamd-mcp init --uninstall-project` drops only the registry entry; `dreamd init` puts it back and does not rewrite the store.
+`setup` scaffolds the store by calling `init`, then writes the harness MCP config and the dreamd block in your user files (above). For Cursor it also writes `.cursor/rules/dreamd-recall.mdc` in the project, because Cursor has no user-level rule file. With `--scope project`, it writes `.mcp.json` and `.cursor/mcp.json` in the project instead, and for Claude Code a dreamd block in the project. With an `AGENTS.md` at the project root, the block goes there, and a missing `CLAUDE.md` becomes the one line `@AGENTS.md`, which Claude Code needs to keep loading `AGENTS.md`; a `CLAUDE.md` of your own that does not import `AGENTS.md` keeps the block instead. Without an `AGENTS.md`, the block goes into `CLAUDE.md`. Both are idempotent. To uninstall from a machine, run `npx -y dreamd-mcp uninstall`. On a tty it waits for `y`; pass `--yes` in a script. Without a tty and without `--yes` it exits 2 and changes nothing. Project `.agent/` stores are left in place. `npx -y` is npx's flag, not dreamd's `--yes`. `npx -y dreamd-mcp init --uninstall-project` drops only the registry entry; `dreamd init` puts it back and does not rewrite the store.
 
 ---
 
