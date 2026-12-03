@@ -247,6 +247,10 @@ docker run --rm -e PATH=/node/bin:/usr/bin:/bin -v "$(dirname "$(dirname "$(read
 clients automatically via the MCP `initialize` response's `server.instructions`; the
 `adapters/*/AGENTS.md.snippet` files are optional manual copy-ins.
 
+After the release is published, move `UPGRADE_FROM` in `.github/workflows/ci.yml`
+(job `upgrade-and-forget`) to the new tag, so the upgrade test starts from it
+([docs/ci.md](./docs/ci.md#upgrade-and-forget-end-to-end)).
+
 ## 8. Publish / update MCP Registry metadata — owner-only (not CI)
 
 Once the npm version is public, refresh the official MCP Registry entry

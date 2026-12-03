@@ -12,8 +12,9 @@ name: Air-gapped install
 #   `cargo build --offline --locked` with no network, and run the same smoke
 #   test on that binary.
 #
-# Runs on pull requests that touch the guide, the script or this file, and by
-# hand (Actions > Air-gapped install > Run workflow) with a release tag.
+# Runs on pull requests that touch the guide, the script, this file or the
+# code (crates/, Cargo.toml, Cargo.lock), and by hand (Actions > Air-gapped
+# install > Run workflow) with a release tag.
 
 on:
   pull_request:
@@ -22,6 +23,11 @@ on:
       - docs/air-gapped.md
       - scripts/airgap/**
       - .github/workflows/airgap.yml
+      # Every code change too: the offline record loop (MCP, dream, forget,
+      # verify) caught a forget regression that the unit tests missed.
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
   workflow_dispatch:
     inputs:
       tag:
