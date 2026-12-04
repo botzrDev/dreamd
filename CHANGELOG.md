@@ -8,6 +8,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **The install check also checks the per-user install.** For 1.5.0 and later, `.github/workflows/install-check.yml` now fails when `setup --yes` does not add `dreamd` to `~/.claude.json` and the block to `~/.claude/CLAUDE.md`, or writes a project `.mcp.json`.
+
 - **The air-gapped guide now uses the 1.5.0 release.** [docs/air-gapped.md](docs/air-gapped.md) names the v1.5.0 tag, its `linux-x86_64.tar.gz` checksum, provenance bundle and version line. The offline smoke test passed with the 1.5.0 Linux binary under `unshare --net`.
 
 ## [1.5.0] - 2026-12-03
