@@ -189,7 +189,10 @@ add an override. There is no `unsafe` in the workspace.
 
 **Unix domain socket only.**
 The HTTP API binds `~/.agent/dreamd.sock` (or `DREAMD_SOCK`) with `SO_PEERCRED`
-UID-match on every request. One socket per user. On Unix, `watch` has no TCP
+UID-match on every request. One socket per user. Every request that names a
+project also carries that project's token (`X-Dreamd-Project-Token`, from
+`.agent/.dreamd/project_token`, DMD-131); new clients go through
+`project_token::attach`. On Unix, `watch` has no TCP
 listener; `--bind` and `--insecure` are usage errors there. Windows `watch` is
 loopback TCP plus a bearer; a non-loopback `--bind` needs `--insecure` and
 keeps the bearer. See `docs/windows.md`. `dreamd mcp --bind` is a different server: Streamable HTTP

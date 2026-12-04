@@ -343,7 +343,8 @@ def live(data: dict[str, Any]) -> int:
             stderr=subprocess.DEVNULL,
         )
         sock = sandbox / ".agent" / "dreamd.sock"
-        headers = {"X-Agent-Root": str(proj)}
+        token = (proj / ".agent" / ".dreamd" / "project_token").read_text().strip()
+        headers = {"X-Agent-Root": str(proj), "X-Dreamd-Project-Token": token}
         first = data["episodes"][0]
         probe = str(first["query"].split()[0])
         marker = str(first["marker"])

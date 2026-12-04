@@ -72,6 +72,7 @@ PROJECT=$(pwd)
 curl --unix-socket ~/.agent/dreamd.sock \
   -X POST \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   -H "Content-Type: application/json" \
   -d '{
     "pain": 7.0,
@@ -104,6 +105,7 @@ Note the daemon-overwritten `id` and `schema_version: "1.0.0"`.
 ```bash
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   "http://localhost/api/v1/recall?q=axum+unwrap&k=5" | jq .
 ```
 
@@ -179,6 +181,7 @@ Terminal 2 — confirm the socket and hit the API:
 ls -l ~/.agent/dreamd.sock
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $(pwd)" \
+  -H "X-Dreamd-Project-Token: $(cat .agent/.dreamd/project_token)" \
   "http://localhost/api/v1/recall?q=axum&k=3"
 ```
 

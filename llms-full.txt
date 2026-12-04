@@ -195,7 +195,8 @@ does not put `dreamd` on `PATH`. From 1.2.1 that includes `recall`, `score`,
 ## HTTP API (daemon)
 
 `dreamd watch` serves HTTP on the Unix socket `~/.agent/dreamd.sock` (peer-UID checked);
-every request carries `X-Agent-Root: <project root>`. On Windows it is loopback TCP +
+every request carries `X-Agent-Root: <project root>` and that project's token as
+`X-Dreamd-Project-Token` (from `.agent/.dreamd/project_token`). On Windows it is loopback TCP +
 bearer token instead. Main routes: `POST /api/v1/learn`, `GET /api/v1/recall`
 (`q`, `k`, `explain=1` for a `citations` array, repeatable `exclude=`),
 `POST /api/v1/dream`, `GET /api/v1/health`, `GET /api/v1/preferences`,

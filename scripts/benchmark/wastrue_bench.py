@@ -358,6 +358,11 @@ class FloorVectorRagAdapter(MemoryAdapter):
 # ── dreamd adapter (HTTP over Unix socket) ───────────────────────────────────
 
 
+
+def _project_token(proj: Path) -> str:
+    """The project's daemon token (DMD-131), written by `dreamd init`."""
+    return (proj / ".agent" / ".dreamd" / "project_token").read_text().strip()
+
 def _http_unix(
     sock_path: Path,
     method: str,
@@ -462,6 +467,7 @@ class DreamdAdapter(MemoryAdapter):
             headers = {
                 "Host": "localhost",
                 "X-Agent-Root": str(self._proj),
+                "X-Dreamd-Project-Token": _project_token(self._proj),
                 "Content-Type": "application/json",
             }
             code, _ = _http_unix(sock, "POST", "/api/v1/learn", headers, body)
@@ -484,7 +490,11 @@ class DreamdAdapter(MemoryAdapter):
         assert self._sandbox and self._proj
         sock = self._sandbox / ".agent" / "dreamd.sock"
         q = urllib.parse.quote(recall_query(scenario))
-        headers = {"Host": "localhost", "X-Agent-Root": str(self._proj)}
+        headers = {
+            "Host": "localhost",
+            "X-Agent-Root": str(self._proj),
+            "X-Dreamd-Project-Token": _project_token(self._proj),
+        }
         code, body = _http_unix(sock, "GET", f"/api/v1/recall?q={q}&k=5", headers)
         if code != 200:
             return ""

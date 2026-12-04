@@ -476,6 +476,46 @@ impl DaemonStore {
         self
     }
 
+    /// Send the request `build` makes, with this project's token (DMD-131).
+    ///
+    /// The token is read from the store the request names; a client never
+    /// mints one. When the daemon refuses the token and the store now holds a
+    /// different one, which is the daemon minting it on that request, the
+    /// request is built and sent once more with it.
+    async fn send_for_project(
+        &self,
+        build: impl Fn() -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError>,
+        map_call: fn(DaemonTransportError) -> MemoryStoreError,
+    ) -> Result<(hyper::StatusCode, Bytes), MemoryStoreError> {
+        let root = std::path::Path::new(&self.agent_root_header);
+        let mut req = build()?;
+        let sent = self.attach_project_token(&mut req)?;
+        let (status, body) = self.send(req, map_call).await?;
+        if status == hyper::StatusCode::FORBIDDEN
+            && crate::project_token::should_retry(&body, root, sent.as_deref())
+        {
+            let mut again = build()?;
+            self.attach_project_token(&mut again)?;
+            return self.send(again, map_call).await;
+        }
+        Ok((status, body))
+    }
+
+    /// Put this project's token on `req`, when its store has one, and return
+    /// the value sent.
+    fn attach_project_token(
+        &self,
+        req: &mut hyper::Request<Full<Bytes>>,
+    ) -> Result<Option<String>, MemoryStoreError> {
+        let root = std::path::Path::new(&self.agent_root_header);
+        crate::project_token::attach(req, root).map_err(|e| {
+            MemoryStoreError::invalid(format!(
+                "could not read this project's daemon token at {}: {e}",
+                crate::project_token::token_path(root).display()
+            ))
+        })
+    }
+
     /// One request within [`Self::deadline`], after the version probe while
     /// no probe has passed (DRM-122). A failed probe is mapped by
     /// [`map_transport_error`] and the call is not sent. The call's own
@@ -506,8 +546,12 @@ impl DaemonStore {
 #[async_trait::async_trait]
 impl MemoryStore for DaemonStore {
     async fn recall_json(&self, query: &str, k: u32) -> Result<String, MemoryStoreError> {
-        let req = build_recall_request(query, k, &self.agent_root_header)?;
-        let (status, body) = self.send(req, map_transport_error).await?;
+        let (status, body) = self
+            .send_for_project(
+                || build_recall_request(query, k, &self.agent_root_header),
+                map_transport_error,
+            )
+            .await?;
         if status.is_success() {
             // The daemon already returns the canonical {"results":[...]} shape;
             // forward it verbatim.
@@ -518,8 +562,12 @@ impl MemoryStore for DaemonStore {
     }
 
     async fn append(&self, req: AppendRequest) -> Result<LearnResponse, MemoryStoreError> {
-        let http_req = build_learn_request(&req, &self.agent_root_header)?;
-        let (status, body) = self.send(http_req, append_transport_error).await?;
+        let (status, body) = self
+            .send_for_project(
+                || build_learn_request(&req, &self.agent_root_header),
+                append_transport_error,
+            )
+            .await?;
         if status.is_success() {
             // The daemon serialized this with `LearnResponse` too, so the
             // round trip is lossless.
@@ -691,6 +739,7 @@ fn daemon_error_message(body: &[u8]) -> Option<String> {
 /// |---|---|---|
 /// | 400 | an `X-Agent-Root …` string, as is | `InvalidRequest` |
 /// | 400 | any other `error` string, or [`DAEMON_REJECTED_400`] for any other body | `InvalidParams` |
+/// | 403 | an `X-Dreamd-Project-Token …` string, as is (DMD-131) | `InvalidRequest` |
 /// | 404 | `not_registered`, the store's [`not_registered_message`] | `InvalidRequest` |
 /// | 413 | [`learning_too_large_message`] | `InvalidParams` |
 /// | 414 | [`query_too_long_message`] | `InvalidParams` |
@@ -712,6 +761,12 @@ fn map_remote_status_error(
             }
             Some(msg) => MemoryStoreError::params(msg),
             None => MemoryStoreError::params(DAEMON_REJECTED_400.to_owned()),
+        },
+        403 => match daemon_error_message(body) {
+            Some(msg) if msg.starts_with(crate::project_token::PROJECT_TOKEN_REFUSED_PREFIX) => {
+                MemoryStoreError::invalid(msg)
+            }
+            _ => remote_internal(status, body),
         },
         404 => MemoryStoreError::invalid(not_registered),
         413 => MemoryStoreError::params(learning_too_large_message()),
@@ -1335,6 +1390,75 @@ mod tests {
         assert_eq!(fake.count("GET /api/v1/health"), 1, "one probe");
         assert_eq!(fake.count("POST /api/v1/learn"), 2);
         assert_eq!(fake.count("GET /api/v1/recall"), 1);
+    }
+
+    /// DMD-131: a store with no token goes without one. When the daemon
+    /// refuses it and mints the token, the client reads it and sends once
+    /// more; a refusal with the same token is not sent again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_token_is_read_again_and_sent_once_more() {
+        use crate::launcher::Launcher;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        std::fs::create_dir_all(project.join(".agent")).unwrap();
+        let sock = dir.path().join("token.sock");
+        let minted_in = project.clone();
+        let fake = FakeDaemon::start(&sock, move |line| {
+            Some(if line.starts_with("POST /api/v1/learn ") {
+                match crate::project_token::read(&minted_in).unwrap() {
+                    // The first learn: mint, as the daemon does, and refuse.
+                    None => {
+                        crate::project_token::load_or_mint(&minted_in).unwrap();
+                        let body = serde_json::json!({
+                            "error": crate::project_token::refused_message(&minted_in)
+                        })
+                        .to_string();
+                        fake_response("403 Forbidden", Some(THIS_VERSION), &body)
+                    }
+                    Some(_) => fake_response("201 Created", Some(THIS_VERSION), LEARN_BODY),
+                }
+            } else if line.starts_with("GET /api/v1/recall") {
+                let body = serde_json::json!({
+                    "error": crate::project_token::refused_message(&minted_in)
+                })
+                .to_string();
+                fake_response("403 Forbidden", Some(THIS_VERSION), &body)
+            } else {
+                fake_response("400 Bad Request", Some(THIS_VERSION), "{}")
+            })
+        });
+        let store = DaemonStore::uds(
+            sock,
+            project.to_string_lossy().into_owned(),
+            Launcher::Binary,
+        );
+        store
+            .append(learn("rust::token", None, None))
+            .await
+            .expect("the second send goes through");
+        assert_eq!(
+            fake.count("POST /api/v1/learn"),
+            2,
+            "refused once, sent once more"
+        );
+        assert!(!project.join(".agent/.dreamd/project_token.tmp").exists());
+
+        match store.recall_json("token", 5).await {
+            Err(MemoryStoreError::InvalidRequest(msg)) => {
+                assert!(
+                    msg.starts_with(crate::project_token::PROJECT_TOKEN_REFUSED_PREFIX),
+                    "{msg}"
+                )
+            }
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
+        assert_eq!(
+            fake.count("GET /api/v1/recall"),
+            1,
+            "same token: not sent again"
+        );
     }
 
     /// DRM-122 test 4: a failed probe is not kept. The first append fails and

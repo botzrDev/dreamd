@@ -297,7 +297,7 @@ All endpoints are JSON over `/api/v1` on the Unix domain socket (loopback TCP + 
 | `GET` | `/observability/salience` | Salience distribution report (no BM25) |
 | `POST` | `/migrate` | 501 stub, returned after the auth and `X-Agent-Root` checks |
 
-Requests that target a project store must include the `X-Agent-Root` header with the **canonical project root path** (parent of `.agent/`, registered in `~/.agent/registry.toml`).
+Requests that target a project store must include the `X-Agent-Root` header with the **canonical project root path** (parent of `.agent/`, registered in `~/.agent/registry.toml`). They must also carry that project's token in `X-Dreamd-Project-Token`, read from `<root>/.agent/.dreamd/project_token` (`project_token`, DMD-131). `agent_root_middleware` resolves the root, reads the file (minting it when the store has none) and answers `403` to a missing or wrong token. Clients read the token from the store they found; no harness config holds one.
 
 ## MCP topology
 

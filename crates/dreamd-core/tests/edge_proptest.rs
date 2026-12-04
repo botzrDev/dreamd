@@ -240,6 +240,16 @@ fn request(
         .header(HOST, "localhost")
         .header(CONTENT_TYPE, "application/json");
     if let Some(root) = root {
+        // The project's token too (DMD-131), when the root is UTF-8 and holds
+        // a store, as every real client sends it.
+        if let Ok(text) = root.to_str() {
+            if let Ok(token) = dreamd_core::project_token::load_or_mint(Path::new(text)) {
+                builder = builder.header(
+                    dreamd_core::project_token::PROJECT_TOKEN_HEADER,
+                    token.as_hex(),
+                );
+            }
+        }
         builder = builder.header("x-agent-root", root);
     }
     for (name, value) in extra {
