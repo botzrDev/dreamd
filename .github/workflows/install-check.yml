@@ -1,7 +1,8 @@
 name: Install check
 
 # Runs the published dreamd-mcp package from npm in four clean Linux containers:
-# `version` must print the release, and `setup --yes` must scaffold a project.
+# `version` must print the release, and `setup --yes` must scaffold a project
+# (and, from 1.5.0, add the per-user entries in ~/.claude.json and ~/.claude/CLAUDE.md).
 # Run it by hand (Actions > Install check > Run workflow) after the Publish workflow,
 # for RELEASING.md step 7. It reads only public npm and GitHub Release downloads.
 
@@ -71,6 +72,15 @@ jobs:
           echo '{}' > package.json
           npx --yes "$pkg" setup --yes --harness claude
           test -d .agent || { echo "setup did not create .agent/"; exit 1; }
+          # From 1.5.0, setup wires the harness once per user (DMD-73).
+          case "$VERSION" in
+            0.*|1.[0-4].*) ;;
+            *)
+              grep -q '"dreamd"' "$HOME/.claude.json" || { echo "setup did not add dreamd to ~/.claude.json"; exit 1; }
+              grep -q dreamd "$HOME/.claude/CLAUDE.md" || { echo "setup did not write the ~/.claude/CLAUDE.md block"; exit 1; }
+              test ! -e .mcp.json || { echo "setup wrote a project .mcp.json in user scope"; exit 1; }
+              ;;
+          esac
           echo "ok: $pkg in $IMAGE"
           EOF
           docker run --rm "${node_args[@]}" \
