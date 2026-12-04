@@ -22,6 +22,7 @@ use super::super::types::RecallParams;
 /// to `recall_to_json`.
 fn recall_to_json_excluding(
     reader: &RecallReader,
+    root: &crate::layout::AgentRoot,
     query: &str,
     k: u32,
     exclusion: &RecallExclusion,
@@ -37,10 +38,22 @@ fn recall_to_json_excluding(
         exclusion,
         now_sec,
     )?;
-    Ok(if explain {
-        RecallIngress::to_json_with_citations(results, now_sec)
-    } else {
-        RecallIngress::to_json(results)
+    // DMD-251: each hit's trust label, computed now and never stored. A
+    // label never fails a recall: without its inputs the hits go out bare.
+    let trust = match crate::trust::cached(root, now_sec) {
+        Ok(index) => Some(index),
+        Err(e) => {
+            tracing::warn!(error = %e, "recall: trust labels could not be computed");
+            None
+        }
+    };
+    Ok(match (explain, trust) {
+        (true, Some(index)) => {
+            RecallIngress::to_json_with_citations_trusted(results, now_sec, &index)
+        }
+        (true, None) => RecallIngress::to_json_with_citations(results, now_sec),
+        (false, Some(index)) => RecallIngress::to_json_trusted(results, &index),
+        (false, None) => RecallIngress::to_json(results),
     })
 }
 
@@ -125,8 +138,10 @@ pub(crate) async fn get_recall(
         ids: params.exclude.clone(),
         cluster_prefixes: Vec::new(),
     };
+    let agent_root = crate::layout::AgentRoot::new(root.to_path_buf());
     let result = recall_to_json_excluding(
         &reader,
+        &agent_root,
         &params.q,
         k,
         &exclusion,

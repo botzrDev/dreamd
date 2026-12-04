@@ -8,6 +8,39 @@ use super::wire::{CitationJson, RecallMeta, RecallResponse, RecallResultJson};
 pub struct RecallIngress;
 
 impl RecallIngress {
+    /// Set each hit's `trust` from `index` (DMD-251). Labels only: the hits,
+    /// their order and every other field stay as they are.
+    pub fn with_trust(
+        mut resp: RecallResponse,
+        index: &crate::trust::TrustIndex,
+    ) -> RecallResponse {
+        for hit in &mut resp.results {
+            hit.trust = Some(index.trust_of(&hit.id));
+        }
+        resp
+    }
+
+    /// [`Self::to_json`] with each hit's `trust` from `index`.
+    pub fn to_json_trusted(results: Vec<RecallResult>, index: &crate::trust::TrustIndex) -> String {
+        let resp = Self::with_trust(Self::map_results(results), index);
+        serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"results":[]}"#.to_string())
+    }
+
+    /// [`Self::to_json_with_citations`] with each hit's `trust` from `index`.
+    pub fn to_json_with_citations_trusted(
+        results: Vec<RecallResult>,
+        now_sec: i64,
+        index: &crate::trust::TrustIndex,
+    ) -> String {
+        let citations = results
+            .iter()
+            .map(|r| Self::map_citation(r, now_sec))
+            .collect();
+        let mut resp = Self::with_trust(Self::map_results(results), index);
+        resp.citations = Some(citations);
+        serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"results":[]}"#.to_string())
+    }
+
     /// Map recall engine results to the canonical `{"results":[…]}` response body.
     pub fn map_results(results: Vec<RecallResult>) -> RecallResponse {
         RecallResponse {
@@ -76,6 +109,7 @@ impl RecallIngress {
                 skill_action: r.skill_action,
                 source_harness: r.source_harness,
             },
+            trust: None,
         }
     }
 }

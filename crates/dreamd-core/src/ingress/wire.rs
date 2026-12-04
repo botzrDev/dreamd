@@ -134,6 +134,10 @@ pub struct RecallResultJson {
     /// Stored learning text.
     pub content: String,
     pub metadata: RecallMeta,
+    /// The hit's trust label, computed at recall and never stored (DMD-251).
+    /// Absent only where no store is at hand to compute it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust: Option<crate::trust::Trust>,
 }
 
 /// Fastfield and recurrence-table metadata echoed beside each recall hit.

@@ -1,0 +1,469 @@
+//! DMD-251: the trust label join at recall.
+
+use std::fs;
+
+use chrono::{DateTime, Utc};
+use dreamd_protocol::{AgentLearning, EventId};
+
+use super::*;
+use crate::labels::{AppendEvidence, Channel, ProjectTokenEvidence};
+use crate::lessons::{Lesson, LessonsDoc, LessonsFile};
+use crate::provenance::{Kind, Ledger, LessonInput, REMOVAL_SCHEMA_VERSION_1_0};
+
+const NOW: i64 = 1_765_000_000;
+
+fn eid(c: char) -> String {
+    format!("evt_01ARZ3NDEKTSV4RRFFQ69G5FA{c}")
+}
+
+fn lsn(c: char) -> String {
+    format!("lsn_{}", eid(c))
+}
+
+struct Store {
+    _dir: tempfile::TempDir,
+    root: AgentRoot,
+}
+
+impl Store {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path().to_path_buf());
+        fs::create_dir_all(root.episodic_jsonl().parent().unwrap()).unwrap();
+        fs::create_dir_all(root.provenance_dir()).unwrap();
+        fs::create_dir_all(root.lessons_md().parent().unwrap()).unwrap();
+        Self { _dir: dir, root }
+    }
+
+    /// Write the log with exactly `live`.
+    fn live(&self, live: &[char]) {
+        let mut out = String::new();
+        for c in live {
+            let event = AgentLearning {
+                schema_version: "1.0.0".into(),
+                id: EventId::parse(&eid(*c)).unwrap(),
+                timestamp: DateTime::<Utc>::from_timestamp(NOW, 0).unwrap(),
+                pain: 5.0,
+                importance: 5.0,
+                pinned: false,
+                skill_action: "rust::eh".into(),
+                source_harness: "test".into(),
+                content: format!("event {c}"),
+            };
+            out.push_str(&serde_json::to_string(&event).unwrap());
+            out.push('\n');
+        }
+        fs::write(self.root.episodic_jsonl(), out).unwrap();
+    }
+
+    /// Append one label line for `c` on `channel`, capped at `cap`.
+    fn label(&self, c: char, channel: Channel, cap: Option<&str>) {
+        let evidence =
+            AppendEvidence::on(channel, ProjectTokenEvidence::NotChecked).with_caller(cap, None);
+        let line = evidence.line(&eid(c), labels::rfc3339(NOW), "test");
+        let mut bytes = fs::read(self.root.provenance_labels()).unwrap_or_default();
+        bytes.extend(serde_json::to_vec(&line).unwrap());
+        bytes.push(b'\n');
+        fs::write(self.root.provenance_labels(), bytes).unwrap();
+    }
+
+    fn ledger(&self) -> Ledger {
+        Ledger::open(self.root.provenance_ledger())
+    }
+
+    fn inputs(&self, cycle: &str, to: &str, from: &[&str]) {
+        let inputs: Vec<LessonInput> = from
+            .iter()
+            .map(|f| LessonInput {
+                from: (*f).to_owned(),
+                to: to.to_owned(),
+                cycle_id: cycle.to_owned(),
+            })
+            .collect();
+        self.ledger().append_inputs(&inputs).unwrap();
+    }
+
+    fn lessons(&self, sections: &[(char, &[char])]) {
+        let doc = LessonsDoc {
+            sections: sections
+                .iter()
+                .enumerate()
+                .map(|(i, (exemplar, cites))| LessonsFile {
+                    last_updated: DateTime::<Utc>::from_timestamp(NOW, 0).unwrap(),
+                    prompt_version: "deterministic".into(),
+                    cluster_key: format!("rust::k{i}"),
+                    citations: cites.iter().map(|c| eid(*c)).collect(),
+                    lessons: vec![Lesson {
+                        id: eid(*exemplar),
+                        content: format!("lesson {exemplar}"),
+                        pinned: false,
+                    }],
+                })
+                .collect(),
+        };
+        lessons::write_lessons_doc(&self.root.lessons_md(), &doc).unwrap();
+    }
+
+    fn removal(&self, c: char, cap: Option<Label>) {
+        let record = RemovalLine {
+            schema_version: if cap.is_some() {
+                provenance::REMOVAL_SCHEMA_VERSION.into()
+            } else {
+                REMOVAL_SCHEMA_VERSION_1_0.into()
+            },
+            at: labels::rfc3339(NOW),
+            event_id: eid(c),
+            ledger_root: "00".repeat(32),
+            receipt_sha256: "11".repeat(32),
+            label: cap.map(|l| l.as_str().to_owned()),
+            rank: cap.map(Label::rank),
+            signature: None,
+        };
+        let mut bytes = fs::read(self.root.provenance_removals()).unwrap_or_default();
+        bytes.extend(serde_json::to_vec(&record).unwrap());
+        bytes.push(b'\n');
+        fs::write(self.root.provenance_removals(), bytes).unwrap();
+    }
+
+    fn trust(&self, id: &str) -> Trust {
+        TrustIndex::load(&self.root, NOW).unwrap().trust_of(id)
+    }
+}
+
+#[test]
+fn an_event_reads_its_own_label() {
+    let s = Store::new();
+    s.live(&['A', 'B', 'C']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    let a = s.trust(&eid('A'));
+    assert_eq!((a.label, a.rank, a.sources), ("local_unverified", 20, 1));
+    assert_eq!(a.lowest_source.as_deref(), Some(eid('A').as_str()));
+    assert!(!a.stale);
+    assert_eq!(a.computed_at, labels::rfc3339(NOW));
+    assert_eq!(s.trust(&eid('B')).label, "legacy");
+    // No label line: unknown.
+    assert_eq!(s.trust(&eid('C')).label, "unknown");
+    // Not live: unknown, no sources.
+    let gone = s.trust(&eid('D'));
+    assert_eq!((gone.label, gone.sources), ("unknown", 0));
+    assert_eq!(gone.lowest_source, None);
+    // An id the index stored empty.
+    assert_eq!(s.trust("").label, "unknown");
+}
+
+#[test]
+fn a_lesson_reads_the_lowest_label_of_its_latest_cycle_inputs() {
+    let s = Store::new();
+    s.live(&['A', 'B', 'C']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    s.label('C', Channel::UnixSocket, None);
+    s.lessons(&[('A', &['A'])]);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A'), &eid('B'), &eid('C')]);
+
+    let t = s.trust(&lsn('A'));
+    assert_eq!((t.label, t.rank, t.sources), ("legacy", 10, 3));
+    assert_eq!(t.lowest_source.as_deref(), Some(eid('B').as_str()));
+    assert!(!t.stale);
+
+    // A later cycle that no longer used `B`: only its inputs count, so the
+    // label can go up.
+    s.inputs("cyc_2", &lsn('A'), &[&eid('A'), &eid('C')]);
+    let t = s.trust(&lsn('A'));
+    assert_eq!((t.label, t.sources), ("local_unverified", 2));
+}
+
+#[test]
+fn citations_count_and_recurrence_does_not() {
+    let s = Store::new();
+    s.live(&['A', 'B']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    // A lesson written before lesson inputs: its section's citations count.
+    s.lessons(&[('A', &['A', 'B'])]);
+    s.ledger()
+        .append(&[
+            (Kind::LessonCitation, eid('A'), lsn('A')),
+            (Kind::LessonCitation, eid('B'), lsn('A')),
+            (Kind::Recurrence, eid('A'), "rust::k0".into()),
+        ])
+        .unwrap();
+    let t = s.trust(&lsn('A'));
+    assert_eq!((t.label, t.sources), ("legacy", 2));
+}
+
+#[test]
+fn no_live_source_is_unknown() {
+    let s = Store::new();
+    s.live(&[]);
+    s.lessons(&[('A', &['A'])]);
+    let t = s.trust(&lsn('A'));
+    assert_eq!((t.label, t.sources, t.stale), ("unknown", 0, false));
+    // A lesson with no section and no edges at all.
+    assert_eq!(s.trust(&lsn('Z')).label, "unknown");
+}
+
+#[test]
+fn a_trust_cap_on_a_source_caps_the_lesson() {
+    let s = Store::new();
+    s.live(&['A', 'B']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::UnixSocket, Some("unknown"));
+    s.lessons(&[('A', &['A'])]);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A'), &eid('B')]);
+    assert_eq!(s.trust(&lsn('A')).label, "unknown");
+}
+
+#[test]
+fn a_forgotten_source_caps_the_label_and_marks_it_stale_until_the_next_cycle() {
+    let s = Store::new();
+    s.live(&['A', 'C']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::UnixSocket, None);
+    s.label('C', Channel::UnixSocket, None);
+    s.lessons(&[('A', &['A'])]);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A'), &eid('B'), &eid('C')]);
+    // `B` was forgotten; its removal record kept `legacy` as the cap.
+    s.removal('B', Some(Label::Legacy));
+
+    let t = s.trust(&lsn('A'));
+    assert_eq!((t.label, t.sources, t.stale), ("legacy", 2, true));
+    assert_eq!(t.lowest_source.as_deref(), Some(eid('B').as_str()));
+
+    // The next cycle writes the lesson without `B`: no longer stale.
+    s.inputs("cyc_2", &lsn('A'), &[&eid('A'), &eid('C')]);
+    let t = s.trust(&lsn('A'));
+    assert_eq!(
+        (t.label, t.sources, t.stale),
+        ("local_unverified", 2, false)
+    );
+}
+
+#[test]
+fn a_removal_record_without_a_cap_falls_back_to_the_label_line() {
+    let s = Store::new();
+    s.live(&['A']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    s.lessons(&[('A', &['A'])]);
+    // Written before lesson inputs: the ledger's citations are what the
+    // body was written from.
+    s.ledger()
+        .append(&[
+            (Kind::LessonCitation, eid('A'), lsn('A')),
+            (Kind::LessonCitation, eid('B'), lsn('A')),
+        ])
+        .unwrap();
+    s.removal('B', None);
+    let t = s.trust(&lsn('A'));
+    assert_eq!((t.label, t.stale), ("legacy", true));
+}
+
+#[test]
+fn a_decayed_input_is_left_out_without_a_cap() {
+    let s = Store::new();
+    s.live(&['A']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    s.lessons(&[('A', &['A'])]);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A'), &eid('B')]);
+    let t = s.trust(&lsn('A'));
+    assert_eq!(
+        (t.label, t.sources, t.stale),
+        ("local_unverified", 1, false)
+    );
+}
+
+#[test]
+fn a_lesson_built_from_a_lesson_joins_through_it() {
+    let s = Store::new();
+    s.live(&['A', 'B', 'C']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    s.label('C', Channel::UnixSocket, None);
+    s.inputs("cyc_1", &lsn('B'), &[&eid('B')]);
+    s.inputs("cyc_2", &lsn('C'), &[&eid('C'), &lsn('B')]);
+    let t = s.trust(&lsn('C'));
+    assert_eq!((t.label, t.sources), ("legacy", 2));
+    assert_eq!(t.lowest_source.as_deref(), Some(eid('B').as_str()));
+}
+
+#[test]
+fn an_edge_that_would_make_a_cycle_is_refused_and_the_rest_are_written() {
+    let s = Store::new();
+    s.live(&['A', 'B']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::UnixSocket, None);
+    s.inputs("cyc_1", &lsn('B'), &[&eid('B'), &lsn('A')]);
+    // `A` from `B` would close A -> B -> A; a self edge is a cycle too.
+    s.inputs("cyc_2", &lsn('A'), &[&eid('A'), &lsn('B'), &lsn('A')]);
+    let ledger = fs::read_to_string(s.root.provenance_ledger()).unwrap();
+    assert!(ledger.contains(&format!(
+        "\"from\":\"{}\",\"to\":\"{}\",\"cycle_id\":\"cyc_2\"",
+        eid('A'),
+        lsn('A')
+    )));
+    assert!(!ledger.contains(&format!(
+        "\"from\":\"{}\",\"to\":\"{}\"",
+        lsn('B'),
+        lsn('A')
+    )));
+    assert!(!ledger.contains(&format!(
+        "\"from\":\"{}\",\"to\":\"{}\"",
+        lsn('A'),
+        lsn('A')
+    )));
+    // A fresh appender reads the lesson edges back and still refuses.
+    s.inputs("cyc_3", &lsn('A'), &[&lsn('B')]);
+    assert!(!fs::read_to_string(s.root.provenance_ledger())
+        .unwrap()
+        .contains(&format!(
+            "\"from\":\"{}\",\"to\":\"{}\"",
+            lsn('B'),
+            lsn('A')
+        )));
+}
+
+#[test]
+fn a_cycle_written_by_hand_reads_unknown() {
+    let s = Store::new();
+    s.live(&['A', 'B']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::UnixSocket, None);
+    let line = |from: &str, to: &str| {
+        format!(
+            "{{\"schema_version\":\"provenance/1.0\",\"kind\":\"lesson_input\",\"from\":\"{from}\",\"to\":\"{to}\",\"cycle_id\":\"cyc_x\"}}\n"
+        )
+    };
+    let ledger = [
+        line(&eid('A'), &lsn('A')),
+        line(&lsn('B'), &lsn('A')),
+        line(&eid('B'), &lsn('B')),
+        line(&lsn('A'), &lsn('B')),
+    ]
+    .concat();
+    fs::write(s.root.provenance_ledger(), ledger).unwrap();
+    assert_eq!(s.trust(&lsn('A')).label, "unknown");
+    assert_eq!(s.trust(&lsn('B')).label, "unknown");
+}
+
+#[test]
+fn adding_a_source_never_raises_a_label() {
+    let channels = [
+        (Channel::Migration, None),
+        (Channel::UnixSocket, None),
+        (Channel::UnixSocket, Some("unknown")),
+        (Channel::Daemon, None),
+    ];
+    for (i, first) in channels.iter().enumerate() {
+        for second in &channels[i..] {
+            let s = Store::new();
+            s.live(&['A', 'B']);
+            s.label('A', first.0, first.1);
+            s.label('B', second.0, second.1);
+            s.inputs("cyc_1", &lsn('A'), &[&eid('A')]);
+            let one = s.trust(&lsn('A'));
+            s.inputs("cyc_2", &lsn('A'), &[&eid('A'), &eid('B')]);
+            let two = s.trust(&lsn('A'));
+            assert!(two.rank <= one.rank, "{first:?} {second:?}");
+        }
+    }
+}
+
+#[test]
+fn the_cache_reloads_when_a_file_changes_and_writes_nothing() {
+    let s = Store::new();
+    s.live(&['A']);
+    s.label('A', Channel::Migration, None);
+    let before: Vec<_> = fs::read_dir(s.root.provenance_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let first = cached(&s.root, NOW).unwrap();
+    assert!(Arc::ptr_eq(&first, &cached(&s.root, NOW).unwrap()));
+    assert_eq!(first.trust_of(&eid('A')).label, "legacy");
+
+    s.label('A', Channel::UnixSocket, Some("unknown"));
+    let second = cached(&s.root, NOW).unwrap();
+    assert_eq!(second.trust_of(&eid('A')).label, "unknown");
+
+    let after: Vec<_> = fs::read_dir(s.root.provenance_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(before, after, "the join writes no file");
+}
+
+#[test]
+fn stored_names_read_down_to_their_rank() {
+    assert_eq!(Label::from_stored(Some("legacy"), Some(10)), Label::Legacy);
+    assert_eq!(
+        Label::from_stored(Some("future"), Some(35)),
+        Label::RegisteredClient
+    );
+    assert_eq!(Label::from_stored(Some("future"), None), Label::Unknown);
+    assert_eq!(Label::from_stored(None, Some(5)), Label::Unknown);
+}
+
+#[test]
+fn a_dream_cycle_writes_lesson_inputs_and_the_lesson_reads_its_sources() {
+    let s = Store::new();
+    s.live(&['A', 'B', 'C']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    s.label('C', Channel::UnixSocket, None);
+    let ledger = s.ledger();
+    crate::consolidation::run_deterministic_dream_cycle(&s.root, &ledger, NOW + 60).unwrap();
+
+    let text = fs::read_to_string(s.root.provenance_ledger()).unwrap();
+    let inputs: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("\"kind\":\"lesson_input\""))
+        .collect();
+    assert_eq!(inputs.len(), 3, "{text}");
+    assert!(inputs.iter().all(|l| l.contains("\"cycle_id\":\"cyc_")));
+
+    let doc = lessons::read_lessons_doc(&s.root.lessons_md()).unwrap();
+    let lesson = format!("lsn_{}", doc.sections[0].lessons[0].id);
+    let t = s.trust(&lesson);
+    assert_eq!((t.label, t.sources, t.stale), ("legacy", 3, false));
+    assert_eq!(t.lowest_source.as_deref(), Some(eid('B').as_str()));
+
+    // The Merkle root ignores the input lines: a reader that skips the
+    // kind computes the same root.
+    let report = provenance::verify(&s.root).unwrap();
+    assert!(report.corrupt_lines.is_empty());
+    assert_eq!(report.skipped_unknown_kind, 0);
+    let without: String = text
+        .lines()
+        .filter(|l| !l.contains("\"kind\":\"lesson_input\""))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(report.root, provenance::root_of(without.as_bytes()));
+    assert!(report.orphans.is_empty());
+}
+
+#[test]
+fn removal_records_of_both_versions_verify_and_a_mixed_one_is_corrupt() {
+    let s = Store::new();
+    s.removal('A', None);
+    s.removal('B', Some(Label::Legacy));
+    let mut bytes = fs::read(s.root.provenance_removals()).unwrap();
+    // A 1.1 record without its label keys.
+    bytes.extend(
+        format!(
+            "{{\"schema_version\":\"removal/1.1\",\"at\":\"2025-01-01T00:00:00Z\",\"event_id\":\"{}\",\"ledger_root\":\"{}\",\"receipt_sha256\":\"{}\"}}\n",
+            eid('C'),
+            "00".repeat(32),
+            "11".repeat(32)
+        )
+        .into_bytes(),
+    );
+    fs::write(s.root.provenance_removals(), bytes).unwrap();
+    let report = provenance::verify_removals(&s.root).unwrap();
+    assert_eq!(report.records.len(), 2);
+    assert_eq!(report.corrupt_lines, vec![3]);
+    assert_eq!(report.records[0].record.cap(), None);
+    assert_eq!(report.records[1].record.cap(), Some(Label::Legacy));
+}

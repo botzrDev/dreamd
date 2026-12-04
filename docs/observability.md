@@ -68,13 +68,14 @@ salience-scored recall used by `dreamd recall` — same discover / index-open /
 
 The markdown table columns, in order, are:
 
-`| id | timestamp | skill_action | content | bm25 | salience | total | layer |`
+`| id | timestamp | skill_action | content | bm25 | salience | total | layer | trust |`
 
 - `id` — `RecallResult::event_id`
 - `timestamp` — `timestamp_sec` as a decimal integer
 - `content` — the stored learning text, truncated to 80 characters
 - `total` — `RecallResult::score` (BM25 × salience)
 - `layer` — `episodic` or `semantic`
+- `trust`: the row's trust label, computed at recall and never stored (DMD-251, not yet released), with ` (stale)` while a forgotten source still caps it; `-` when it could not be computed. `--json` adds the full `trust` object. See [provenance.md](provenance.md#trust-labels-at-recall).
 
 A control character (U+0000–U+001F or U+007F) in `content` or `skill_action` prints as its Unicode control picture, such as `␀` for NUL, `␛` for ESC and `␡` for DEL, so the table stays plain text. In `content`, tabs, newlines and other whitespace still collapse to one space first. `dreamd recall`, `dreamd score` and `dreamd salience-drift` print control characters the same way. `--json` output does not: JSON escapes U+0000–U+001F (`\u0000`, `\u001b`, `\t`, …) and writes U+007F as it is.
 

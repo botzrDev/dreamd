@@ -12,8 +12,10 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | `embedding` edge kind | Reserved. Nothing writes it, and the checker counts such a line as corrupt. |
 | Merkle root | Recomputed on demand by `dreamd doctor --provenance` and `dreamd forget --proof`. |
 | Stored roots (`provenance-root/1.2`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines, and dreamd 1.4.5 to 1.5 wrote `provenance-root/1.1` lines with no label keys; both are still read. |
-| Label evidence (`label/1.0`) | Written, not yet released. One line per event in `labels.jsonl`, recorded when the event is written; see [Label evidence](#label-evidence). No label is computed for a lesson, shown in recall, or checked by `doctor` or `verify` yet (DMD-251, DMD-252). |
-| Removal records (`removal/1.0`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. |
+| Label evidence (`label/1.0`) | Written, not yet released. One line per event in `labels.jsonl`, recorded when the event is written; see [Label evidence](#label-evidence). Not checked by `doctor` or `verify` yet (DMD-252). |
+| `lesson_input` edges | Written, not yet released (DMD-251). One per input a dream cycle used for a lesson it wrote, tagged with the cycle's `cycle_id`; see [Edge records](#edge-records). Covered by the stored root's bytes, not Merkle leaves. |
+| Trust labels at recall | Computed, not yet released (DMD-251). Every recall hit and `blame` row carries a `trust` object, computed on read and never stored; see [Trust labels at recall](#trust-labels-at-recall). |
+| Removal records (`removal/1.1`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. dreamd 1.4.5 to 1.5 wrote `removal/1.0` lines with no label keys; they are still read. |
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
 | Proof object (`provenance-proof/1.0`) | Written by `dreamd proof`: the event's audit path to a stored root, and a copy of that signed root line. See [Proof object](#proof-object). |
 | Verification procedure | Implemented in `dreamd verify`, offline. It checks proofs, forget receipts, and a copied store's ledger, stored roots and removal records against each other. See [Verification](#verification). A standalone verifier crate and a WASM build are not shipped. |
@@ -21,7 +23,7 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | Forget receipt (`forget-receipt/1.2`) | Written by `dreamd forget --proof` and signed with the provenance key. It is a different file from the Proof object, described under [Commands](#commands) below. dreamd 1.4 and earlier wrote `forget-receipt/1.0`, and the 1.4.5 target wrote an unsigned `forget-receipt/1.1`; 1.2 keeps both sets of keys. |
 | Ledger repair | Not implemented. No command rewrites or truncates complete ledger lines. |
 
-**Why this format also matters beyond forgetting (future).** The ledger records which derived artifacts each event feeds. The same edges are the substrate a trust label would ride on: a scalar per event saying where it came from and how far to trust it, joined along these edges on derivation, so that whatever releases an effect can refuse one built on data below its label. That rule is direction, not shipped (see `ROADMAP.md`, "Direction — provenance and trust"). This page specifies no label, no join rule, and no consumer of one; a trust label MUST NOT be inferred from any field defined here.
+**Why this format also matters beyond forgetting (future).** The ledger records which derived artifacts each event feeds. The same edges are the substrate a trust label would ride on: a scalar per event saying where it came from and how far to trust it, joined along these edges on derivation, so that whatever releases an effect can refuse one built on data below its label. That rule is direction, not shipped (see `ROADMAP.md`, "Direction — provenance and trust"). This page specifies the label evidence and the join (see [Label evidence](#label-evidence) and [Trust labels at recall](#trust-labels-at-recall), not yet released) and no consumer that refuses anything: labels trace, and no write or recall is refused for one.
 
 Conformance keywords (MUST, SHOULD, MAY, MUST NOT) are used per [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119), same as [`SPEC.md`](../SPEC.md).
 
@@ -55,12 +57,14 @@ Edges are append-only lines in `provenance/ledger.jsonl`. A writer MUST NOT rewr
 | `lesson_citation` | event id | `lsn_` + the lesson id | the lesson's `citations` list names that event |
 | `index_doc` | event id | the Tantivy `event_id` of that episodic document, which is the same string as `from` | the document is in the index |
 | `recurrence` | the lesson's exemplar event id | `skill_action` cluster key | one edge for the exemplar, not one edge per event in the count |
+| `lesson_input` | event id, or `lsn_` + a lesson id | `lsn_` + the lesson id | a dream cycle used `from` to write the lesson (DMD-251). The line has a fifth key, `cycle_id`. |
 | `embedding` | — | — | reserved. A writer MUST NOT emit this kind. Vectors are not part of this format's implemented set. |
 
 Notes on each kind:
 
 - **`lesson_citation`** names the file-level `citations` field that `LESSONS.md` frontmatter already carries ([`SPEC.md`](../SPEC.md), [schemas digest](./spec/schemas.md)). This format adds no lesson schema. The lesson id is the `id` attribute on the `<!-- dreamd:lesson -->` tag, which is the exemplar event's id.
 - **`recurrence`** mirrors `semantic/recurrence_counts.json`, which maps a `skill_action` cluster key to a count. The count is a property of the cluster, so the ledger records one edge from the exemplar to the key. A writer MUST NOT emit one `recurrence` edge per event that contributed to the count.
+- **`lesson_input`** (DMD-251, not yet released) lists every input a dream cycle used for a lesson it wrote: each member event of the cluster (the prompt carries them all), then any cited id not among them. The line's keys are the four above, then `cycle_id` (`cyc_` + a ULID whose time is the cycle's). The same `(from, to)` in a later cycle is a new line. Only the latest `cycle_id` seen for a lesson counts. A forget, a held `LESSONS.md` and a retirement write none. An edge from one lesson to another that would make a cycle among lesson inputs is refused at append: that edge is left out with a warning, the rest are written, and no event is ever refused. These lines are covered by every stored root's `ledger_sha256` but are not Merkle leaves, and `verify` does not count them as orphans or missing edges, so a forgotten or decayed input changes nothing there and a dreamd that does not know the kind (it skips it) recomputes the same root.
 - A reader that meets an unknown `kind` SHOULD skip the line and continue.
 
 A real ledger after three learns and one dream cycle that promoted the `rust::clippy` cluster:
@@ -131,14 +135,15 @@ A line of `roots.jsonl` that does not parse, or has another `schema_version`, is
 `removals.jsonl` holds one line per `dreamd forget` that cleared anything, whether or not `--proof` was passed (DMD-143). A writer MUST NOT rewrite or reorder lines. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
 
 ```json
-{"schema_version":"removal/1.0","at":"2026-11-28T17:02:11Z","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","ledger_root":"<64 lowercase hex>","receipt_sha256":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
+{"schema_version":"removal/1.1","at":"2026-11-28T17:02:11Z","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","ledger_root":"<64 lowercase hex>","receipt_sha256":"<64 lowercase hex>","label":"local_unverified","rank":20,"signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
 ```
 
-- `schema_version` MUST be exactly `removal/1.0`. A line with another version, or with any other key, is corrupt.
+- `schema_version` is `removal/1.1`, with `label` and `rank`, or `removal/1.0` (dreamd 1.4.5 to 1.5), without them. A line with another version, a 1.1 line without both label keys, a 1.0 line with either, or a line with any other key, is corrupt. A 1.5 `dreamd verify` does not know 1.1 and reports such a line as corrupt; read new stores with the dreamd that wrote them.
 - `at` is when the forget ran, RFC 3339 UTC to the second.
 - `event_id` is the forgotten event's id. It is kept on purpose: the record says what was removed. A record never holds the event's content.
 - `ledger_root` is the ledger's Merkle root after the forget, the receipt's `root`.
 - `receipt_sha256` is the SHA-256 of the forget receipt's bytes, trailing newline included. The receipt is rendered and signed on every forget; `--proof` only decides whether it is also written to a file. A receipt someone kept can be matched to its record by this hash.
+- `label` and `rank` (1.1) are the forgotten event's trust label when it was forgotten (its lowest label line, `unknown` without one). This is the cap a lesson that used the event reads, marked `stale`, until the next cycle writes the lesson again (DMD-251). It is signed with the rest of the line, so it survives restarts and cannot be raised by hand without breaking the signature.
 - `signature` is as in [Signatures](#signatures). It is absent when the key could not be read or created.
 
 **When a record is written.** After the forget's commit, index pass and rescan, `dreamd forget` renders the receipt, appends the record, and then stores a root (see [Stored roots](#stored-roots)) that covers both the ledger and the new record. So the forget leaves two stored roots: one at its commit, as every commit does, and one after the record. A crash after the commit and before the record leaves a forget with no record, and nothing reports it.
@@ -176,7 +181,22 @@ Nothing a caller sends raises a label: not `source_harness`, not an `x_trust` fi
 
 **Migration.** A store written before labels has events with no line. When a dreamd opens the store under the writer lock (the daemon or an in-process `dreamd mcp`), it gives each live event with no line one `legacy` line (`channel: migration`), if the event is older than the first event labelled when it was written. A later event with no line (its line failed, or a dreamd without labels wrote it) stays unlabelled; it will read as `unknown`. `dreamd labels migrate` runs the same pass by hand, and `--dry-run` counts and writes nothing. It is idempotent and resumable and writes only `labels.jsonl`: no committed file changes, and recall output is the same before and after.
 
-A lesson's label is not stored here or anywhere. It will be computed at recall as the lowest label among its live sources (DMD-251).
+A lesson's label is not stored here or anywhere. It is computed at recall; see the next section.
+
+## Trust labels at recall
+
+**Not yet released (DMD-251).** Every recall hit (`GET /api/v1/recall`, MCP `search_nodes`) and every `dreamd blame` row carries a `trust` object, computed when the hit is returned and never written to disk:
+
+```json
+"trust":{"label":"legacy","rank":10,"lowest_source":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","sources":3,"stale":false,"computed_at":"2026-12-04T18:00:00Z"}
+```
+
+- **An event** (an `evt_` hit, an index entry through its `index_doc` edge) reads its own label line while it is in the live log: the lowest label its lines name, `unknown` when it has none. An id no longer in the log reads `unknown` with `sources: 0`.
+- **A lesson** (an `lsn_` hit) reads the join: the lowest label among the live events it came from, which are the `lesson_input` edges of the latest cycle that wrote it plus the citations its `LESSONS.md` section names now. An input that is itself a lesson is joined the same way; a cycle among lesson inputs (only possible by hand) reads `unknown`. `recurrence` edges carry a count, not content, and never count. With no live source the label is `unknown`. An input that decayed out of the log is left out.
+- **A forgotten source** caps the label at the `label` its removal record kept and sets `stale: true`, until the next cycle writes the lesson without it. For a lesson written before `lesson_input` edges, the ledger's `lesson_citation` edges stand in for the latest cycle's inputs. A `removal/1.0` record kept no cap; the event's own label line is used, else `unknown`.
+- `lowest_source` is the event that set the label (on a tie, the smallest id); `sources` is how many live events it was computed over; `computed_at` says when: labels in output are snapshots.
+
+The join is the minimum over ranks, so it is idempotent, commutative and associative, and monotone: adding a source can only lower a label, never raise it. dreamd keeps the last computed view per project in memory and recomputes it when the log, ledger, label file, removal records or `LESSONS.md` change. With defaults, recall returns the same hits in the same order as before; only the `trust` object is added. A label never fails a recall: if its inputs cannot be read, the hits are returned without `trust` and a warning is logged.
 
 ## Signatures
 

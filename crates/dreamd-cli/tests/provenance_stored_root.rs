@@ -292,8 +292,16 @@ fn a_forget_without_proof_leaves_a_removal_record() {
     let text = std::fs::read_to_string(removals_path(&env)).expect("a removal record");
     assert_eq!(text.lines().count(), 1, "{text}");
     let record: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
-    assert_eq!(record["schema_version"], "removal/1.0");
+    assert_eq!(record["schema_version"], "removal/1.1");
     assert_eq!(record["event_id"], id);
+    // DMD-251: the forgotten event's label, the cap a lesson that used it
+    // reads until the next cycle.
+    let cap = record["label"].as_str().expect("a label");
+    assert!(
+        ["unknown", "legacy", "local_unverified"].contains(&cap),
+        "{text}"
+    );
+    assert!(record["rank"].is_u64(), "{text}");
     assert_eq!(record["signature"]["alg"], "ed25519");
     assert_eq!(record["receipt_sha256"].as_str().unwrap().len(), 64);
     // Ids and hashes only, never the event's content.
@@ -370,9 +378,12 @@ fn a_forgotten_id_stays_in_the_ledger_and_doctor_passes() {
     let ledger_after = std::fs::read(ledger_path(&env)).unwrap();
     assert!(ledger_after.starts_with(&ledger_before));
     let ledger_text = String::from_utf8(ledger_after).unwrap();
+    // DMD-251: a `lesson_input` line is not a Merkle leaf and never an
+    // orphan, so it is left out of the count the receipt matches.
     let id_edges = ledger_text
         .lines()
         .filter(|l| l.contains(&format!("\"from\":\"{id}\"")))
+        .filter(|l| !l.contains("\"kind\":\"lesson_input\""))
         .count();
     assert!(id_edges > 0, "{ledger_text}");
 
