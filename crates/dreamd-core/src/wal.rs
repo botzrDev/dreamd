@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::daemon_state::{read_daemon_state, update_daemon_state, DaemonStateError};
 use crate::io::write_atomic;
 use crate::layout::AgentRoot;
-use crate::provenance::{Kind, Ledger, ProvenanceError};
+use crate::provenance::{Kind, Ledger, LessonInput, ProvenanceError};
 use crate::stage::{crash_point, Stage};
 use crate::writer_lock::StoreReplaced;
 
@@ -65,6 +65,10 @@ pub struct RedoWal {
     /// the renames, at commit and again at recovery. Required: a `redo/1` WAL
     /// without the key fails closed.
     pub edges: Vec<RedoEdge>,
+    /// The plan's `lesson_input` edges (DMD-251), appended after `edges`.
+    /// Absent on a WAL with none, and on one an older dreamd wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<LessonInput>,
 }
 
 /// One staged file moving into place.
@@ -437,6 +441,7 @@ fn roll_forward(
         .map(|e| (e.kind, e.from.clone(), e.to.clone()))
         .collect();
     ledger.append(&edges)?;
+    ledger.append_inputs(&redo.inputs)?;
     crash_point()?;
     // DMD-125: store the root the commit left, so a later edit is detectable.
     // Recovery stamps it with the wall clock; a retry stores no second line.
@@ -1362,6 +1367,7 @@ mod tests {
                 }],
                 unlinks: vec![],
                 edges: vec![],
+                inputs: vec![],
             };
             write_wal(&root, &serde_json::to_string_pretty(&redo).unwrap());
 
@@ -1541,6 +1547,7 @@ mod tests {
             renames: vec![],
             unlinks: vec![],
             edges: vec![],
+            inputs: vec![],
         };
         fs::write(root.wal_path(), serde_json::to_string(&redo).unwrap()).unwrap();
 
@@ -1746,6 +1753,7 @@ mod tests {
             }],
             unlinks: vec![],
             edges: vec![],
+            inputs: vec![],
         };
         let before = agent_tree(&root);
 

@@ -140,6 +140,7 @@ pub trait MemoryStore: Send + Sync {
 /// Run a BM25 × salience recall on `reader` and serialize it to the canonical
 /// `{"results":[...]}` string. The single recall body shared by the in-process
 /// adapter and `GET /api/v1/recall`; each caller chooses its own reader.
+#[cfg(test)]
 pub(crate) fn recall_to_json(
     reader: &RecallReader,
     query: &str,
@@ -149,6 +150,28 @@ pub(crate) fn recall_to_json(
     let (_, schema_fields) = crate::index::build_schema();
     let results = crate::recall(reader, &schema_fields, query, k as usize, now_sec)?;
     Ok(RecallIngress::to_json(results))
+}
+
+/// [`recall_to_json`] with each hit's `trust` computed over `root`'s store
+/// (DMD-251). The hits and their order are the same. When the label inputs
+/// cannot be read the hits go out without `trust` and a warning is logged:
+/// a label never fails a recall.
+pub(crate) fn recall_to_json_trusted(
+    reader: &RecallReader,
+    root: &AgentRoot,
+    query: &str,
+    k: u32,
+    now_sec: i64,
+) -> tantivy::Result<String> {
+    let (_, schema_fields) = crate::index::build_schema();
+    let results = crate::recall(reader, &schema_fields, query, k as usize, now_sec)?;
+    Ok(match crate::trust::cached(root, now_sec) {
+        Ok(index) => RecallIngress::to_json_trusted(results, &index),
+        Err(e) => {
+            tracing::warn!(error = %e, "recall: trust labels could not be computed");
+            RecallIngress::to_json(results)
+        }
+    })
 }
 
 // In-process adapter
@@ -258,7 +281,7 @@ impl InProcessStore {
             handle.reader().clone()
         };
         let now_sec = chrono::Utc::now().timestamp();
-        recall_to_json(&reader, query, k, now_sec)
+        recall_to_json_trusted(&reader, root, query, k, now_sec)
             .map_err(|e| MemoryStoreError::invalid(format!("recall failed: {e}")))
     }
 }

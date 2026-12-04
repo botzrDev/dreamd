@@ -266,7 +266,10 @@ pub fn run(
                     Err(e) => proof_err = Some(ForgetCliError::Io(e)),
                 }
             }
-            if let Err(e) = record_removal(&lock, now_sec, &event_id, &ledger_root, &text) {
+            // DMD-251: the forgotten event's label is the cap a lesson that
+            // used it reads, marked stale, until the next cycle.
+            let cap = dreamd_core::labels::label_of(&root, event_id.as_str());
+            if let Err(e) = record_removal(&lock, now_sec, &event_id, &ledger_root, &text, cap) {
                 proof_err.get_or_insert(e);
             }
         }
@@ -608,14 +611,15 @@ fn render_receipt(
     Ok((text, provenance.root))
 }
 
-/// Append the signed removal record for this forget (DMD-143), then store a
-/// root that covers it.
+/// Append the signed removal record for this forget (DMD-143), with the
+/// event's trust label `cap` (DMD-251), then store a root that covers it.
 fn record_removal(
     lock: &WriterLock,
     now_sec: i64,
     event_id: &EventId,
     ledger_root: &str,
     receipt: &str,
+    cap: dreamd_core::labels::Label,
 ) -> Result<(), ForgetCliError> {
     let receipt_sha256 = dreamd_core::provenance::sha256_hex(receipt.as_bytes());
     let io = |e: dreamd_core::provenance::ProvenanceError| {
@@ -623,7 +627,13 @@ fn record_removal(
     };
     let ledger = lock.ledger();
     ledger
-        .record_removal(now_sec, event_id.as_str(), ledger_root, &receipt_sha256)
+        .record_removal(
+            now_sec,
+            event_id.as_str(),
+            ledger_root,
+            &receipt_sha256,
+            cap,
+        )
         .map_err(io)?;
     ledger.record_root(now_sec).map_err(io)
 }

@@ -29,7 +29,7 @@ use crate::decay;
 use crate::layout::AgentRoot;
 use crate::lessons;
 use crate::plan::{CyclePlan, LessonsChange};
-use crate::provenance::Kind;
+use crate::provenance::{Kind, LessonInput};
 use crate::wal::{RedoEdge, RedoRename, RedoWal, REDO_FORMAT, STATE_SCHEMA_VERSION};
 
 /// A dream cycle's (or forget's) outputs, staged under
@@ -43,6 +43,8 @@ pub struct Stage {
     entries: BTreeMap<PathBuf, Entry>,
     /// Ledger edges the commit appends, in order.
     edges: Vec<(Kind, String, String)>,
+    /// `lesson_input` edges the commit appends after `edges` (DMD-251).
+    inputs: Vec<LessonInput>,
 }
 
 #[derive(Debug)]
@@ -69,6 +71,7 @@ impl Stage {
             seq: 0,
             entries: BTreeMap::new(),
             edges: Vec::new(),
+            inputs: Vec::new(),
         })
     }
 
@@ -148,6 +151,11 @@ impl Stage {
         self.edges.extend_from_slice(edges);
     }
 
+    /// Add `inputs` to the `lesson_input` edges the commit appends (DMD-251).
+    pub fn record_inputs(&mut self, inputs: &[LessonInput]) {
+        self.inputs.extend_from_slice(inputs);
+    }
+
     /// Stage `plan`: the log, the `LESSONS.md` write or unlink, the sidecar,
     /// and, when anything decays, the day's archive merged with its current
     /// bytes ([`decay::merge_archive`]). Then record the plan's edges.
@@ -177,6 +185,7 @@ impl Stage {
             self.put(&archive_path, &archive)?;
         }
         self.record_edges(&plan.edges);
+        self.record_inputs(&plan.inputs);
         Ok(())
     }
 
@@ -214,6 +223,7 @@ impl Stage {
                     to: to.clone(),
                 })
                 .collect(),
+            inputs: self.inputs.clone(),
         }
     }
 

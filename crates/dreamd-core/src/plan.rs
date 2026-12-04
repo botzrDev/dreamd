@@ -19,7 +19,7 @@ use crate::decay::{self, DecayResult};
 use crate::episodic::{self, RawLine};
 use crate::forget::{ForgetError, LessonEffect};
 use crate::lessons::{self, LessonsDoc, LessonsFile};
-use crate::provenance::{self, Kind};
+use crate::provenance::{self, Kind, LessonInput};
 
 /// What an operation does to `semantic/LESSONS.md`.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +48,10 @@ pub struct CyclePlan {
     pub sidecar: Option<Vec<u8>>,
     /// The ledger edges the commit appends, in order.
     pub edges: Vec<(Kind, String, String)>,
+    /// The `lesson_input` edges the commit appends after `edges` (DMD-251):
+    /// every event each written lesson was composed from, tagged with this
+    /// cycle's id. Empty for a forget, a held file and a retirement.
+    pub inputs: Vec<LessonInput>,
 }
 
 impl CyclePlan {
@@ -122,6 +126,7 @@ pub fn plan_cycle_with(
         Some(consolidation::sidecar_bytes(&promoted)?)
     };
     let selected = consolidation::select_lessons(&promoted, now_sec, max_lessons);
+    let mut inputs = Vec::new();
     let (lessons, pins, edges) = if held {
         // DRM-115: the user's bytes stay; pin and list what they cite.
         match prior_lessons
@@ -141,6 +146,7 @@ pub fn plan_cycle_with(
             .map_err(ConsolidationError::Lessons)?;
         let pins = consolidation::cited_pins(raw, &cited);
         let edges = doc_edges(&cited, &promoted);
+        inputs = lesson_inputs(&cited, &selected, now_sec);
         (LessonsChange::Write(doc), pins, edges)
     } else if prior_lessons.is_some() {
         // AILAB-699: nothing promotes, so a prior lesson retires. Pins stay.
@@ -162,7 +168,69 @@ pub fn plan_cycle_with(
         lessons,
         sidecar,
         edges,
+        inputs,
     })
+}
+
+/// The `lesson_input` edges of a cycle that writes `doc` from `selected`
+/// (DMD-251): for each section, every member event the cycle composed it
+/// from (the prompt carries them all), then any cited id not among them, to
+/// `lsn_` + the section's exemplar. One `cycle_id` for the whole cycle.
+///
+/// The id is `cyc_` + a ULID whose time is `now_sec` and whose random part
+/// is the SHA-256 of the edges, so the plan stays a pure function: two cycles
+/// that used different inputs get different ids, and a repeat of the same
+/// cycle in the same second writes nothing new.
+fn lesson_inputs(doc: &LessonsDoc, selected: &[SelectedLesson], now_sec: i64) -> Vec<LessonInput> {
+    use sha2::{Digest, Sha256};
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (section, chosen) in doc.sections.iter().zip(selected) {
+        let Some(exemplar) = section.lessons.first() else {
+            continue;
+        };
+        let to = format!("lsn_{}", exemplar.id);
+        let mut seen: HashSet<&str> = HashSet::new();
+        for from in chosen
+            .events
+            .iter()
+            .map(|e| e.id.as_str())
+            .chain(section.citations.iter().map(String::as_str))
+        {
+            if seen.insert(from) {
+                pairs.push((from.to_owned(), to.clone()));
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(now_sec.to_be_bytes());
+    for (from, to) in &pairs {
+        hasher.update(from.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(to.as_bytes());
+        hasher.update([0u8]);
+    }
+    let digest = hasher.finalize();
+    let mut random = [0u8; 16];
+    random.copy_from_slice(&digest[..16]);
+    let ms = u64::try_from(now_sec.max(0))
+        .unwrap_or(0)
+        .saturating_mul(1000);
+    let cycle_id = format!(
+        "cyc_{}",
+        ulid::Ulid::from_parts(ms, u128::from_be_bytes(random))
+    );
+    pairs
+        .into_iter()
+        .map(|(from, to)| LessonInput {
+            from,
+            to,
+            cycle_id: cycle_id.clone(),
+        })
+        .collect()
 }
 
 /// The ledger edges of `doc`: each section's [`provenance::lesson_edges`], in
@@ -242,6 +310,7 @@ pub fn plan_forget(
             lessons,
             sidecar: Some(sidecar),
             edges,
+            inputs: Vec::new(),
         },
         effect,
     ))
@@ -455,8 +524,26 @@ mod tests {
                 ))),
                 sidecar: Some(consolidation::sidecar_bytes(&promoted).unwrap()),
                 edges: vec![citation('3', '3'), recurrence('3', "rust::eh")],
+                inputs: plan.inputs.clone(),
             }
         );
+
+        // DMD-251: one `lesson_input` edge per member the cycle used, to the
+        // lesson, all tagged with one cycle id.
+        let mut froms: Vec<&str> = plan.inputs.iter().map(|i| i.from.as_str()).collect();
+        froms.sort_unstable();
+        let mut want = vec![
+            eid('1').to_string(),
+            eid('2').to_string(),
+            eid('3').to_string(),
+        ];
+        want.sort_unstable();
+        assert_eq!(froms, want);
+        let lsn = format!("lsn_{}", eid('3'));
+        assert!(plan.inputs.iter().all(|i| i.to == lsn));
+        let cycle = &plan.inputs[0].cycle_id;
+        assert!(cycle.starts_with("cyc_"), "{cycle}");
+        assert!(plan.inputs.iter().all(|i| &i.cycle_id == cycle));
     }
 
     #[test]
@@ -596,6 +683,7 @@ mod tests {
                 lessons: LessonsChange::Keep,
                 sidecar: None,
                 edges: Vec::new(),
+                inputs: Vec::new(),
             }
         );
     }
@@ -612,6 +700,25 @@ mod tests {
 
         assert_eq!(first, second);
         assert!(first.log.is_some() && !first.archived.is_empty());
+    }
+
+    #[test]
+    fn a_later_cycle_gets_a_new_cycle_id() {
+        let raw = episodic::raw_lines(&log(&promoting()));
+        let first = plan_cycle(&raw, None, NOW, LessonBodySource::Deterministic).unwrap();
+        let later = plan_cycle(&raw, None, NOW + 1, LessonBodySource::Deterministic).unwrap();
+        assert_ne!(first.inputs[0].cycle_id, later.inputs[0].cycle_id);
+        assert_eq!(first.inputs.len(), later.inputs.len());
+    }
+
+    #[test]
+    fn a_retirement_lists_no_inputs() {
+        let events = vec![event('A', "rust::eh", 1, 5.0, false)];
+        let raw = episodic::raw_lines(&log(&events));
+        let retired =
+            plan_cycle(&raw, Some(b"prior"), NOW, LessonBodySource::Deterministic).unwrap();
+        assert_eq!(retired.lessons, LessonsChange::Unlink);
+        assert!(retired.inputs.is_empty());
     }
 
     // ── plan_forget ──────────────────────────────────────────────────────────
@@ -663,6 +770,7 @@ mod tests {
                 ))),
                 sidecar: Some(consolidation::sidecar_bytes(&promoted).unwrap()),
                 edges: vec![citation('X', 'X'), recurrence('X', "rust::eh")],
+                inputs: Vec::new(),
             }
         );
     }
@@ -919,6 +1027,7 @@ mod tests {
                 lessons: LessonsChange::Keep,
                 sidecar: Some(consolidation::sidecar_bytes(&promoted).unwrap()),
                 edges: vec![citation('1', '1'), recurrence('1', "rust::eh")],
+                inputs: Vec::new(),
             }
         );
 

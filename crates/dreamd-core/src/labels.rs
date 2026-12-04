@@ -108,6 +108,23 @@ impl Label {
         Label::ALL.into_iter().find(|l| l.as_str() == name)
     }
 
+    /// The label a stored line names (DMD-251): `name` when this version
+    /// knows it, else the highest label at or below `rank`, else `unknown`.
+    /// A newer dreamd's label is never read as higher than its rank.
+    #[must_use]
+    pub fn from_stored(name: Option<&str>, rank: Option<u32>) -> Label {
+        if let Some(label) = name.and_then(Label::from_name) {
+            return label;
+        }
+        rank.map_or(Label::Unknown, |r| {
+            Label::ALL
+                .into_iter()
+                .rev()
+                .find(|l| l.rank() <= r)
+                .unwrap_or(Label::Unknown)
+        })
+    }
+
     /// The label a caller's `trust_cap` names. A name this version does not
     /// know is `unknown`, the lowest, so a cap can never be read as higher
     /// than the caller meant and is never refused.
@@ -508,6 +525,19 @@ pub fn read_label_lines(path: &Path) -> Result<Vec<LabelLine>, LabelError> {
         .split(|b| *b == b'\n')
         .filter_map(|raw| serde_json::from_slice::<LabelLine>(raw).ok())
         .collect())
+}
+
+/// The label of event `event_id` (DMD-251): the lowest label its label lines
+/// name, or `unknown` when it has none or the file cannot be read.
+#[must_use]
+pub fn label_of(agent_root: &AgentRoot, event_id: &str) -> Label {
+    read_label_lines(&agent_root.provenance_labels())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| l.event_id == event_id)
+        .map(|l| Label::from_stored(Some(&l.label), Some(l.rank)))
+        .min()
+        .unwrap_or(Label::Unknown)
 }
 
 /// `now_sec` as RFC 3339 UTC to the second.

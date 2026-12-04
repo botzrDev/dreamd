@@ -49,7 +49,13 @@ impl Fixture {
         let (stored, _) = provenance::parse_stored_roots(&roots);
         let root = stored.last().unwrap().1.root.clone();
         self.ledger
-            .record_removal(NOW + 1, &a, &root, &"ab".repeat(32))
+            .record_removal(
+                NOW + 1,
+                &a,
+                &root,
+                &"ab".repeat(32),
+                crate::labels::Label::LocalUnverified,
+            )
             .unwrap();
         self.ledger.record_root(NOW + 2).unwrap();
         self

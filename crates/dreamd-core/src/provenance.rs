@@ -50,8 +50,18 @@
 //! content. Each stored root covers a prefix of that file too, so a removal
 //! record that is edited or deleted after a root is stored is reported.
 //! [`verify_removals`] lists the records and checks each one.
+//!
+//! Lesson inputs (DMD-251): every dream cycle that writes a lesson appends one
+//! `lesson_input` edge per input event it used, tagged with the cycle's
+//! `cycle_id` ([`LessonInput`], [`Ledger::append_inputs`]). The trust label
+//! join ([`crate::trust`]) counts only the latest cycle's inputs for a
+//! lesson. These lines are covered by the stored root's `ledger_sha256` but
+//! are not Merkle leaves, so the root a 1.5 `dreamd verify` recomputes (it
+//! skips the kind it does not know) is the root this writer stores. A
+//! removal record (`removal/1.1`) also keeps the forgotten event's label, the
+//! cap a lesson that cited it reads until the next cycle.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -96,8 +106,29 @@ pub const LEDGER_FILE_NAME: &str = "ledger.jsonl";
 /// The removal records, beside `ledger.jsonl` in `provenance/` (DMD-143).
 pub const REMOVALS_FILE_NAME: &str = "removals.jsonl";
 
-/// The `schema_version` of a removal record in [`REMOVALS_FILE_NAME`].
-pub const REMOVAL_SCHEMA_VERSION: &str = "removal/1.0";
+/// The `schema_version` of a removal record in [`REMOVALS_FILE_NAME`] that
+/// this writer appends: the 1.0 keys plus `label` and `rank`, the forgotten
+/// event's trust label at the forget (DMD-251), then an optional `signature`.
+pub const REMOVAL_SCHEMA_VERSION: &str = "removal/1.1";
+
+/// The removal record dreamd 1.4.5 to 1.5 appended: no `label` or `rank`.
+/// Still read and checked; never written.
+pub const REMOVAL_SCHEMA_VERSION_1_0: &str = "removal/1.0";
+
+/// The ledger `kind` of a lesson input edge (DMD-251). Not a [`Kind`]: its
+/// line carries a fifth key, `cycle_id`, and it goes through
+/// [`Ledger::append_inputs`], never [`Ledger::append`].
+pub const LESSON_INPUT_KIND: &str = "lesson_input";
+
+/// One `lesson_input` edge: the dream cycle `cycle_id` used `from` (an `evt_`
+/// id, or a lesson's `lsn_` id) as an input of the lesson `to` (`lsn_` +
+/// exemplar id).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LessonInput {
+    pub from: String,
+    pub to: String,
+    pub cycle_id: String,
+}
 
 /// The edge kinds this writer emits. A redo WAL carries them, so they read
 /// back too.
@@ -149,6 +180,17 @@ struct EdgeLine<'a> {
     to: &'a str,
 }
 
+/// Wire shape of one `lesson_input` line (DMD-251): the four edge keys,
+/// then `cycle_id`.
+#[derive(Serialize)]
+struct InputLine<'a> {
+    schema_version: &'static str,
+    kind: &'static str,
+    from: &'a str,
+    to: &'a str,
+    cycle_id: &'a str,
+}
+
 /// Read side for the duplicate check. `kind` stays a string so a line of a
 /// kind this writer does not emit still round-trips as a triple.
 #[derive(Deserialize)]
@@ -156,6 +198,17 @@ struct ExistingLine {
     kind: String,
     from: String,
     to: String,
+    #[serde(default)]
+    cycle_id: Option<String>,
+}
+
+impl ExistingLine {
+    fn key(&self) -> [u8; 32] {
+        match &self.cycle_id {
+            Some(cycle) if self.kind == LESSON_INPUT_KIND => input_key(&self.from, &self.to, cycle),
+            _ => edge_key(&self.kind, &self.from, &self.to),
+        }
+    }
 }
 
 /// The project's provenance appender. `WriterLock::acquire` builds the only
@@ -186,6 +239,44 @@ struct Open {
     /// [`edge_key`] of every line in the file: those read at the open and
     /// those this appender wrote since.
     seen: HashSet<[u8; 32]>,
+    /// Lesson-to-lesson `lesson_input` edges (DMD-251), lesson → the lessons
+    /// it was built from, for the cycle check in [`Ledger::append_inputs`].
+    lesson_inputs: HashMap<String, HashSet<String>>,
+}
+
+/// [`edge_key`] of a `lesson_input` line: its `cycle_id` is part of it, so
+/// the same input in a later cycle is a new line.
+fn input_key(from: &str, to: &str, cycle_id: &str) -> [u8; 32] {
+    let mut to_cycle = String::with_capacity(to.len() + 1 + cycle_id.len());
+    to_cycle.push_str(to);
+    to_cycle.push('\0');
+    to_cycle.push_str(cycle_id);
+    edge_key(LESSON_INPUT_KIND, from, &to_cycle)
+}
+
+/// Would the edge `from` → `to` (lesson `from` is an input of lesson `to`)
+/// close a cycle among `edges`? True when `from` is `to`, or `to` is
+/// already an input of `from`, directly or through other lessons.
+fn closes_cycle(edges: &HashMap<String, HashSet<String>>, from: &str, to: &str) -> bool {
+    if from == to {
+        return true;
+    }
+    let mut stack = vec![from];
+    let mut seen: HashSet<&str> = HashSet::new();
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if let Some(inputs) = edges.get(node) {
+            for input in inputs {
+                if input == to {
+                    return true;
+                }
+                stack.push(input);
+            }
+        }
+    }
+    false
 }
 
 /// SHA-256 of `kind ‖ 0x00 ‖ from ‖ 0x00 ‖ to`: one triple in 32 bytes.
@@ -329,6 +420,67 @@ impl Ledger {
         Ok(())
     }
 
+    /// Append the dream cycle's `lesson_input` edges (DMD-251), skipping any
+    /// already in the file or earlier in `inputs`; same durability rules as
+    /// [`Self::append`]. An edge from one lesson to another that would make
+    /// a cycle among lesson inputs is refused: it is left out with a warning
+    /// and the rest are written. Only the edge is refused, never an event.
+    pub fn append_inputs(&self, inputs: &[LessonInput]) -> Result<(), ProvenanceError> {
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        self.check_store()?;
+        let mut slot = self.inner.open.lock().expect("ledger mutex poisoned");
+        if slot.is_none() {
+            *slot = Some(self.open_and_load()?);
+        }
+        let open = slot.as_mut().expect("opened above");
+
+        let mut chosen: HashSet<[u8; 32]> = HashSet::new();
+        let mut lesson_edges = open.lesson_inputs.clone();
+        let mut out = Vec::new();
+        for input in inputs {
+            let key = input_key(&input.from, &input.to, &input.cycle_id);
+            if open.seen.contains(&key) || chosen.contains(&key) {
+                continue;
+            }
+            if input.from.starts_with("lsn_") {
+                if closes_cycle(&lesson_edges, &input.from, &input.to) {
+                    tracing::warn!(
+                        from = %input.from,
+                        to = %input.to,
+                        cycle_id = %input.cycle_id,
+                        "refused a lesson input edge that would make a cycle"
+                    );
+                    continue;
+                }
+                lesson_edges
+                    .entry(input.to.clone())
+                    .or_default()
+                    .insert(input.from.clone());
+            }
+            chosen.insert(key);
+            serde_json::to_writer(
+                &mut out,
+                &InputLine {
+                    schema_version: PROVENANCE_SCHEMA_VERSION,
+                    kind: LESSON_INPUT_KIND,
+                    from: &input.from,
+                    to: &input.to,
+                    cycle_id: &input.cycle_id,
+                },
+            )?;
+            out.push(b'\n');
+        }
+        if !out.is_empty() {
+            open.file.write_all(&out)?;
+            open.file.sync_data()?;
+        }
+        open.seen.extend(chosen);
+        open.lesson_inputs = lesson_edges;
+        Ok(())
+    }
+
     /// The stored root history beside the ledger.
     pub fn roots_path(&self) -> PathBuf {
         self.inner.path.with_file_name(ROOTS_FILE_NAME)
@@ -345,12 +497,17 @@ impl Ledger {
     /// never content. Signed like a stored root; unsigned with a warning when
     /// the key cannot be loaded. Call [`Self::record_root`] after it, so a
     /// stored root covers the record. Never rewrites a line.
+    ///
+    /// `cap` is the forgotten event's trust label (DMD-251), kept in the
+    /// signed record so a lesson that used the event reads at most that
+    /// label until the next cycle, across restarts.
     pub fn record_removal(
         &self,
         now_sec: i64,
         event_id: &str,
         ledger_root: &str,
         receipt_sha256: &str,
+        cap: crate::labels::Label,
     ) -> Result<(), ProvenanceError> {
         self.check_store()?;
         let _held = self.inner.open.lock().expect("ledger mutex poisoned");
@@ -360,6 +517,8 @@ impl Ledger {
             event_id: event_id.to_owned(),
             ledger_root: ledger_root.to_owned(),
             receipt_sha256: receipt_sha256.to_owned(),
+            label: Some(cap.as_str().to_owned()),
+            rank: Some(cap.rank()),
             signature: None,
         };
         line.signature = self.signature_over(&line.signed_bytes(), "removal record");
@@ -509,13 +668,23 @@ impl Ledger {
         file.seek(SeekFrom::Start(0))?;
         let mut existing = Vec::new();
         file.read_to_end(&mut existing)?;
-        let seen = existing
+        let mut seen = HashSet::new();
+        let mut lesson_inputs: HashMap<String, HashSet<String>> = HashMap::new();
+        for line in existing
             .split(|b| *b == b'\n')
             .filter(|line| !line.is_empty())
             .filter_map(|line| serde_json::from_slice::<ExistingLine>(line).ok())
-            .map(|l| edge_key(&l.kind, &l.from, &l.to))
-            .collect();
-        Ok(Open { file, seen })
+        {
+            seen.insert(line.key());
+            if line.kind == LESSON_INPUT_KIND && line.from.starts_with("lsn_") {
+                lesson_inputs.entry(line.to).or_default().insert(line.from);
+            }
+        }
+        Ok(Open {
+            file,
+            seen,
+            lesson_inputs,
+        })
     }
 }
 
@@ -566,6 +735,51 @@ pub fn lesson_edges(file: &LessonsFile, cluster_listed: bool) -> Vec<(Kind, Stri
     edges
 }
 
+/// The lesson edges the trust label join reads (DMD-251), from complete,
+/// well-formed ledger lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LessonSources {
+    /// Lesson `lsn_` id → the inputs of the latest cycle that wrote it, in
+    /// ledger order. Only the last `cycle_id` seen for a lesson counts.
+    pub latest_inputs: HashMap<String, Vec<String>>,
+    /// Lesson `lsn_` id → every event a `lesson_citation` edge names for it,
+    /// in ledger order.
+    pub citations: HashMap<String, Vec<String>>,
+}
+
+/// [`LessonSources`] of ledger `bytes`. Corrupt lines, unknown kinds and a
+/// torn final line are skipped.
+#[must_use]
+pub fn lesson_sources(bytes: &[u8]) -> LessonSources {
+    let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let mut out = LessonSources::default();
+    let mut latest_cycle: HashMap<String, String> = HashMap::new();
+    for raw in bytes[..end].split(|b| *b == b'\n') {
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let Ok(line) = serde_json::from_slice::<VerifyLine>(raw) else {
+            continue;
+        };
+        match classify(&line) {
+            LineClass::LessonInput => {
+                let cycle = line.cycle_id.unwrap_or_default();
+                let inputs = out.latest_inputs.entry(line.to.clone()).or_default();
+                if latest_cycle.get(&line.to) != Some(&cycle) {
+                    inputs.clear();
+                    latest_cycle.insert(line.to, cycle);
+                }
+                inputs.push(line.from);
+            }
+            LineClass::Good if line.kind == Kind::LessonCitation.as_str() => {
+                out.citations.entry(line.to).or_default().push(line.from);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Result of [`verify`]. `root` is the Merkle root recomputed from the good
 /// lines. [`verify_roots`] compares the ledger with the stored roots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -594,12 +808,22 @@ struct VerifyLine {
     kind: String,
     from: String,
     to: String,
+    /// Only on a `lesson_input` line (DMD-251).
+    #[serde(default)]
+    cycle_id: Option<String>,
 }
 
 enum LineClass {
     Good,
+    /// A well-formed `lesson_input` line (DMD-251). Covered by the stored
+    /// root's bytes, but not a Merkle leaf and not an orphan or missing edge.
+    LessonInput,
     Corrupt,
     UnknownKind,
+}
+
+fn is_lesson_doc(s: &str) -> bool {
+    s.strip_prefix("lsn_").is_some_and(is_event_id)
 }
 
 fn is_event_id(s: &str) -> bool {
@@ -619,6 +843,19 @@ fn classify(line: &VerifyLine) -> LineClass {
             is_event_id(&line.from)
                 && !line.to.is_empty()
                 && !line.to.chars().any(char::is_whitespace)
+        }
+        LESSON_INPUT_KIND => {
+            let ok = (is_event_id(&line.from) || is_lesson_doc(&line.from))
+                && is_lesson_doc(&line.to)
+                && line
+                    .cycle_id
+                    .as_deref()
+                    .is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_whitespace));
+            return if ok {
+                LineClass::LessonInput
+            } else {
+                LineClass::Corrupt
+            };
         }
         // Reserved: the format forbids writing it, so its presence is corruption.
         "embedding" => false,
@@ -692,6 +929,7 @@ fn parse(bytes: &[u8]) -> Parsed {
         };
         match classify(&line) {
             LineClass::Good => parsed.good.push((line_no, line)),
+            LineClass::LessonInput => {}
             LineClass::Corrupt => parsed.corrupt_lines.push(line_no),
             LineClass::UnknownKind => parsed.skipped_unknown_kind += 1,
         }
@@ -864,12 +1102,34 @@ pub struct RemovalLine {
     /// lowercase hex. The receipt is rendered whether or not `--proof`
     /// wrote it to a file.
     pub receipt_sha256: String,
+    /// The forgotten event's trust label at the forget (DMD-251): the cap a
+    /// lesson that used the event reads, marked stale, until the next cycle.
+    /// Absent on a `removal/1.0` record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The rank of `label`. Absent on a `removal/1.0` record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
     /// The provenance key's signature over [`Self::signed_bytes`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Signature>,
 }
 
 impl RemovalLine {
+    /// The cap this record keeps (DMD-251): its `label`, or, for a name this
+    /// version does not know, its `rank` read down to a known label. `None`
+    /// on a `removal/1.0` record.
+    #[must_use]
+    pub fn cap(&self) -> Option<crate::labels::Label> {
+        if self.label.is_none() && self.rank.is_none() {
+            return None;
+        }
+        Some(crate::labels::Label::from_stored(
+            self.label.as_deref(),
+            self.rank,
+        ))
+    }
+
     /// The bytes the signature covers: the line's compact JSON without
     /// `signature` and without the trailing newline.
     #[must_use]
@@ -1264,7 +1524,17 @@ pub fn verify_removals_in(files: &ProvenanceFiles) -> Result<RemovalsReport, Pro
         }
         let line = idx as u64 + 1;
         let record = match serde_json::from_slice::<RemovalLine>(raw) {
-            Ok(r) if r.schema_version == REMOVAL_SCHEMA_VERSION => r,
+            // A 1.0 record has no label keys; a 1.1 record has both.
+            Ok(r)
+                if (r.schema_version == REMOVAL_SCHEMA_VERSION
+                    && r.label.is_some()
+                    && r.rank.is_some())
+                    || (r.schema_version == REMOVAL_SCHEMA_VERSION_1_0
+                        && r.label.is_none()
+                        && r.rank.is_none()) =>
+            {
+                r
+            }
             _ => {
                 report.corrupt_lines.push(line);
                 continue;
@@ -2126,15 +2396,21 @@ mod tests {
         let (_dir, root, ledger) = signed_store();
         let ledger_root = verify(&root).unwrap().root;
         ledger
-            .record_removal(1_751_500_900, EVT_A, &ledger_root, &"cd".repeat(32))
+            .record_removal(
+                1_751_500_900,
+                EVT_A,
+                &ledger_root,
+                &"cd".repeat(32),
+                crate::labels::Label::LocalUnverified,
+            )
             .unwrap();
         ledger.record_root(1_751_500_900).unwrap();
 
         let text = fs::read_to_string(root.provenance_removals()).unwrap();
         assert!(text.starts_with(&format!(
-            "{{\"schema_version\":\"removal/1.0\",\"at\":\"2025-07-03T00:01:40Z\",\
+            "{{\"schema_version\":\"removal/1.1\",\"at\":\"2025-07-03T00:01:40Z\",\
              \"event_id\":\"{EVT_A}\",\"ledger_root\":\"{ledger_root}\",\
-             \"receipt_sha256\":\"{}\",\"signature\":{{\"alg\":\"ed25519\"",
+             \"receipt_sha256\":\"{}\",\"label\":\"local_unverified\",\"rank\":20,\"signature\":{{\"alg\":\"ed25519\"",
             "cd".repeat(32)
         )));
         let lines = stored_lines(&root);
@@ -2154,7 +2430,13 @@ mod tests {
         let (_dir, root, ledger) = signed_store();
         let ledger_root = verify(&root).unwrap().root;
         ledger
-            .record_removal(1_751_500_900, EVT_A, &ledger_root, &"cd".repeat(32))
+            .record_removal(
+                1_751_500_900,
+                EVT_A,
+                &ledger_root,
+                &"cd".repeat(32),
+                crate::labels::Label::LocalUnverified,
+            )
             .unwrap();
         ledger.record_root(1_751_500_900).unwrap();
         fs::write(root.provenance_removals(), b"").unwrap();
@@ -2169,7 +2451,13 @@ mod tests {
         let (_dir, root, ledger) = signed_store();
         let ledger_root = verify(&root).unwrap().root;
         ledger
-            .record_removal(1_751_500_900, EVT_A, &ledger_root, &"cd".repeat(32))
+            .record_removal(
+                1_751_500_900,
+                EVT_A,
+                &ledger_root,
+                &"cd".repeat(32),
+                crate::labels::Label::LocalUnverified,
+            )
             .unwrap();
         ledger.record_root(1_751_500_900).unwrap();
         let path = root.provenance_removals();
@@ -2186,7 +2474,13 @@ mod tests {
     fn a_removal_record_whose_root_is_not_stored_is_flagged() {
         let (_dir, root, ledger) = signed_store();
         ledger
-            .record_removal(1_751_500_900, EVT_A, &"00".repeat(32), &"cd".repeat(32))
+            .record_removal(
+                1_751_500_900,
+                EVT_A,
+                &"00".repeat(32),
+                &"cd".repeat(32),
+                crate::labels::Label::LocalUnverified,
+            )
             .unwrap();
         let removals = verify_removals(&root).unwrap();
         assert_eq!(removals.faults, vec![(1, RemovalFault::RootMismatch)]);
