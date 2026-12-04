@@ -24,8 +24,10 @@ of truth — plain JSONL and Markdown you can cat, grep, git diff, and hand-edit
 not an ambient capture product, not a Python framework SDK.
 
 **Trust labels are direction, not shipped.** The provenance ledger records which event
-fed which index document and lesson. It is not a trust label: no label, taint, or tier
-exists, `source_harness` is caller-asserted, and `docs/provenance.md` is format only.
+fed which index document and lesson. On main, unreleased, each event's label evidence is
+recorded at write in `provenance/labels.jsonl` (DMD-250, `labels.rs`), but no label is
+computed for a lesson or shown in recall yet, no taint or tier exists, `source_harness`
+is caller-asserted and never raises a label, and no write is refused for a label.
 Do not document a trust label, taint, or "the Memory" as if it shipped. Do not claim
 momo `MemoryRegion` objects. Do not describe a larger product, kernel, or sibling
 repository that dreamd belongs to in this repository's docs, README, or llms files

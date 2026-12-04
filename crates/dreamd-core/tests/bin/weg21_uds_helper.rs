@@ -133,6 +133,7 @@ async fn run_writer(socket_path: PathBuf, agent_root: AgentRoot) -> ExitCode {
     let (resp_tx, resp_rx) = oneshot::channel();
     if let Err(e) = client_tx
         .send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: dreamd_core::labels::AppendEvidence::in_process(),
             learning,
             client_dedup_key: None,
             response_tx: resp_tx,

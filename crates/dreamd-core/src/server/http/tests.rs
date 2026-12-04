@@ -491,6 +491,80 @@ async fn learn_valid_body_returns_201() {
     );
 }
 
+/// DMD-250: the daemon records the label evidence it observed: its own
+/// channel and the project token. A body that claims a label, a high cap or
+/// an unknown name never raises it, and is never refused.
+#[tokio::test]
+async fn learn_records_label_evidence_and_never_refuses_on_a_label() {
+    use crate::labels::{Channel, ContentOrigin, ProjectTokenEvidence};
+    let (dir, root_str, router) = real_router_with_dir();
+    let agent_root = AgentRoot::new(dir.path());
+    let mut service = router.into_service();
+
+    let mut ids = Vec::new();
+    for (cap, origin, extra) in [
+        (
+            None,
+            None,
+            serde_json::json!({"x_trust": "daemon", "label": "daemon"}),
+        ),
+        (Some("daemon"), Some("user"), serde_json::json!({})),
+        (Some("legacy"), Some("web"), serde_json::json!({})),
+        (
+            Some("no_such_label"),
+            Some("no_such_origin"),
+            serde_json::json!({}),
+        ),
+    ] {
+        let mut body = sample_body("rust::cargo::test", "learned something useful");
+        body["source_harness"] = "daemon".into();
+        if let Some(cap) = cap {
+            body["trust_cap"] = cap.into();
+        }
+        if let Some(origin) = origin {
+            body["content_origin"] = origin.into();
+        }
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let req = with_peer_uid(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/learn")
+                .agent_root(&root_str)
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        );
+        let resp = (&mut service).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        ids.push(body_json(resp).await["id"].as_str().unwrap().to_owned());
+    }
+
+    let lines = crate::labels::read_label_lines(&agent_root.provenance_labels()).unwrap();
+    let got: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|l| (l.event_id.as_str(), l.label.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (ids[0].as_str(), "local_unverified"),
+            (ids[1].as_str(), "local_unverified"),
+            (ids[2].as_str(), "legacy"),
+            (ids[3].as_str(), "unknown"),
+        ]
+    );
+    for line in &lines {
+        assert_eq!(line.channel, Channel::daemon_api());
+        assert_eq!(line.project_token, ProjectTokenEvidence::Ok);
+        assert_eq!(line.claimed_harness, "daemon");
+    }
+    assert_eq!(lines[1].content_origin, Some(ContentOrigin::User));
+    assert_eq!(lines[3].content_origin, Some(ContentOrigin::Unknown));
+    assert_eq!(lines[3].trust_cap.as_deref(), Some("unknown"));
+}
+
 #[tokio::test]
 async fn learn_invalid_skill_action_returns_400() {
     let (_dir, root_str, router) = mock_router_with_dir();
@@ -669,6 +743,7 @@ async fn learn_channel_full_returns_503() {
     supervisor
         .sender()
         .try_send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning: placeholder_learning("rust.fill"),
             client_dedup_key: None,
             response_tx: fill_tx,
@@ -2581,6 +2656,7 @@ async fn daemon_primary_handle_shares_index_between_append_and_recall() {
     state
         .supervisor
         .try_send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning,
             client_dedup_key: None,
             response_tx: tx,

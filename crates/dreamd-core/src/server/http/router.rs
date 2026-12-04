@@ -20,6 +20,17 @@ use crate::launcher::Launcher;
 #[derive(Clone, Copy, Debug)]
 pub struct PeerUid(pub u32);
 
+/// The peer's process id, when the socket reports one (DMD-250). Recorded
+/// with an event's label evidence for forensics; it never raises a label.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerPid(pub Option<i32>);
+
+/// Set by [`agent_root_middleware`] when the request carried the project's
+/// token and it matched (DMD-131). The learn handler records it as label
+/// evidence (DMD-250).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProjectTokenChecked;
+
 /// Build the `/api/v1` router with `X-Agent-Root` validation middleware, the
 /// request-trace stack (AILAB-189), the version handshake
 /// (`version_middleware`, BZR-1519), and exactly one auth layer as the
@@ -338,7 +349,7 @@ pub async fn agent_root_middleware(
         };
         let admitted = presented.as_deref().is_some_and(|p| token.matches_hex(p));
         Ok::<_, std::io::Error>(if admitted {
-            ProjectGate::Admitted(entry)
+            ProjectGate::TokenAdmitted(entry)
         } else {
             ProjectGate::Refused(crate::project_token::refused_message(root))
         })
@@ -348,6 +359,11 @@ pub async fn agent_root_middleware(
     match resolved {
         Ok(Ok(ProjectGate::Admitted(entry))) => {
             req.extensions_mut().insert(entry);
+            next.run(req).await
+        }
+        Ok(Ok(ProjectGate::TokenAdmitted(entry))) => {
+            req.extensions_mut().insert(entry);
+            req.extensions_mut().insert(ProjectTokenChecked);
             next.run(req).await
         }
         Ok(Ok(ProjectGate::NotRegistered)) => error_404("agent root not registered"),
@@ -366,8 +382,10 @@ pub async fn agent_root_middleware(
 
 /// What [`agent_root_middleware`] decided for a request's project.
 enum ProjectGate {
-    /// Registered, and the request carried the project's token.
+    /// Registered, with no `.agent/` to guard, so no token was checked.
     Admitted(crate::registry::ProjectEntry),
+    /// Registered, and the request carried the project's token.
+    TokenAdmitted(crate::registry::ProjectEntry),
     /// The root is not in the registry: `404`.
     NotRegistered,
     /// Registered, but the token is missing or wrong: `403` with this text.

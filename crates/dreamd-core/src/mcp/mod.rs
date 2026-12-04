@@ -204,6 +204,13 @@ pub struct AppendNodeParams {
     /// different learning is stored as a new record. An empty key counts as no
     /// key. Keys are forgotten when the server restarts.
     pub client_dedup_key: Option<String>,
+    /// Optional cap on this memory's trust label: unknown, legacy,
+    /// local_unverified, registered_client or daemon. It can only lower the
+    /// label dreamd picks from the channel it observed, never raise it.
+    pub trust_cap: Option<String>,
+    /// Optional: where the content came from (user, model, tool_output, web,
+    /// file, unknown). Recorded beside the trust label, never ranked.
+    pub content_origin: Option<String>,
 }
 
 // MCP server struct
@@ -237,6 +244,10 @@ pub struct MemoryMcpServer {
     /// `Arc` so rmcp's per-call handler clone shares one store (and, for the
     /// daemon store off Unix, one non-`Clone` bearer token).
     store: SharedMemoryStore,
+    /// A cap this server puts on every append's trust label (DMD-250), on
+    /// top of the caller's own. `dreamd mcp --bind` serves unauthenticated
+    /// HTTP, so its appends are capped at `unknown`.
+    trust_cap: Option<crate::labels::Label>,
     /// Test-only view of the Tantivy handle map the in-process store owns
     /// (WEG-252), so `search_nodes_reuses_index_handle_across_calls` can count
     /// entries.
@@ -256,6 +267,7 @@ impl MemoryMcpServer {
     ) -> Self {
         Self {
             tool_router: Self::tool_router(),
+            trust_cap: None,
             #[cfg(all(test, unix))]
             index_map: index_map.clone(),
             store: Arc::new(InProcessStore::new(
@@ -267,6 +279,14 @@ impl MemoryMcpServer {
                 index_map,
             )),
         }
+    }
+
+    /// The same server, with every append's trust label capped at `cap`
+    /// (DMD-250). The cap only lowers a label.
+    #[must_use]
+    pub fn with_trust_cap(mut self, cap: crate::labels::Label) -> Self {
+        self.trust_cap = Some(self.trust_cap.map_or(cap, |c| c.min(cap)));
+        self
     }
 
     /// Create a new in-process memory MCP server with no agent root: recall
@@ -340,6 +360,7 @@ impl MemoryMcpServer {
     pub fn with_remote(sock_path: PathBuf, agent_root_header: String) -> Self {
         Self {
             tool_router: Self::tool_router(),
+            trust_cap: None,
             store: Arc::new(DaemonStore::uds(
                 sock_path,
                 agent_root_header,
@@ -358,6 +379,7 @@ impl MemoryMcpServer {
     pub fn not_set_up(start: &Path) -> Self {
         Self {
             tool_router: Self::tool_router(),
+            trust_cap: None,
             store: Arc::new(NotSetUpStore::new(
                 start,
                 crate::launcher::Launcher::from_env(),
@@ -383,6 +405,7 @@ impl MemoryMcpServer {
     ) -> Self {
         Self {
             tool_router: Self::tool_router(),
+            trust_cap: None,
             store: Arc::new(DaemonStore::tcp(
                 endpoint,
                 token,
@@ -462,11 +485,25 @@ impl MemoryMcpServer {
         &self,
         Parameters(p): Parameters<AppendNodeParams>,
     ) -> Result<CallToolResult, McpError> {
-        let response = self.store.append(p.into()).await?;
+        let mut req: AppendRequest = p.into();
+        apply_server_cap(&mut req, self.trust_cap);
+        let response = self.store.append(req).await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string(&response)
                 .unwrap_or_else(|_| r#"{"error":"serialize failed"}"#.to_string()),
         )]))
+    }
+}
+
+/// Lower `req`'s trust cap to the server's `cap` (DMD-250): the lower of the
+/// two, so neither the caller nor the server can raise the other's.
+fn apply_server_cap(req: &mut AppendRequest, cap: Option<crate::labels::Label>) {
+    if let Some(cap) = cap {
+        let lowest = req
+            .trust_cap
+            .as_deref()
+            .map_or(cap, |c| crate::labels::Label::from_cap(c).min(cap));
+        req.trust_cap = Some(lowest.as_str().to_owned());
     }
 }
 
@@ -481,6 +518,8 @@ impl From<AppendNodeParams> for AppendRequest {
             importance: p.importance,
             client_dedup_key: p.client_dedup_key,
             pinned: false,
+            trust_cap: p.trust_cap,
+            content_origin: p.content_origin,
         }
     }
 }
@@ -832,6 +871,9 @@ impl Transport {
             }
             #[cfg(feature = "mcp-http")]
             Transport::Http { listener, insecure } => {
+                // DMD-250: no auth on this transport, so every append it
+                // takes reads `unknown`.
+                let server = server.with_trust_cap(crate::labels::Label::Unknown);
                 http::serve_streamable_http(server, listener, insecure).await
             }
         }
@@ -891,6 +933,40 @@ mod tests {
                 "SEARCH_NODES_DESCRIPTION must contain {needle:?}: {SEARCH_NODES_DESCRIPTION}"
             );
         }
+    }
+
+    /// DMD-250: `dreamd mcp --bind` caps every append at `unknown`; a caller's
+    /// own cap stays when it is lower, and no cap is added without one.
+    #[test]
+    fn the_server_cap_only_lowers() {
+        use crate::labels::Label;
+        let req = |cap: Option<&str>| AppendRequest {
+            content: "c".into(),
+            source_harness: "h".into(),
+            skill_action: "rust::x".into(),
+            pain: None,
+            importance: None,
+            client_dedup_key: None,
+            pinned: false,
+            trust_cap: cap.map(str::to_owned),
+            content_origin: None,
+        };
+        for (caller, server, want) in [
+            (None, None, None),
+            (Some("legacy"), None, Some("legacy")),
+            (None, Some(Label::Unknown), Some("unknown")),
+            (Some("daemon"), Some(Label::Unknown), Some("unknown")),
+            (Some("legacy"), Some(Label::LocalUnverified), Some("legacy")),
+            (Some("bogus"), Some(Label::Daemon), Some("unknown")),
+        ] {
+            let mut r = req(caller);
+            apply_server_cap(&mut r, server);
+            assert_eq!(r.trust_cap.as_deref(), want, "{caller:?} {server:?}");
+        }
+        let server = MemoryMcpServer::new()
+            .with_trust_cap(Label::LocalUnverified)
+            .with_trust_cap(Label::Daemon);
+        assert_eq!(server.trust_cap, Some(Label::LocalUnverified));
     }
 
     /// AILAB-191: `append_node` writes an episodic event to
@@ -1374,6 +1450,8 @@ mod tests {
                 pain: Some(6.0),
                 importance: Some(7.0),
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect("append_node ok");
@@ -1428,6 +1506,8 @@ mod tests {
                 pain: None,
                 importance: None,
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await;
 
@@ -1461,6 +1541,8 @@ mod tests {
                 pain: Some(6.0),
                 importance: Some(7.0),
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect("append_node ok");
@@ -1519,6 +1601,8 @@ mod tests {
                 pain: None,
                 importance: None,
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect("append_node ok");
@@ -1562,6 +1646,8 @@ mod tests {
                 pain: None,
                 importance: None,
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect_err("dotted skill_action must be rejected");
@@ -1580,6 +1666,8 @@ mod tests {
                 pain: Some(1e9),
                 importance: None,
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect_err("out-of-range pain must be rejected");
@@ -1610,6 +1698,8 @@ mod tests {
                 pain: None,
                 importance: None,
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect_err("a learning over the line cap must be rejected");
@@ -1706,6 +1796,8 @@ mod tests {
             pain: Some(7.0),
             importance: Some(8.0),
             client_dedup_key: Some("dedup-1".to_string()),
+            trust_cap: None,
+            content_origin: None,
         };
         let req = build_learn_request(&params.into(), "/home/u/project").expect("build");
 
@@ -1893,6 +1985,8 @@ mod tests {
                 pain: Some(6.0),
                 importance: Some(7.0),
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect("append_node ok");
@@ -1962,6 +2056,8 @@ mod tests {
                 pain: None,
                 importance: None,
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect_err("dotted skill_action must be rejected by daemon");
@@ -2022,6 +2118,8 @@ mod tests {
                     pain: Some(pain),
                     importance: None,
                     client_dedup_key: None,
+                    trust_cap: None,
+                    content_origin: None,
                 }))
                 .await
                 .expect_err("out-of-range pain must be rejected");
@@ -2074,6 +2172,8 @@ mod tests {
                 pain: None,
                 importance: None,
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect("append_node ok (redaction transforms, never rejects)");
@@ -2371,6 +2471,8 @@ mod tests {
                 pain: Some(6.0),
                 importance: Some(7.0),
                 client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
             }))
             .await
             .expect("append_node ok");
@@ -2745,6 +2847,8 @@ mod tests {
             pain: Some(6.0),
             importance: Some(7.0),
             client_dedup_key: None,
+            trust_cap: None,
+            content_origin: None,
         };
         let search = || SearchNodesParams {
             query: "drm51".to_string(),

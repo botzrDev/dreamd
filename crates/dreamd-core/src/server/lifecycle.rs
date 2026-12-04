@@ -381,6 +381,7 @@ mod tests {
         let (resp_tx, resp_rx) = oneshot::channel();
         client_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -443,6 +444,7 @@ mod tests {
         let (resp_tx, resp_rx) = oneshot::channel();
         client_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -522,6 +524,7 @@ mod tests {
         let (resp_tx, _resp_rx) = oneshot::channel();
         let send_result = stale_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -549,6 +552,7 @@ mod tests {
         supervisor
             .sender()
             .try_send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -558,6 +562,7 @@ mod tests {
         let (resp_tx2, _) = oneshot::channel();
         let result = supervisor
             .try_send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx2,
@@ -575,6 +580,7 @@ mod tests {
         let (resp_tx, _) = oneshot::channel();
         let result = supervisor
             .try_send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,

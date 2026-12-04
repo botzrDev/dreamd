@@ -30,6 +30,7 @@ pub mod index;
 pub mod ingress;
 pub mod invariants;
 pub mod io;
+pub mod labels;
 pub mod launcher;
 pub mod layout;
 pub mod lessons;

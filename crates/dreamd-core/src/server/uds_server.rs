@@ -56,8 +56,8 @@ pub async fn serve_uds(
 
     loop {
         let (stream, _addr) = listener.accept().await?;
-        let uid = match stream.peer_cred() {
-            Ok(cred) => cred.uid(),
+        let (uid, pid) = match stream.peer_cred() {
+            Ok(cred) => (cred.uid(), cred.pid()),
             // A peer that closed before its credentials were read is gone,
             // not a fault: on macOS the bind probe of a refused second
             // `watch` connects and leaves at once, and getpeereid answers
@@ -74,7 +74,8 @@ pub async fn serve_uds(
 
         let tower_svc = router
             .clone()
-            .layer(axum::Extension(crate::server::http::PeerUid(uid)));
+            .layer(axum::Extension(crate::server::http::PeerUid(uid)))
+            .layer(axum::Extension(crate::server::http::PeerPid(pid)));
         let svc = hyper_util::service::TowerToHyperService::new(tower_svc);
         let io = TokioIo::new(stream);
 

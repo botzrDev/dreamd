@@ -35,6 +35,7 @@ pub use router::{agent_root_middleware, bearer_auth_middleware, build_router};
 // `PeerUid` is a `#[cfg(unix)]` type and `peer_uid_middleware` takes it out of
 // the request extensions, so neither can be re-exported unconditionally
 // (AILAB-192). Windows has no `SO_PEERCRED` to read them from.
+pub use router::PeerPid;
 #[cfg(unix)]
 pub use router::{peer_uid_middleware, PeerUid};
 pub use state::AppState;

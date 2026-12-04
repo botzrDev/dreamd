@@ -40,6 +40,7 @@ use crate::decay::DecayResult;
 use crate::dream_cycle::{self, DreamCycleError};
 use crate::episodic::{self, EpisodicError, RawLine};
 use crate::id_minter::IdMinter;
+use crate::labels::{AppendEvidence, LabelLog};
 use crate::layout::AgentRoot;
 use crate::provenance::Ledger;
 use crate::server::index_freshness::AppendMark;
@@ -127,9 +128,16 @@ pub enum MemoryCoordinatorMsg {
     /// `client_dedup_key` enables idempotent retries: if a previous request
     /// with the same key (under the same AgentRoot) succeeded, the cached
     /// `EventId` is returned without performing a second write.
+    ///
+    /// `evidence` is what the receiver observed about the write (DMD-250):
+    /// the channel, the project token, the caller's `trust_cap` and
+    /// `content_origin`. A coordinator opened under the writer lock records
+    /// it as one line of `provenance/labels.jsonl` after the event is
+    /// durable. It never refuses the append.
     AppendLearning {
         learning: AgentLearning,
         client_dedup_key: Option<String>,
+        evidence: AppendEvidence,
         response_tx: oneshot::Sender<Result<AppendOutcome, CoordinatorError>>,
     },
     /// Start a dream cycle (BZR-1241): read the log once, select up to
@@ -222,6 +230,9 @@ pub struct MemoryCoordinator {
     /// The project writer lock's ledger appender. `None` from `open_at`, which
     /// holds no lock; such a coordinator refuses to run a dream cycle.
     ledger: Option<Ledger>,
+    /// The trust label evidence appender (DMD-250). `None` from `open_at`,
+    /// which holds no lock: such a coordinator records no labels.
+    labels: Option<LabelLog>,
     rx: mpsc::Receiver<MemoryCoordinatorMsg>,
     /// Canonicalized AgentRoot path — the first part of the idempotency LRU
     /// key. Falls back to the un-canonicalized path if canonicalization fails
@@ -273,6 +284,22 @@ impl MemoryCoordinator {
         let path = agent_root.episodic_jsonl();
         let mut coordinator = Self::open_at(&path, agent_root.project_root(), rx, indexer_tx)?;
         coordinator.ledger = Some(ledger);
+        // DMD-250: give events written before labels existed their `legacy`
+        // line, under the lock and before any append. A failure is a
+        // warning: those events read as `unknown` until a later open.
+        let now_sec = Utc::now().timestamp();
+        match crate::labels::migrate_to_legacy(agent_root, now_sec, false) {
+            Ok(report) if report.migrated > 0 => tracing::info!(
+                migrated = report.migrated,
+                "labelled events written before trust labels as legacy"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                error = %e,
+                "could not migrate events written before trust labels"
+            ),
+        }
+        coordinator.labels = Some(LabelLog::new(agent_root.provenance_labels()));
         Ok(coordinator)
     }
 
@@ -322,6 +349,7 @@ impl MemoryCoordinator {
             identity,
             agent_root: AgentRoot::new(agent_root),
             ledger: None,
+            labels: None,
             rx,
             agent_root_key,
             idempotency: LruCache::new(cap),
@@ -348,9 +376,12 @@ impl MemoryCoordinator {
                 MemoryCoordinatorMsg::AppendLearning {
                     learning,
                     client_dedup_key,
+                    evidence,
                     response_tx,
                 } => {
-                    let result = self.handle_append(learning, client_dedup_key).await;
+                    let result = self
+                        .handle_append(learning, client_dedup_key, &evidence)
+                        .await;
                     let _ = response_tx.send(result);
                 }
                 MemoryCoordinatorMsg::PrepareCycle {
@@ -386,6 +417,7 @@ impl MemoryCoordinator {
         &mut self,
         mut learning: AgentLearning,
         client_dedup_key: Option<String>,
+        evidence: &AppendEvidence,
     ) -> Result<AppendOutcome, CoordinatorError> {
         // DRM-98: an empty or all-whitespace key is no key. As a key, `""` made
         // every later learning that sent it a dedup hit, so none was written.
@@ -449,6 +481,23 @@ impl MemoryCoordinator {
         // durable write succeeds.
         let written = episodic::append(&mut self.file, &learning)?;
         self.confirm_landed(&learning, written)?;
+        // DMD-250: the event's label evidence, after the event is durable and
+        // under the same writer lock. Never refuses the append: a line that
+        // cannot be written is a warning, and the event reads as `unknown`.
+        if let Some(labels) = self.labels.as_mut() {
+            let line = evidence.line(
+                event_id.as_str(),
+                crate::labels::rfc3339(stamped.timestamp()),
+                &learning.source_harness,
+            );
+            if let Err(e) = labels.append(&line) {
+                tracing::warn!(
+                    event_id = %event_id.as_str(),
+                    error = %e,
+                    "could not record the trust label evidence for an event"
+                );
+            }
+        }
         // The line is durable. Ids are strictly increasing, so it is the
         // largest. Counted before the indexer can see it, so `/health` never
         // reads more committed appends than appends.
@@ -1020,6 +1069,7 @@ mod tests {
         let learning = sample_learning();
         let (resp_tx, resp_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning: learning.clone(),
             client_dedup_key: None,
             response_tx: resp_tx,
@@ -1060,6 +1110,7 @@ mod tests {
         // First call: writes one line.
         let (r1_tx, r1_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning: sample_learning(),
             client_dedup_key: dedup.clone(),
             response_tx: r1_tx,
@@ -1071,6 +1122,7 @@ mod tests {
         // Second call with same dedup key: must return same id, no new line.
         let (r2_tx, r2_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning: sample_learning(),
             client_dedup_key: dedup,
             response_tx: r2_tx,
@@ -1098,6 +1150,7 @@ mod tests {
     ) -> (bool, EventId) {
         let (r_tx, r_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning,
             client_dedup_key: Some(key.to_string()),
             response_tx: r_tx,
@@ -1201,6 +1254,7 @@ mod tests {
             learning.content = format!("learning number {i}");
             let (r_tx, r_rx) = oneshot::channel();
             tx.send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning,
                 client_dedup_key: Some(key.to_string()),
                 response_tx: r_tx,
@@ -1213,6 +1267,7 @@ mod tests {
         }
         let (r_tx, r_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning: sample_learning(),
             client_dedup_key: Some(String::new()),
             response_tx: r_tx,
@@ -1223,6 +1278,7 @@ mod tests {
         for want_dedup in [false, true] {
             let (r_tx, r_rx) = oneshot::channel();
             tx.send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: Some("k1".to_string()),
                 response_tx: r_tx,
@@ -1258,6 +1314,7 @@ mod tests {
 
         let (resp_tx, resp_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning: huge,
             client_dedup_key: None,
             response_tx: resp_tx,
@@ -1313,6 +1370,7 @@ mod tests {
         // Subsequent append lands on a clean boundary.
         let (resp_tx, resp_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning: sample_learning(),
             client_dedup_key: None,
             response_tx: resp_tx,
@@ -1398,6 +1456,7 @@ mod tests {
     ) -> EventId {
         let (response_tx, response_rx) = oneshot::channel();
         tx.send(MemoryCoordinatorMsg::AppendLearning {
+            evidence: crate::labels::AppendEvidence::in_process(),
             learning,
             client_dedup_key: None,
             response_tx,
@@ -1604,7 +1663,11 @@ mod tests {
         );
 
         let first = coord
-            .handle_append(sample_learning(), Some("key".to_string()))
+            .handle_append(
+                sample_learning(),
+                Some("key".to_string()),
+                &AppendEvidence::in_process(),
+            )
             .await
             .expect("append");
         assert!(!first.deduplicated);
@@ -1617,7 +1680,11 @@ mod tests {
         );
 
         let repeat = coord
-            .handle_append(sample_learning(), Some("key".to_string()))
+            .handle_append(
+                sample_learning(),
+                Some("key".to_string()),
+                &AppendEvidence::in_process(),
+            )
             .await
             .expect("dedup append");
         assert!(repeat.deduplicated, "precondition: a dedup-key hit");
@@ -1880,12 +1947,20 @@ mod tests {
         );
         // While the model "runs": one record in the selected cluster (pain 1,
         // so FA2 stays the exemplar) and one elsewhere.
-        c.handle_append(appended("rust::eh", "unwrap in the cache", 1.0, 7.0), None)
-            .await
-            .expect("append in the cluster");
-        c.handle_append(appended("go::fmt", "gofmt on save", 6.0, 7.0), None)
-            .await
-            .expect("append elsewhere");
+        c.handle_append(
+            appended("rust::eh", "unwrap in the cache", 1.0, 7.0),
+            None,
+            &AppendEvidence::in_process(),
+        )
+        .await
+        .expect("append in the cluster");
+        c.handle_append(
+            appended("go::fmt", "gofmt on save", 6.0, 7.0),
+            None,
+            &AppendEvidence::in_process(),
+        )
+        .await
+        .expect("append elsewhere");
         let log = std::fs::read(root.episodic_jsonl()).unwrap();
         let appended_lines: Vec<u8> = episodic::raw_lines(&log)[3..]
             .iter()
@@ -2136,7 +2211,11 @@ mod tests {
         // path, the inode and the length all match the actor's fd again. Only
         // the outside-change count tells Commit the prepared lines are stale.
         let added = c
-            .handle_append(appended("go::fmt", "gofmt on save", 6.0, 7.0), None)
+            .handle_append(
+                appended("go::fmt", "gofmt on save", 6.0, 7.0),
+                None,
+                &AppendEvidence::in_process(),
+            )
             .await
             .expect("append")
             .id;
@@ -2206,7 +2285,11 @@ mod tests {
 
         let prepared = c.handle_prepare_cycle(CYCLE_NOW_SEC, 1).expect("prepare");
         let x = c
-            .handle_append(appended("go::fmt", "landed mid-compose", 6.0, 7.0), None)
+            .handle_append(
+                appended("go::fmt", "landed mid-compose", 6.0, 7.0),
+                None,
+                &AppendEvidence::in_process(),
+            )
             .await
             .expect("append")
             .id;
@@ -2317,7 +2400,11 @@ mod tests {
         let mut b_ids = Vec::new();
         for content in ["open failed", "read failed", "write failed", "seek failed"] {
             let id = c
-                .handle_append(appended("py::io", content, 9.0, 9.0), None)
+                .handle_append(
+                    appended("py::io", content, 9.0, 9.0),
+                    None,
+                    &AppendEvidence::in_process(),
+                )
                 .await
                 .expect("append")
                 .id;
@@ -2500,14 +2587,22 @@ mod tests {
         let root = AgentRoot::new(dir.path());
         seed_eh_store(&root);
         let (mut c, _tx, _old) = open_coordinator(&root);
-        c.handle_append(appended("rust::eh", "before the clean", 6.0, 7.0), None)
-            .await
-            .expect("an append before the clean lands");
+        c.handle_append(
+            appended("rust::eh", "before the clean", 6.0, 7.0),
+            None,
+            &AppendEvidence::in_process(),
+        )
+        .await
+        .expect("an append before the clean lands");
 
         let _new = replace_store(&root);
         let before = agent_tree(&root);
         let err = c
-            .handle_append(appended("rust::eh", "after the clean", 6.0, 7.0), None)
+            .handle_append(
+                appended("rust::eh", "after the clean", 6.0, 7.0),
+                None,
+                &AppendEvidence::in_process(),
+            )
             .await
             .expect_err("an append after the clean must be refused");
 
@@ -2528,6 +2623,7 @@ mod tests {
             .handle_append(
                 appended("rust::eh", "keyed append", 6.0, 7.0),
                 Some("k1".to_string()),
+                &AppendEvidence::in_process(),
             )
             .await
             .expect("first append");
@@ -2538,6 +2634,7 @@ mod tests {
             .handle_append(
                 appended("rust::eh", "keyed append", 6.0, 7.0),
                 Some("k1".to_string()),
+                &AppendEvidence::in_process(),
             )
             .await
             .expect("a dedup hit still answers");
@@ -2680,5 +2777,181 @@ mod tests {
         for id in [&eh[0], &eh[1], &fmt[0]] {
             assert!(is_pinned(&root, id), "{id} is cited and pinned");
         }
+    }
+
+    // DMD-250: trust label evidence at append.
+
+    async fn append_with(
+        tx: &mpsc::Sender<MemoryCoordinatorMsg>,
+        learning: AgentLearning,
+        key: Option<&str>,
+        evidence: AppendEvidence,
+    ) -> AppendOutcome {
+        let (response_tx, response_rx) = oneshot::channel();
+        tx.send(MemoryCoordinatorMsg::AppendLearning {
+            learning,
+            client_dedup_key: key.map(str::to_owned),
+            evidence,
+            response_tx,
+        })
+        .await
+        .expect("send append");
+        response_rx.await.expect("oneshot").expect("append ok")
+    }
+
+    /// Append `n` events through a coordinator that holds no lock, so they
+    /// get no label line: a store written before labels, or by an older
+    /// dreamd.
+    async fn append_unlabelled(root: &AgentRoot, n: usize) -> Vec<EventId> {
+        std::fs::create_dir_all(root.episodic_dir()).unwrap();
+        let (tx, rx) = mpsc::channel::<MemoryCoordinatorMsg>(8);
+        let c = MemoryCoordinator::open_at(&root.episodic_jsonl(), root.project_root(), rx, None)
+            .unwrap();
+        let task = tokio::spawn(c.run());
+        let mut ids = Vec::new();
+        for _ in 0..n {
+            ids.push(append_via(&tx, sample_learning()).await);
+        }
+        drop(tx);
+        task.await.unwrap();
+        ids
+    }
+
+    /// Open under the writer lock the way `Supervisor::start` does.
+    fn open_locked(
+        root: &AgentRoot,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        mpsc::Sender<MemoryCoordinatorMsg>,
+        WriterLock,
+    ) {
+        let lock = WriterLock::acquire(root, WriterKind::Watch).expect("project writer lock");
+        let (tx, rx) = mpsc::channel::<MemoryCoordinatorMsg>(8);
+        let c = MemoryCoordinator::open(root, lock.ledger().clone(), rx, None).expect("open");
+        (tokio::spawn(c.run()), tx, lock)
+    }
+
+    fn label_lines(root: &AgentRoot) -> Vec<crate::labels::LabelLine> {
+        crate::labels::read_label_lines(&root.provenance_labels()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn labels_are_recorded_at_append_and_older_events_become_legacy() {
+        use crate::labels::{Channel, ProjectTokenEvidence};
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path());
+        let old = append_unlabelled(&root, 2).await;
+        let log_before = std::fs::read(root.episodic_jsonl()).unwrap();
+
+        let (task, tx, lock) = open_locked(&root);
+        // The migration ran at open and changed no committed file.
+        assert_eq!(std::fs::read(root.episodic_jsonl()).unwrap(), log_before);
+        let socket = AppendEvidence::on(Channel::UnixSocket, ProjectTokenEvidence::Ok);
+        let mut claims_daemon = sample_learning();
+        claims_daemon.source_harness = "daemon".into();
+        let a = append_with(&tx, claims_daemon, Some("k"), socket.clone()).await;
+        // A retry of the same learning writes no event and no label line.
+        let retry = append_with(
+            &tx,
+            {
+                let mut l = sample_learning();
+                l.source_harness = "daemon".into();
+                l
+            },
+            Some("k"),
+            socket.clone(),
+        )
+        .await;
+        assert!(retry.deduplicated);
+        let b = append_with(
+            &tx,
+            sample_learning(),
+            None,
+            socket.clone().with_caller(Some("legacy"), Some("web")),
+        )
+        .await;
+        let c = append_with(
+            &tx,
+            sample_learning(),
+            None,
+            AppendEvidence::in_process().with_caller(Some("daemon"), None),
+        )
+        .await;
+        drop(tx);
+        task.await.unwrap();
+        drop(lock);
+
+        let lines = label_lines(&root);
+        let got: Vec<(&str, &str, u32, Channel)> = lines
+            .iter()
+            .map(|l| (l.event_id.as_str(), l.label.as_str(), l.rank, l.channel))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (old[0].as_str(), "legacy", 10, Channel::Migration),
+                (old[1].as_str(), "legacy", 10, Channel::Migration),
+                // A claimed harness never raises the label.
+                (a.id.as_str(), "local_unverified", 20, Channel::UnixSocket),
+                // A cap lowers it.
+                (b.id.as_str(), "legacy", 10, Channel::UnixSocket),
+                // A cap above the channel's label does not raise it.
+                (c.id.as_str(), "local_unverified", 20, Channel::InProcess),
+            ]
+        );
+        assert_eq!(lines[2].claimed_harness, "daemon");
+        assert_eq!(lines[2].project_token, ProjectTokenEvidence::Ok);
+        assert_eq!(
+            lines[3].content_origin,
+            Some(crate::labels::ContentOrigin::Web)
+        );
+        assert_eq!(lines[3].trust_cap.as_deref(), Some("legacy"));
+        assert_eq!(lines[4].project_token, ProjectTokenEvidence::NotChecked);
+    }
+
+    #[tokio::test]
+    async fn migration_is_idempotent_and_never_labels_a_newer_event_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path());
+        append_unlabelled(&root, 1).await;
+        let (task, tx, lock) = open_locked(&root);
+        let labelled = append_via(&tx, sample_learning()).await;
+        drop(tx);
+        task.await.unwrap();
+        drop(lock);
+
+        // An event written after labels began, with no line of its own (an
+        // older dreamd wrote it, or its line failed): it stays unlabelled.
+        let late = append_unlabelled(&root, 1).await;
+        let (task, tx, lock) = open_locked(&root);
+        drop(tx);
+        task.await.unwrap();
+        drop(lock);
+
+        let lines = label_lines(&root);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1].event_id, labelled.as_str());
+        assert!(lines.iter().all(|l| l.event_id != late[0].as_str()));
+        let report = crate::labels::migrate_to_legacy(&root, 0, true).unwrap();
+        assert_eq!(report.live_events, 3);
+        assert_eq!(report.already_labelled, 2);
+        assert_eq!(report.migrated, 0);
+        assert_eq!(report.left_unlabelled, 1);
+    }
+
+    #[tokio::test]
+    async fn a_label_line_that_cannot_be_written_never_refuses_the_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path());
+        std::fs::create_dir_all(root.episodic_dir()).unwrap();
+        let (task, tx, lock) = open_locked(&root);
+        // A directory where the label file should be: every write fails.
+        std::fs::create_dir_all(root.provenance_labels()).unwrap();
+        let id = append_via(&tx, sample_learning()).await;
+        drop(tx);
+        task.await.unwrap();
+        drop(lock);
+        let log = std::fs::read_to_string(root.episodic_jsonl()).unwrap();
+        assert!(log.contains(id.as_str()));
     }
 }

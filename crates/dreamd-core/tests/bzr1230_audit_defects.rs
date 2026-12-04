@@ -52,6 +52,7 @@ fn line(ev: &AgentLearning) -> String {
 async fn append(tx: &mpsc::Sender<MemoryCoordinatorMsg>, learning: AgentLearning) {
     let (response_tx, response_rx) = oneshot::channel();
     tx.send(MemoryCoordinatorMsg::AppendLearning {
+        evidence: dreamd_core::labels::AppendEvidence::in_process(),
         learning,
         client_dedup_key: None,
         response_tx,

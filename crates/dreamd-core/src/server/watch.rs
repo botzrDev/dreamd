@@ -1292,6 +1292,7 @@ mod tests {
         let (resp_tx, resp_rx) = oneshot::channel();
         client_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -1365,6 +1366,7 @@ mod tests {
         let (resp_tx, resp_rx) = oneshot::channel();
         client_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -1415,6 +1417,7 @@ mod tests {
         let (resp_tx, resp_rx) = oneshot::channel();
         client_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(),
                 client_dedup_key: None,
                 response_tx: resp_tx,

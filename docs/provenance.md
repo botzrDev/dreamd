@@ -11,7 +11,8 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | Edge records (`lesson_citation`, `index_doc`, `recurrence`) | Written (`dreamd-core::provenance`). `index_doc` edges are appended after every indexer commit: for a live batch, and for every log id a coverage pass covers (at open and on resync). One appender per process and project writes the file. It opens the file with `O_APPEND`, and a torn final line is cut when the project writer lock is taken. `lesson_citation` and `recurrence` edges come from the plan of a dream cycle that writes or keeps a `LESSONS.md`, or of a `dreamd forget`. The plan's redo WAL carries them, and its commit appends them after the renames, so a rolled-forward cycle appends the same edges. A `(kind, from, to)` triple already in the file is not appended twice: the appender reads the file's triples once, at its first append, and keeps them. The file does not exist until the first edge. |
 | `embedding` edge kind | Reserved. Nothing writes it, and the checker counts such a line as corrupt. |
 | Merkle root | Recomputed on demand by `dreamd doctor --provenance` and `dreamd forget --proof`. |
-| Stored roots (`provenance-root/1.1`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines; they are still read. |
+| Stored roots (`provenance-root/1.2`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines, and dreamd 1.4.5 to 1.5 wrote `provenance-root/1.1` lines with no label keys; both are still read. |
+| Label evidence (`label/1.0`) | Written, not yet released. One line per event in `labels.jsonl`, recorded when the event is written; see [Label evidence](#label-evidence). No label is computed for a lesson, shown in recall, or checked by `doctor` or `verify` yet (DMD-251, DMD-252). |
 | Removal records (`removal/1.0`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. |
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
 | Proof object (`provenance-proof/1.0`) | Written by `dreamd proof`: the event's audit path to a stored root, and a copy of that signed root line. See [Proof object](#proof-object). |
@@ -90,15 +91,16 @@ The implemented checker (`provenance::verify`) takes its leaves from well-formed
 `roots.jsonl` is the root history: append-only lines, one per stored root. A writer MUST NOT rewrite or reorder existing lines. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
 
 ```json
-{"schema_version":"provenance-root/1.1","at":"2026-11-28T16:50:00Z","ledger_lines":5,"ledger_bytes":612,"ledger_sha256":"<64 lowercase hex>","root":"<64 lowercase hex>","removals_lines":1,"removals_bytes":402,"removals_sha256":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
+{"schema_version":"provenance-root/1.2","at":"2026-11-28T16:50:00Z","ledger_lines":5,"ledger_bytes":612,"ledger_sha256":"<64 lowercase hex>","root":"<64 lowercase hex>","removals_lines":1,"removals_bytes":402,"removals_sha256":"<64 lowercase hex>","labels_lines":7,"labels_bytes":1630,"labels_sha256":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
 ```
 
-- `schema_version` is `provenance-root/1.1`. A writer MUST NOT write `provenance-root/1.0`, which dreamd before DMD-38 wrote: the same keys with no `signature`. A reader accepts both. A 1.0 line with a `signature`, or a line of either version with any other key, is corrupt.
+- `schema_version` is `provenance-root/1.2`. A writer MUST NOT write `provenance-root/1.1` (the 1.2 keys without the three `labels_` keys, written by dreamd 1.4.5 to 1.5) or `provenance-root/1.0` (the same with no `signature`, written before DMD-38). A reader accepts all three. A 1.1 line with a `labels_` key, a 1.0 line with a `signature`, `removals_` or `labels_` key, or a line of any version with any other key, is corrupt. A dreamd that writes 1.1 lines reads a 1.2 line as corrupt.
 - `at` is when the root was stored, RFC 3339 UTC to the second. A commit uses the cycle's clock; a recovery roll-forward uses the wall clock.
 - `ledger_bytes` and `ledger_lines` say how much of `ledger.jsonl` the line covers: its first `ledger_bytes` bytes, which end at a `\n` and hold `ledger_lines` complete lines. A torn final ledger line is never covered.
 - `ledger_sha256` is the SHA-256 of those bytes.
 - `root` is the Merkle root of those bytes, computed as above.
 - `removals_lines`, `removals_bytes` and `removals_sha256` cover `removals.jsonl` the same way: its first `removals_bytes` bytes, ending at a `\n`, holding `removals_lines` complete lines, and their SHA-256. A missing file is covered as 0 bytes. The three keys are written together; a 1.1 line stored before removal records has none of them and covers nothing there. A 1.0 line never has them.
+- `labels_lines`, `labels_bytes` and `labels_sha256` cover `labels.jsonl` ([Label evidence](#label-evidence)) the same way. Written together on every 1.2 line; a missing file is covered as 0 bytes. They are recorded and signed; `doctor --provenance` and `dreamd verify` do not check them yet (DMD-252).
 - `signature` is the provenance key's signature over the line without it ([Signatures](#signatures)). It is absent when the writer could not read or create the key: the line is stored anyway, a warning is logged, and the cycle or forget still commits.
 
 **When a root is stored.** Every commit of a dream cycle or `dreamd forget` (and a roll-forward of one after a crash) appends a line after it appends its ledger edges, whether or not it added any. Nothing is stored while the ledger is missing or empty, or when the last stored line already covers the same bytes, so a retried roll-forward stores one line. `index_doc` edges appended after the last stored root are covered by the next one.
@@ -151,6 +153,30 @@ A line of `roots.jsonl` that does not parse, or has another `schema_version`, is
 | `corrupt_removal` | The line is not a removal record. An unterminated final line is a torn write: `doctor` skips it, and the next writer to take the project lock cuts it. |
 
 A record that is deleted or edited after a root covering it was stored is reported on that root as `removals_shorter` or `removals_changed`.
+
+## Label evidence
+
+**Not yet released (DMD-250).** `labels.jsonl` holds one line per event, written right after the event's own line is durable, by the same process and under the same project writer lock. It records the evidence the daemon observed for that write. A trust label says which channel a memory came through. It does not say that the memory is true, safe or correct. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
+
+```json
+{"schema_version":"label/1.0","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","at":"2026-12-04T18:00:00Z","label":"local_unverified","rank":20,"channel":"unix_socket","project_token":"ok","claimed_harness":"claude-code","content_origin":"model","trust_cap":"local_unverified","peer_pid":4242}
+```
+
+- `schema_version` is `label/1.0`.
+- `event_id` is the event's id. `at` is when the line was written, RFC 3339 UTC to the second.
+- `label` and `rank` are the event's label: `unknown` 0, `legacy` 10, `local_unverified` 20, `registered_client` 30, `daemon` 40. Ranks are never renumbered. A reader that does not know a label name uses `rank`.
+- `channel` is what the daemon observed: `unix_socket` (the peer UID matched), `loopback_bearer` (off Unix, the bearer token matched), `in_process` (a process holding the writer lock wrote it, such as `dreamd mcp` with no daemon), `daemon` (dreamd's own code), or `migration`. The first three earn `local_unverified`, `daemon` earns `daemon`, and `migration` writes `legacy`. Nothing yet earns `registered_client`: that needs a per-client key (DMD-253).
+- `project_token` is `ok` when the request carried the project's token (DMD-131), else `not_checked`. It is kept and never raises a label: every harness in the project shares the token.
+- `claimed_harness` is the caller's `source_harness`, as sent. It is never checked and never raises a label.
+- `content_origin` (optional) is what the caller says the content is: `user`, `model`, `tool_output`, `web`, `file` or `unknown`. Kept, never ranked.
+- `trust_cap` (optional) is the caller's own cap. A caller MAY send `trust_cap` on `POST /api/v1/learn` or `append_node` to lower its label; it is always honoured and can never raise one. A name dreamd does not know reads as `unknown`.
+- `peer_pid` (optional) is the peer's process id where the socket reports one. Kept for forensics; it never raises a label.
+
+Nothing a caller sends raises a label: not `source_harness`, not an `x_trust` field, not a `label` in the body. `dreamd mcp --bind` (unauthenticated HTTP, feature builds only) caps every append it takes at `unknown`. **No write is ever refused because of a label.** An unknown `trust_cap` or `content_origin` is read as `unknown`, and a label line that cannot be written is a warning: the event is still written, and it has no label line.
+
+**Migration.** A store written before labels has events with no line. When a dreamd opens the store under the writer lock (the daemon or an in-process `dreamd mcp`), it gives each live event with no line one `legacy` line (`channel: migration`), if the event is older than the first event labelled when it was written. A later event with no line (its line failed, or a dreamd without labels wrote it) stays unlabelled; it will read as `unknown`. `dreamd labels migrate` runs the same pass by hand, and `--dry-run` counts and writes nothing. It is idempotent and resumable and writes only `labels.jsonl`: no committed file changes, and recall output is the same before and after.
+
+A lesson's label is not stored here or anywhere. It will be computed at recall as the lowest label among its live sources (DMD-251).
 
 ## Signatures
 

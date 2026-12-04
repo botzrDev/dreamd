@@ -119,6 +119,10 @@ pub struct AppendRequest {
     pub importance: Option<f64>,
     pub client_dedup_key: Option<String>,
     pub pinned: bool,
+    /// The caller's cap on the event's trust label (DMD-250). Only lowers it.
+    pub trust_cap: Option<String>,
+    /// Caller-asserted content origin, recorded and never ranked (DMD-250).
+    pub content_origin: Option<String>,
 }
 
 /// Recall and append behind one interface.
@@ -328,6 +332,10 @@ impl MemoryStore for InProcessStore {
         let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
         coordinator_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                // DMD-250: this process holds the writer lock and writes in
+                // process; the caller's fields can only lower the label.
+                evidence: crate::labels::AppendEvidence::in_process()
+                    .with_caller(req.trust_cap.as_deref(), req.content_origin.as_deref()),
                 learning,
                 client_dedup_key: req.client_dedup_key,
                 response_tx: resp_tx,
@@ -666,6 +674,8 @@ pub(crate) fn build_learn_request(
         source_harness: req.source_harness.clone(),
         content: req.content.clone(),
         client_dedup_key: req.client_dedup_key.clone(),
+        trust_cap: req.trust_cap.clone(),
+        content_origin: req.content_origin.clone(),
     })
     .map_err(|e| MemoryStoreError::internal(format!("serialize learning failed: {e}")))?;
 
@@ -850,6 +860,47 @@ pub type SharedMemoryStore = Arc<dyn MemoryStore>;
 mod tests {
     use super::*;
 
+    /// DMD-250: the caller's label fields go to the daemon in the body, and
+    /// an append without them sends the same body as before.
+    #[test]
+    fn learn_body_carries_label_fields_only_when_set() {
+        let mut req = AppendRequest {
+            content: "c".into(),
+            source_harness: "h".into(),
+            skill_action: "rust::x".into(),
+            pain: None,
+            importance: None,
+            client_dedup_key: None,
+            pinned: false,
+            trust_cap: None,
+            content_origin: None,
+        };
+        let body = |r: &AppendRequest| {
+            let built = build_learn_request(r, "/p").unwrap();
+            let bytes = futures_body(built);
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let plain = body(&req);
+        assert!(plain.get("trust_cap").is_none());
+        assert!(plain.get("content_origin").is_none());
+        req.trust_cap = Some("legacy".into());
+        req.content_origin = Some("web".into());
+        let labelled = body(&req);
+        assert_eq!(labelled["trust_cap"], "legacy");
+        assert_eq!(labelled["content_origin"], "web");
+    }
+
+    fn futures_body(req: hyper::Request<Full<Bytes>>) -> Vec<u8> {
+        use http_body_util::BodyExt;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(req.into_body().collect())
+            .unwrap()
+            .to_bytes()
+            .to_vec()
+    }
+
     /// Records what it was given and answers with canned values. No daemon,
     /// no index, no coordinator.
     struct StubStore {
@@ -906,6 +957,8 @@ mod tests {
             importance: None,
             client_dedup_key: Some("dedup-1".to_string()),
             pinned: false,
+            trust_cap: None,
+            content_origin: None,
         };
         let resp = store.append(req.clone()).await.expect("append");
         assert_eq!(resp.id, "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV");
@@ -938,6 +991,8 @@ mod tests {
             importance: None,
             client_dedup_key: None,
             pinned: false,
+            trust_cap: None,
+            content_origin: None,
         };
         assert_eq!(
             store.append(req.clone()).await.unwrap_err(),
@@ -1679,6 +1734,8 @@ mod tests {
             importance,
             client_dedup_key: None,
             pinned: false,
+            trust_cap: None,
+            content_origin: None,
         }
     }
 

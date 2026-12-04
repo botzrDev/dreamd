@@ -1107,6 +1107,7 @@ mod tests {
         let (resp_tx, resp_rx) = oneshot::channel();
         coord_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(make_event_id('0'), "rust.test", "routed"),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -1204,6 +1205,7 @@ mod tests {
         let (r1_tx, r1_rx) = oneshot::channel();
         coord_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(
                     make_event_id('0'),
                     "rust.test",
@@ -1221,6 +1223,7 @@ mod tests {
         let (r2_tx, r2_rx) = oneshot::channel();
         coord_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(
                     make_event_id('1'),
                     "rust.test",
@@ -1312,6 +1315,7 @@ mod tests {
         let (r1_tx, r1_rx) = oneshot::channel();
         coord_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(make_event_id('0'), "rust.test", "first"),
                 client_dedup_key: dedup.clone(),
                 response_tx: r1_tx,
@@ -1324,6 +1328,7 @@ mod tests {
         let (r2_tx, r2_rx) = oneshot::channel();
         coord_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(make_event_id('1'), "rust.test", "first"),
                 client_dedup_key: dedup,
                 response_tx: r2_tx,
@@ -1884,6 +1889,7 @@ mod tests {
         let (resp_tx, resp_rx) = oneshot::channel();
         coord_tx
             .send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: crate::labels::AppendEvidence::in_process(),
                 learning: sample_learning(make_event_id('0'), "rust.test", unique),
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -2185,6 +2191,7 @@ mod tests {
                 let (resp_tx, resp_rx) = oneshot::channel();
                 coord_tx
                     .send(MemoryCoordinatorMsg::AppendLearning {
+                        evidence: crate::labels::AppendEvidence::in_process(),
                         learning: sample_learning(make_event_id('0'), "rust.test", content),
                         client_dedup_key: None,
                         response_tx: resp_tx,
