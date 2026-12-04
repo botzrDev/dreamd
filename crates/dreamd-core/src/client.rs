@@ -144,20 +144,37 @@ pub async fn proxy_dream_cycle(
 ) -> Result<DreamProxyOutcome, DreamProxyError> {
     use crate::daemon_client::{deadline_for, preflight_version, send_one_within};
 
-    let mut builder = hyper::Request::builder()
-        .method(hyper::Method::POST)
-        .uri("/api/v1/dream")
-        .header(hyper::header::HOST, "localhost")
-        .header("x-agent-root", project_root.to_string_lossy().as_ref());
-    if no_llm {
-        builder = builder.header(NO_LLM_HEADER, NO_LLM_HEADER_VALUE);
-    }
-    if share_personal {
-        builder = builder.header(SHARE_PERSONAL_HEADER, SHARE_PERSONAL_HEADER_VALUE);
-    }
-    let req = builder
-        .body(Full::new(Bytes::new()))
-        .map_err(|e| DreamProxyError::Transport(format!("build request: {e}")))?;
+    // Built once per send: a refused token is sent once more (DMD-131).
+    let build = || -> Result<hyper::Request<Full<Bytes>>, DreamProxyError> {
+        let mut builder = hyper::Request::builder()
+            .method(hyper::Method::POST)
+            .uri("/api/v1/dream")
+            .header(hyper::header::HOST, "localhost")
+            .header("x-agent-root", project_root.to_string_lossy().as_ref());
+        if no_llm {
+            builder = builder.header(NO_LLM_HEADER, NO_LLM_HEADER_VALUE);
+        }
+        if share_personal {
+            builder = builder.header(SHARE_PERSONAL_HEADER, SHARE_PERSONAL_HEADER_VALUE);
+        }
+        let mut req = builder
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| DreamProxyError::Transport(format!("build request: {e}")))?;
+        // The project's token, when its store has one. A client never mints it.
+        crate::project_token::attach(&mut req, project_root).map_err(|e| {
+            DreamProxyError::Transport(format!(
+                "could not read this project's daemon token at {}: {e}",
+                crate::project_token::token_path(project_root).display()
+            ))
+        })?;
+        Ok(req)
+    };
+    let req = build()?;
+    let sent = req
+        .headers()
+        .get(crate::project_token::PROJECT_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
 
     if let Err(e) = preflight_version(sock_path).await {
         return proxy_transport_error(e);
@@ -167,11 +184,21 @@ pub async fn proxy_dream_cycle(
     {
         return Err(DreamProxyError::Transport(msg));
     }
-    let (status, body) = match send_one_within(sock_path, req, deadline_for(DREAM_PROXY_CALL)).await
+    let (mut status, mut body) =
+        match send_one_within(sock_path, req, deadline_for(DREAM_PROXY_CALL)).await {
+            Ok(pair) => pair,
+            Err(e) => return proxy_transport_error(e),
+        };
+    // The daemon minted the token on that request (DMD-131): send once more.
+    if status == hyper::StatusCode::FORBIDDEN
+        && crate::project_token::should_retry(&body, project_root, sent.as_deref())
     {
-        Ok(pair) => pair,
-        Err(e) => return proxy_transport_error(e),
-    };
+        (status, body) =
+            match send_one_within(sock_path, build()?, deadline_for(DREAM_PROXY_CALL)).await {
+                Ok(pair) => pair,
+                Err(e) => return proxy_transport_error(e),
+            };
+    }
     map_dream_status(status.as_u16(), &body)
 }
 

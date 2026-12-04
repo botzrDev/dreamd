@@ -160,8 +160,11 @@ fn get_preferences(socket: &Path, project: &Path) -> (Option<u16>, Duration) {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("set read timeout");
     let request = format!(
-        "GET /api/v1/preferences HTTP/1.1\r\nHost: localhost\r\nX-Agent-Root: {}\r\nConnection: close\r\n\r\n",
-        project.display()
+        "GET /api/v1/preferences HTTP/1.1\r\nHost: localhost\r\nX-Agent-Root: {}\r\nX-Dreamd-Project-Token: {}\r\nConnection: close\r\n\r\n",
+        project.display(),
+        dreamd_core::project_token::load_or_mint(project)
+            .expect("project token")
+            .as_hex()
     );
     stream.write_all(request.as_bytes()).expect("write request");
     let mut response = Vec::new();

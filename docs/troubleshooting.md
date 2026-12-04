@@ -366,6 +366,7 @@ None of these touches `registry.toml`, the socket, `dreamd.log` or `auth.json`. 
 tail .agent/episodic/AGENT_LEARNINGS.jsonl
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $(pwd)" \
+  -H "X-Dreamd-Project-Token: $(cat .agent/.dreamd/project_token)" \
   "http://localhost/api/v1/recall?q=known+phrase&k=10"
 ```
 

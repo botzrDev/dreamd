@@ -27,6 +27,7 @@
    curl --unix-socket ~/.agent/dreamd.sock \
      -X POST \
      -H "X-Agent-Root: $PROJECT" \
+     -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
      -H "Content-Type: application/json" \
      -d '{
        "schema_version": "1.0.0",

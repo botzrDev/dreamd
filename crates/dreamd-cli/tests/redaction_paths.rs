@@ -384,9 +384,12 @@ fn post_learn(socket: &Path, project: &Path, content: &str) -> (u16, String) {
     })
     .to_string();
     let request = format!(
-        "POST /api/v1/learn HTTP/1.1\r\nHost: localhost\r\nX-Agent-Root: {}\r\n\
+        "POST /api/v1/learn HTTP/1.1\r\nHost: localhost\r\nX-Agent-Root: {}\r\nX-Dreamd-Project-Token: {}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         project.display(),
+        dreamd_core::project_token::load_or_mint(project)
+            .expect("project token")
+            .as_hex(),
         body.len()
     );
     let mut stream = UnixStream::connect(socket).expect("connect daemon socket");

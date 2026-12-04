@@ -180,6 +180,13 @@ impl AgentRoot {
         self.dreamd_dir().join("agent.log")
     }
 
+    /// `<project>/.agent/.dreamd/project_token` — this project's daemon token
+    /// (DMD-131, [`crate::project_token`]). Gitignored with the rest of
+    /// `.dreamd/`, so it never travels with the repo.
+    pub fn project_token(&self) -> PathBuf {
+        self.dreamd_dir().join("project_token")
+    }
+
     /// `<project>/.agent/.dreamd/dream_in_progress.wal` — the dream cycle's
     /// redo WAL. Exists only between a cycle's commit point and the end of its
     /// apply; a writer that finds it when taking the project lock rolls the

@@ -370,9 +370,12 @@ impl Drop for Watch {
 /// returns the status and the body parsed as JSON.
 fn post_dream(project: &Project) -> (u16, serde_json::Value) {
     let request = format!(
-        "POST /api/v1/dream HTTP/1.1\r\nHost: localhost\r\nX-Agent-Root: {}\r\n\
+        "POST /api/v1/dream HTTP/1.1\r\nHost: localhost\r\nX-Agent-Root: {}\r\nX-Dreamd-Project-Token: {}\r\n\
          Content-Length: 0\r\nConnection: close\r\n\r\n",
-        project.root().display()
+        project.root().display(),
+        dreamd_core::project_token::load_or_mint(project.root())
+            .expect("project token")
+            .as_hex()
     );
     let mut stream = UnixStream::connect(&project.sock).expect("connect daemon socket");
     stream

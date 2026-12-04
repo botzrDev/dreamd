@@ -215,6 +215,12 @@ pub fn run(
     // is gated.
     register_project(daemon_home, &project_root)?;
 
+    // The new store's daemon token (DMD-131), so the first request finds it.
+    // Silent: init's stdout is byte-locked. A store that already existed gets
+    // its token from the daemon or a client on first use, so the branch above
+    // still writes no file.
+    dreamd_core::project_token::load_or_mint(&project_root)?;
+
     // .gitignore is an append-style side-effect that lives outside the rename
     // window.  Safe to retry on rerun.
     append_gitignore(&project_root.join(".gitignore"))?;

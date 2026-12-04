@@ -28,7 +28,7 @@ cd /tmp/xp/alpha && touch Cargo.toml && dreamd init            # registers alpha
 cd /tmp/xp/beta  && echo '{}' > package.json && dreamd init    # registers beta — separate JSONL
 ```
 
-With `dreamd watch` running from either project, the daemon routes per-project coordinators (WEG-272): a `POST /api/v1/learn` with `X-Agent-Root: /tmp/xp/beta` lands in beta's JSONL only, and a recall with `X-Agent-Root: /tmp/xp/alpha` does not return it. Request shapes are in [`docs/http-api.md`](../../docs/http-api.md).
+With `dreamd watch` running from either project, the daemon routes per-project coordinators (WEG-272): a `POST /api/v1/learn` with `X-Agent-Root: /tmp/xp/beta` lands in beta's JSONL only, and a recall with `X-Agent-Root: /tmp/xp/alpha` does not return it. Each request also carries its own project's token from `.agent/.dreamd/project_token`; a request for beta with alpha's token is refused with `403` (DMD-131). Request shapes are in [`docs/http-api.md`](../../docs/http-api.md).
 
 ## Compare stores
 

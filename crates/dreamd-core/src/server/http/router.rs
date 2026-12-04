@@ -287,8 +287,12 @@ pub(crate) const AGENT_ROOT_NOT_ABSOLUTE: &str =
 /// * `400` — header missing, not UTF-8, or empty or relative; each message
 ///   starts `X-Agent-Root` and states the rule, and a relative value is
 ///   quoted after it
+/// * `403` — path registered, but `X-Dreamd-Project-Token` is missing or is
+///   not the token in `<root>/.agent/.dreamd/project_token` (DMD-131). The
+///   daemon mints that file on the first request for a store that has none.
 /// * `404` — path not registered
-/// * `500` — registry read/parse failure
+/// * `500` — registry read/parse failure, or the token could not be read or
+///   minted
 pub async fn agent_root_middleware(
     axum::extract::State(state): axum::extract::State<AppState>,
     mut req: axum::extract::Request,
@@ -305,20 +309,71 @@ pub async fn agent_root_middleware(
         },
     };
 
+    // The presented project token (DMD-131). A value that is not visible
+    // ASCII is the same as none: it cannot be a token.
+    let presented: Option<String> = req
+        .headers()
+        .get(crate::project_token::PROJECT_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
     let cache = std::sync::Arc::clone(&state.registry);
-    let resolved =
-        tokio::task::spawn_blocking(move || cache.resolve(std::path::Path::new(&agent_root_str)))
-            .await;
+    let resolved = tokio::task::spawn_blocking(move || {
+        let entry = cache.resolve(std::path::Path::new(&agent_root_str))?;
+        let Some(entry) = entry else {
+            return Ok(ProjectGate::NotRegistered);
+        };
+        let root = std::path::Path::new(&entry.root);
+        // A registered root with no `.agent/` holds no memory to guard and no
+        // place for a token. The request goes on, and the handler answers it
+        // as before (a store that is not there).
+        if !crate::layout::AgentRoot::new(root).agent_dir().is_dir() {
+            return Ok(ProjectGate::Admitted(entry));
+        }
+        // Mints into the store when it has no token yet, so the next request
+        // from a caller that can read the store gets in.
+        let token = match crate::project_token::load_or_mint(root) {
+            Ok(token) => token,
+            Err(e) => return Ok(ProjectGate::TokenUnavailable(e.to_string())),
+        };
+        let admitted = presented.as_deref().is_some_and(|p| token.matches_hex(p));
+        Ok::<_, std::io::Error>(if admitted {
+            ProjectGate::Admitted(entry)
+        } else {
+            ProjectGate::Refused(crate::project_token::refused_message(root))
+        })
+    })
+    .await;
 
     match resolved {
-        Ok(Ok(Some(entry))) => {
+        Ok(Ok(ProjectGate::Admitted(entry))) => {
             req.extensions_mut().insert(entry);
             next.run(req).await
         }
-        Ok(Ok(None)) => error_404("agent root not registered"),
+        Ok(Ok(ProjectGate::NotRegistered)) => error_404("agent root not registered"),
+        Ok(Ok(ProjectGate::Refused(msg))) => {
+            // Never the presented value, never the token.
+            tracing::warn!("project token missing or wrong -- 403");
+            error_403(&msg)
+        }
+        Ok(Ok(ProjectGate::TokenUnavailable(e))) => {
+            error_500(&format!("project token unavailable: {e}"))
+        }
         // A panicked or canceled lookup is the same failure as a bad read.
         Ok(Err(_)) | Err(_) => error_500("registry read failed"),
     }
+}
+
+/// What [`agent_root_middleware`] decided for a request's project.
+enum ProjectGate {
+    /// Registered, and the request carried the project's token.
+    Admitted(crate::registry::ProjectEntry),
+    /// The root is not in the registry: `404`.
+    NotRegistered,
+    /// Registered, but the token is missing or wrong: `403` with this text.
+    Refused(String),
+    /// The token could not be read or minted: `500`.
+    TokenUnavailable(String),
 }
 
 /// Enforce daemon-owner-only access via peer UID from `SO_PEERCRED`.
@@ -407,8 +462,9 @@ fn bearer_credential(raw: &str) -> Option<&str> {
 ///   `{"token":"<64 hex>"}`; or the presented credential does not match.
 ///
 /// **401, never 403.** Every branch above returns the same status and the same
-/// `BEARER_UNAUTHORIZED` body. `403` is the peer-UID verdict, stays
-/// `#[cfg(unix)]`, and means something this layer can never conclude.
+/// `BEARER_UNAUTHORIZED` body. `403` is the peer-UID verdict on Unix and the
+/// project-token verdict of `agent_root_middleware` (DMD-131), and this layer
+/// concludes neither.
 ///
 /// The `warn!` on each rejection carries a *reason category* and nothing else
 /// — never the presented credential, never the file's contents, never the
@@ -500,8 +556,8 @@ pub async fn bearer_auth_middleware(
     next.run(req).await
 }
 
-/// `403 Forbidden` with an `{"error": msg}` body: the peer-UID verdict.
-#[cfg(unix)]
+/// `403 Forbidden` with an `{"error": msg}` body: the peer-UID verdict on
+/// Unix, and the project-token verdict (DMD-131) on every target.
 pub(crate) fn error_403(msg: &str) -> axum::response::Response {
     (
         StatusCode::FORBIDDEN,

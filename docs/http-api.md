@@ -2,7 +2,7 @@
 
 dreamd exposes a small REST API. The transport depends on the platform. On Unix it is a **Unix domain socket**, one per user, at `~/.agent/dreamd.sock` unless `DREAMD_SOCK` names another absolute path; `dreamd watch` and every client resolve it the same way. There is no TCP listener. On Windows there is no peer credential to read off a socket, so `dreamd watch` listens on **loopback TCP** instead — `127.0.0.1` on an OS-chosen ephemeral port, published in `~/.agent/server.json` (AILAB-192). Loopback by default: `dreamd watch --insecure` (with `--bind`) is the only way to listen beyond localhost, it exists only on the TCP listener, and `server.json` still names a loopback host (AILAB-197).
 
-All routes live under `/api/v1`. Every request requires an `X-Agent-Root` header. Authentication is whatever the transport can prove: on Unix the daemon enforces **peer UID matching** via `SO_PEERCRED` / `getpeereid` — only the user who started the daemon may connect — and on Windows it enforces an `Authorization: Bearer` token read from `~/.agent/auth.json`. The two are mutually exclusive; neither platform mounts both.
+All routes live under `/api/v1`. Every request requires an `X-Agent-Root` header and that project's `X-Dreamd-Project-Token` (see [Project tokens](#project-tokens)). Authentication is whatever the transport can prove: on Unix the daemon enforces **peer UID matching** via `SO_PEERCRED` / `getpeereid` — only the user who started the daemon may connect — and on Windows it enforces an `Authorization: Bearer` token read from `~/.agent/auth.json`. The two are mutually exclusive; neither platform mounts both.
 
 **Canonical source:** `crates/dreamd-core/src/server/http/` (`router.rs`, `handlers/`)
 
@@ -45,6 +45,7 @@ PROJECT=/home/you/your-project
 
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   "http://localhost/api/v1/recall?q=axum&k=5"
 ```
 
@@ -57,8 +58,9 @@ The project path must be registered in `~/.agent/registry.toml` (done automatica
 $srv  = Get-Content $env:USERPROFILE\.agent\server.json | ConvertFrom-Json
 $tok  = (Get-Content $env:USERPROFILE\.agent\auth.json | ConvertFrom-Json).token
 $proj = "C:\Users\you\your-project"
+$ptok = (Get-Content "$proj\.agent\.dreamd\project_token").Trim()
 
-curl.exe -H "X-Agent-Root: $proj" -H "Authorization: Bearer $tok" `
+curl.exe -H "X-Agent-Root: $proj" -H "X-Dreamd-Project-Token: $ptok" -H "Authorization: Bearer $tok" `
   "http://$($srv.host):$($srv.port)/api/v1/recall?q=axum&k=5"
 ```
 
@@ -118,8 +120,10 @@ Validates `X-Agent-Root` and resolves the project via `~/.agent/registry.toml`.
 | Header bytes not UTF-8 | `400 Bad Request` | `{"error":"X-Agent-Root is not UTF-8: send the absolute path of the folder that holds .agent/"}` |
 | Header empty or a relative path. Nothing is resolved against the daemon's working directory | `400 Bad Request` | `{"error":"X-Agent-Root must be the absolute path of the folder that holds .agent/; got \".\""}`, ending in the value sent |
 | Path not in registry | `404 Not Found` | `{"error":"agent root not registered"}`. A clone or a worktree is a new path: run `dreamd init` in that folder once, and the next request goes through with no restart |
+| Path registered, `X-Dreamd-Project-Token` missing or not that project's token | `403 Forbidden` | `{"error":"X-Dreamd-Project-Token missing or wrong: send the token stored in <root>/.agent/.dreamd/project_token …"}`. The body names the file, never a token |
 | Registry read/parse failure | `500 Internal Server Error` | `{"error":"registry read failed"}` |
-| Registered project found | Pass through | Injects `ProjectEntry` into request extensions |
+| The project's token could not be read or written | `500 Internal Server Error` | `{"error":"project token unavailable: …"}` |
+| Registered project found, token matches | Pass through | Injects `ProjectEntry` into request extensions |
 
 **Header:** `X-Agent-Root: /absolute/path/to/project`
 
@@ -128,6 +132,17 @@ Value is the **project root** (parent of `.agent/`), not the `.agent/` directory
 HTTP removes trailing spaces and tabs from a header value, so a project path that ends in one reaches the daemon without it, as another folder's path. dreamd's own clients (`dreamd mcp` in daemon mode, `dreamd setup`'s first lesson and the `dreamd dream` proxy) refuse such a root in daemon mode before they send anything that carries the header. A curl or script caller must not send one: the daemon cannot tell it from the path without the space or tab.
 
 The value is the path's UTF-8 text sent as raw bytes, with no percent-encoding, so `-H "X-Agent-Root: $PWD"` works for any UTF-8 path, accented letters included. A path that is not valid UTF-8 is not supported.
+
+### Project tokens
+
+Each project has its own token (DMD-131): 64 hex characters in `<root>/.agent/.dreamd/project_token`. Every request that names a project in `X-Agent-Root` must send that project's token as `X-Dreamd-Project-Token`. A request for a registered project without it, or with another project's token, is `403` and reaches no handler.
+
+- **Where it comes from.** `dreamd init` writes it into a new store. For a store that has none (one an earlier version made, or after `git clean -fdX` removed `.agent/.dreamd/`), the daemon writes one on the first request for it and refuses that request. dreamd's own clients (`dreamd mcp`, the `dreamd dream` proxy) read the file before every call and never write it. When the daemon refuses a call because it has just written the token, they read it and send the call once more, so that refusal never reaches you. A `403` runs no handler, so an append sent again is not stored twice.
+- **Where it lives.** Only in the project's store. `.agent/.dreamd/` is gitignored by `dreamd init`, so the token never travels with the repo. It is not in `~/.agent/registry.toml` and not in any harness config: a client finds its project, then reads that project's token. On Unix the file is `0600`.
+- **Changing it.** Delete the file. The next request for the project writes a new one, and the old token stops working at once: the daemon reads the file on every request.
+- **curl.** Add `-H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")"`, as the examples on this page do.
+
+It scopes a caller to the projects whose stores it can read. It does not stop a process that runs as you and can read every project's files: that process can read the memory files directly. See [SECURITY.md](../SECURITY.md#same-user-cross-project-surface).
 
 ---
 
@@ -142,6 +157,7 @@ Append one episodic learning. The coordinator mints the event ID, stamps `schema
 | Header | Required | Description |
 |---|---|---|
 | `X-Agent-Root` | Yes | Absolute project root path (see middleware) |
+| `X-Dreamd-Project-Token` | Yes | The project's token, from `<root>/.agent/.dreamd/project_token` (see [Project tokens](#project-tokens)) |
 | `Content-Type` | Yes | `application/json` |
 | `X-Client-Dedup-Key` | No | Retry key, read when the body has no `client_dedup_key` (see [Idempotency](#idempotency-x-client-dedup-key)) |
 
@@ -190,6 +206,7 @@ PROJECT=/home/you/your-project
 curl --unix-socket ~/.agent/dreamd.sock \
   -X POST \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   -H "Content-Type: application/json" \
   -H "X-Client-Dedup-Key: axum_unwrap_in_handler" \
   -d '{
@@ -221,6 +238,7 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 | Header | Required | Description |
 |---|---|---|
 | `X-Agent-Root` | Yes | Absolute project root path |
+| `X-Dreamd-Project-Token` | Yes | The project's token, from `<root>/.agent/.dreamd/project_token` (see [Project tokens](#project-tokens)) |
 
 #### Query parameters
 
@@ -325,6 +343,7 @@ All of these use the `{"error":"…"}` envelope, except hyper's 414, which has a
 ```bash
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   "http://localhost/api/v1/recall?q=route+handlers&k=3"
 ```
 
@@ -333,6 +352,7 @@ The same call with citations, and with one event left out of the ranking:
 ```bash
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   --get \
   --data-urlencode "q=route handlers" \
   --data-urlencode "k=3" \
@@ -356,6 +376,7 @@ Report whether the index has caught up to the log for the resolved project. The 
 | Header | Required |
 |---|---|
 | `X-Agent-Root` | Yes |
+| `X-Dreamd-Project-Token` | Yes |
 
 #### Response (`200`)
 
@@ -386,6 +407,7 @@ On Windows health compares the JSONL tail with `index_progress.json` on disk (se
 ```bash
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   http://localhost/api/v1/health
 ```
 
@@ -402,6 +424,7 @@ On Windows the route runs the same cycle. The daemon is loopback TCP with a bear
 | Header | Required | Effect |
 |---|---|---|
 | `X-Agent-Root` | Yes | Canonical project root, as registered in `registry.toml`. |
+| `X-Dreamd-Project-Token` | Yes | The project's token, from `<root>/.agent/.dreamd/project_token` (see [Project tokens](#project-tokens)) |
 | `x-dreamd-no-llm` | No | Exactly `1` forces the deterministic lesson body even when credentials exist (AILAB-204). Absent, or any other value, allows the LLM path. |
 | `x-dreamd-share-personal` | No | Exactly `1` is per-call consent to include `.agent/personal/` in the composition prompt, capped at 16 KiB (AILAB-199). Absent, or any other value, excludes the personal layer — which is the default. Ignored under `x-dreamd-no-llm: 1`, where no request is made to consent to. |
 
@@ -446,6 +469,7 @@ The key is absent when the autobiography phase did not run or failed (a failure 
 curl --unix-socket ~/.agent/dreamd.sock \
   -X POST \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   http://localhost/api/v1/dream
 ```
 
@@ -460,6 +484,7 @@ Returns the contents of `.agent/personal/PREFERENCES.md` for the resolved projec
 | Header | Required |
 |---|---|
 | `X-Agent-Root` | Yes |
+| `X-Dreamd-Project-Token` | Yes |
 
 #### Response (`200 OK`)
 
@@ -503,6 +528,7 @@ The body is valid UTF-8 of at most **16 KiB** (16,384 bytes), cut at a character
 ```bash
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   http://localhost/api/v1/preferences
 ```
 
@@ -517,6 +543,7 @@ Salience distribution over every episodic document in the project index: total, 
 | Header | Required |
 |---|---|
 | `X-Agent-Root` | Yes |
+| `X-Dreamd-Project-Token` | Yes |
 
 #### Response (`200 OK`)
 
@@ -560,6 +587,7 @@ Salience distribution over every episodic document in the project index: total, 
 ```bash
 curl --unix-socket ~/.agent/dreamd.sock \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   http://localhost/api/v1/observability/salience
 ```
 
@@ -578,6 +606,7 @@ The handler does not run a migration, call the CLI migrator, or write `.bak` fil
 | Header | Required |
 |---|---|
 | `X-Agent-Root` | Yes |
+| `X-Dreamd-Project-Token` | Yes |
 
 #### Response (`501 Not Implemented`)
 
@@ -595,6 +624,7 @@ Operators who need a migration use `dreamd migrate`; see [migrate.md](./migrate.
 curl --unix-socket ~/.agent/dreamd.sock \
   -X POST \
   -H "X-Agent-Root: $PROJECT" \
+  -H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")" \
   http://localhost/api/v1/migrate
 ```
 

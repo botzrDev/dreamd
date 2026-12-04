@@ -70,7 +70,19 @@ The daemon enforces:
 
 ### Same-user-cross-project surface
 
-Routing uses the `X-Agent-Root` header (project root path). With a per-user UDS, any process running as the user can target any registered project. Peer-credential auth verifies **same user**, not same project. If code runs as the user, it can already read project files directly. This has been the routing model since v0.1 and is unchanged in 1.0.0. A later release may add per-project tokens or per-project sockets; nothing is scheduled.
+Routing uses the `X-Agent-Root` header (project root path). Peer-credential auth (Unix) and the bearer token (Windows) verify **same user**, not same project. Since DMD-131, every request that names a project must also carry that project's token in `X-Dreamd-Project-Token`. A request for a registered project without its token, or with another project's token, is refused with `403` before any handler runs, and the refusal names the token file, never a token.
+
+**Design decision (DMD-131): per-project tokens, not per-project sockets.**
+
+- Tokens work the same on both transports. Unix keeps one `0600` socket with the peer-UID check, and Windows keeps its loopback port with the bearer token; the project token is checked inside either. Per-project sockets would need one listener per project on Unix, would run into the socket path length limit for deep project paths, and have no counterpart on the Windows TCP transport.
+- **Where the token lives.** `<project>/.agent/.dreamd/project_token`: 32 random bytes from the OS, as 64 hex characters, `0600` on Unix. `.agent/.dreamd/` is gitignored by `dreamd init`, so the token is not committed with the memory. The file is the only record: the daemon reads it on every request, and it is not copied into `~/.agent/registry.toml`.
+- **How harness configs get it.** They do not. No token goes in `.mcp.json`, `~/.claude.json` or any other harness config. `dreamd mcp` finds its project as before, then reads that project's token from the store before each call to the daemon. The `dreamd dream` proxy does the same. A curl or script caller reads the file (see [docs/http-api.md](docs/http-api.md#project-tokens)).
+- **Who mints it.** `dreamd init` writes it for a new store. A store with no token (made by an earlier version, or after `git clean -fdX`) gets one from the daemon on its first request, which is refused. Minting writes into that project's own store, so it hands nothing to the caller that asked. dreamd's own clients never write the token: after that refusal they read the new file and send the call once more.
+- **Rotation.** Delete the file; the next request writes a new one and the old token stops working at once.
+
+**What this covers.** A caller reaches a project's memory through the daemon only if it can read that project's store. An agent confined to its own project folder, for example by a harness filesystem sandbox, can recall and append only its own project's memory, even though the daemon socket serves every project of the user.
+
+**What this does not cover.** A process that runs as the user without such a limit can read every project's token, and every project's memory files directly, so the token adds nothing against it. Whether a path is registered is still visible: an unregistered path is `404` before the token is checked. Cross-repo governance (one caller allowed into several projects by policy) is not built; it stays deferred.
 
 ## Lesson-injection surface
 
