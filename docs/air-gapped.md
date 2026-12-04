@@ -7,8 +7,8 @@ install them on the offline host. Nothing on the offline host reaches the
 internet, and the agent that uses dreamd can run on any model, because dreamd
 only stores and ranks what the agent writes.
 
-The steps are for the 1.4.6 release. Replace `v1.4.6` with the tag you install.
-The same steps work for 1.5.0 and later; see [Upgrade an offline host](#upgrade-an-offline-host)
+The steps are for the 1.5.0 release. Replace `v1.5.0` with the tag you install.
+Coming from 1.4.x, see [Upgrade an offline host](#upgrade-an-offline-host)
 for what changes in 1.5.0.
 
 ## What was tested
@@ -30,7 +30,7 @@ The smoke test runs the whole record loop: `init`, an MCP stdio session
 `dreamd watch` on its socket, a dream cycle through the daemon, `recall`,
 `doctor --provenance`, `proof`, `forget --proof`, and `verify` with the owner's
 key pinned. On a build that has `dreamd audit export` it also writes and
-verifies an audit bundle. The release binary passed it with v1.4.6.
+verifies an audit bundle. The release binary passed it with v1.5.0.
 
 Not tested: macOS and Windows offline (the steps are the same, but CI cuts
 the network only on Linux), a real IDE harness reading the MCP config below
@@ -70,7 +70,7 @@ signed provenance bundle from the
 [release page](https://github.com/botzrDev/dreamd/releases), or with `gh`:
 
 ```bash
-TAG=v1.4.6
+TAG=v1.5.0
 gh release download "$TAG" -R botzrDev/dreamd \
   -p linux-x86_64.tar.gz -p checksums.txt -p "dreamd-$TAG-provenance.sigstore.json"
 ```
@@ -86,8 +86,8 @@ grep ' dist/linux-x86_64.tar.gz/linux-x86_64.tar.gz$' checksums.txt
 sha256sum linux-x86_64.tar.gz      # macOS: shasum -a 256 linux-x86_64.tar.gz
 ```
 
-The two hashes must match. For v1.4.6, `linux-x86_64.tar.gz` is
-`430ddbb53f44d80a97ccd72f5e34e163b533c6d23500cdee0c2799566b023f14`.
+The two hashes must match. For v1.5.0, `linux-x86_64.tar.gz` is
+`a7df2525a832296a21f5763534a351c40a6890bd7fd038f52662df6a923f2d19`.
 
 Check the signed build provenance, which shows the tarball was built by this
 repository's release workflow from the tagged commit:
@@ -117,7 +117,7 @@ the `gh` CLI, it can check the signature with no network:
 
 ```bash
 gh attestation verify linux-x86_64.tar.gz --repo botzrDev/dreamd \
-  --bundle dreamd-v1.4.6-provenance.sigstore.json \
+  --bundle dreamd-v1.5.0-provenance.sigstore.json \
   --custom-trusted-root trusted_root.jsonl
 ```
 
@@ -130,7 +130,7 @@ dreamd --version
 ```
 
 `dreamd --version` prints one line, for example
-`dreamd 1.4.6 (64e7072 build:2026-11-30 target:x86_64-unknown-linux-musl schema:1.0 vectors:off)`.
+`dreamd 1.5.0 (542f712 build:2026-12-03 target:x86_64-unknown-linux-musl schema:1.0 vectors:off)`.
 The binary is installed system-wide, but everything it writes is per user
 (`~/.agent/`) and per project (`<project>/.agent/`). Run it as the user who
 runs the agents, never as root.
@@ -224,12 +224,12 @@ If a key is set by mistake on a host with no network, the cycle tries the
 model three times, fails to connect, logs a warning, and writes the
 deterministic lesson. It does not fail the cycle. Both behaviors were checked
 with v1.4.5 under `unshare --net`, and the model client is unchanged in
-1.4.6.
+1.5.0.
 
-**Self-hosted models: not supported in 1.4.6.** `provider = "openai"` with
+**Self-hosted models: not supported in 1.5.0.** `provider = "openai"` with
 `endpoint = "http://<host>/v1/"` sends the request to an OpenAI-compatible
 server on your network, but the cycle calls a model only when it knows the
-model's price, and 1.4.6 knows two: `claude-haiku-4-5` and `gpt-4o-mini`. Any
+model's price, and 1.5.0 knows two: `claude-haiku-4-5` and `gpt-4o-mini`. Any
 other model name is treated as over the cap and gets the deterministic lesson,
 with the warning `no published rate for this model`. The model client
 also follows `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, so when the
@@ -269,7 +269,7 @@ with `dreamd verify --bundle <dir>`. It is new in 1.4.6.
 4. Start the daemon again (`dreamd watch` or `dreamd service restart`) and
    reload the harness.
 
-The store format did not change between 1.4.1 and 1.4.6, so no migration is
+The store format did not change between 1.4.1 and 1.5.0, so no migration is
 needed. From 1.5.0, a plain `dreamd setup` writes the per-user configs that run
 `npx -y dreamd-mcp`, so keep the hand-written configs from step 5 on an
 offline host. Read the [CHANGELOG](../CHANGELOG.md) section of each version you skip.
@@ -282,7 +282,7 @@ For a site that builds everything itself:
    dependency:
 
    ```bash
-   git clone --branch v1.4.6 https://github.com/botzrDev/dreamd && cd dreamd
+   git clone --branch v1.5.0 https://github.com/botzrDev/dreamd && cd dreamd
    mkdir -p .cargo
    cargo vendor --locked vendor > .cargo/config.toml
    ```

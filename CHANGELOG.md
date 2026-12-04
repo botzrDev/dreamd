@@ -6,6 +6,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- **The air-gapped guide now uses the 1.5.0 release.** [docs/air-gapped.md](docs/air-gapped.md) names the v1.5.0 tag, its `linux-x86_64.tar.gz` checksum, provenance bundle and version line. The offline smoke test passed with the 1.5.0 Linux binary under `unshare --net`.
+
 ## [1.5.0] - 2026-12-03
 
 Install once per user, and forget that reaches further. `dreamd setup` now wires Claude Code and Cursor once for your user account (`~/.claude.json`, `~/.cursor/mcp.json`, `~/.claude/CLAUDE.md`) instead of in each project, so one run serves every folder with a `.agent/` store and a `git clean -fd` in a repo can no longer disconnect it; `--scope project` keeps the old project files for teams that commit them. `dreamd forget` now also reports the commit messages, the git reflog, the daemon log and the files under `.agent/` that keep part of a forgotten memory, and its printed `git filter-repo` command now rewrites those commit messages too and says what else it changes. `dreamd doctor --provenance` passes after a forget, and two autosnaps in the same second no longer overwrite each other. The whole test suite passes on Windows. Recall is still BM25 × salience. The record schema (`1.0.0`), the index schema (`index/1.3`) and the forget receipt (`forget-receipt/1.2`) are unchanged, so no store migration or index rebuild is needed.
