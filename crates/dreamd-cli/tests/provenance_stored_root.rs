@@ -163,7 +163,7 @@ fn a_dream_cycle_stores_the_root_and_doctor_agrees() {
     let roots = std::fs::read_to_string(roots_path(&env)).expect("the cycle stores a root");
     assert_eq!(roots.lines().count(), 1, "one stored root: {roots}");
     let stored: serde_json::Value = serde_json::from_str(roots.trim_end()).expect("JSON");
-    assert_eq!(stored["schema_version"], "provenance-root/1.1");
+    assert_eq!(stored["schema_version"], "provenance-root/1.2");
     // DMD-38: signed by the key the cycle created in the test's home.
     let key: serde_json::Value = serde_json::from_slice(
         &std::fs::read(env.home.path().join(".agent/provenance_key.json")).expect("key"),

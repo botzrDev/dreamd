@@ -73,8 +73,15 @@ use crate::writer_lock::{StoreGuard, StoreReplaced};
 pub const PROVENANCE_SCHEMA_VERSION: &str = "provenance/1.0";
 
 /// The `schema_version` of a stored root line in [`ROOTS_FILE_NAME`] that
-/// this writer appends: the 1.0 keys, then an optional `signature` (DMD-38).
-pub const ROOT_SCHEMA_VERSION: &str = "provenance-root/1.1";
+/// this writer appends: the 1.1 keys plus `labels_lines`, `labels_bytes` and
+/// `labels_sha256` over `labels.jsonl` (DMD-250), then an optional
+/// `signature`.
+pub const ROOT_SCHEMA_VERSION: &str = "provenance-root/1.2";
+
+/// The stored root line dreamd 1.4.5 to 1.5 appended: the 1.0 keys, the
+/// optional removal keys, then an optional `signature` (DMD-38). Still read
+/// and checked; never written.
+pub const ROOT_SCHEMA_VERSION_1_1: &str = "provenance-root/1.1";
 
 /// The unsigned stored root line that dreamd before DMD-38 appended. Still
 /// read and checked; never written.
@@ -224,6 +231,7 @@ impl Ledger {
             path.clone(),
             path.with_file_name(ROOTS_FILE_NAME),
             path.with_file_name(REMOVALS_FILE_NAME),
+            path.with_file_name(crate::labels::LABELS_FILE_NAME),
         ] {
             if let Err(e) = cut_torn_tail(&file) {
                 tracing::warn!(
@@ -367,6 +375,13 @@ impl Ledger {
         Ok(())
     }
 
+    /// The trust label evidence beside the ledger (DMD-250).
+    pub fn labels_path(&self) -> PathBuf {
+        self.inner
+            .path
+            .with_file_name(crate::labels::LABELS_FILE_NAME)
+    }
+
     /// Store the ledger's current root (DMD-125): append one line to
     /// `roots.jsonl` with the ledger's byte length, line count, SHA-256 of
     /// those bytes and the Merkle root over them. `now_sec` stamps `at`.
@@ -403,6 +418,12 @@ impl Ledger {
             .iter()
             .rposition(|b| *b == b'\n')
             .map_or(0, |i| i + 1)];
+        // DMD-250: the label lines, complete lines only, as for removals.
+        let labels = read_or_empty(&self.labels_path())?;
+        let labels = &labels[..labels
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1)];
         let line = StoredRootLine {
             schema_version: ROOT_SCHEMA_VERSION.to_owned(),
             at: rfc3339(now_sec),
@@ -413,6 +434,9 @@ impl Ledger {
             removals_lines: Some(removals.iter().filter(|b| **b == b'\n').count() as u64),
             removals_bytes: Some(removals.len() as u64),
             removals_sha256: Some(to_hex(&Sha256::digest(removals))),
+            labels_lines: Some(labels.iter().filter(|b| **b == b'\n').count() as u64),
+            labels_bytes: Some(labels.len() as u64),
+            labels_sha256: Some(to_hex(&Sha256::digest(labels))),
             signature: None,
         };
 
@@ -432,6 +456,8 @@ impl Ledger {
                 && l.ledger_sha256 == line.ledger_sha256
                 && (l.removals_sha256 == line.removals_sha256
                     || (l.removals_sha256.is_none() && removals.is_empty()))
+                && (l.labels_sha256 == line.labels_sha256
+                    || (l.labels_sha256.is_none() && labels.is_empty()))
         }) {
             return Ok(());
         }
@@ -494,7 +520,7 @@ impl Ledger {
 }
 
 /// Truncate `path` to just after its last `\n` when it does not end in one.
-fn cut_torn_tail(path: &Path) -> io::Result<()> {
+pub(crate) fn cut_torn_tail(path: &Path) -> io::Result<()> {
     let mut file = match OpenOptions::new().read(true).write(true).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -789,8 +815,18 @@ pub struct StoredRootLine {
     /// SHA-256 of those bytes, 64 lowercase hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removals_sha256: Option<String>,
+    /// Complete lines of `labels.jsonl` covered (DMD-250). Present on a 1.2
+    /// line only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels_lines: Option<u64>,
+    /// Bytes of `labels.jsonl` covered, from the start of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels_bytes: Option<u64>,
+    /// SHA-256 of those bytes, 64 lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels_sha256: Option<String>,
     /// The provenance key's signature over [`Self::signed_bytes`] (DMD-38).
-    /// Absent on a 1.0 line, and on a 1.1 line stored without the key.
+    /// Absent on a 1.0 line, and on a 1.1 or 1.2 line stored without the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Signature>,
 }
@@ -961,11 +997,16 @@ pub(crate) fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Is `line` a stored root this version reads: a 1.1 line, or a 1.0 line
-/// with neither a signature nor removal keys?
+/// Is `line` a stored root this version reads: a 1.2 line, a 1.1 line with
+/// no label keys, or a 1.0 line with neither a signature nor removal or
+/// label keys?
 pub(crate) fn is_readable_root(line: &StoredRootLine) -> bool {
+    let no_labels =
+        line.labels_lines.is_none() && line.labels_bytes.is_none() && line.labels_sha256.is_none();
     line.schema_version == ROOT_SCHEMA_VERSION
+        || (line.schema_version == ROOT_SCHEMA_VERSION_1_1 && no_labels)
         || (line.schema_version == ROOT_SCHEMA_VERSION_1_0
+            && no_labels
             && line.signature.is_none()
             && line.removals_sha256.is_none())
 }
@@ -1757,12 +1798,14 @@ mod tests {
         let (_dir, root, _ledger) = store_with_one_root();
         let ledger_bytes = fs::read(root.provenance_ledger()).unwrap();
         let expected = format!(
-            "{{\"schema_version\":\"provenance-root/1.1\",\"at\":\"2025-07-03T00:00:00Z\",\
+            "{{\"schema_version\":\"provenance-root/1.2\",\"at\":\"2025-07-03T00:00:00Z\",\
              \"ledger_lines\":2,\"ledger_bytes\":{},\"ledger_sha256\":\"{}\",\"root\":\"{}\",\
-             \"removals_lines\":0,\"removals_bytes\":0,\"removals_sha256\":\"{}\"}}\n",
+             \"removals_lines\":0,\"removals_bytes\":0,\"removals_sha256\":\"{}\",\
+             \"labels_lines\":0,\"labels_bytes\":0,\"labels_sha256\":\"{}\"}}\n",
             ledger_bytes.len(),
             hex(&sha256(&ledger_bytes)),
             verify(&root).unwrap().root,
+            hex(&sha256(b"")),
             hex(&sha256(b"")),
         );
         assert_eq!(
@@ -1950,10 +1993,10 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_root_line_is_1_1_with_a_signature_last() {
+    fn a_signed_root_line_is_1_2_with_a_signature_last() {
         let (dir, root, _ledger) = signed_store();
         let text = fs::read_to_string(root.provenance_roots()).unwrap();
-        assert!(text.starts_with("{\"schema_version\":\"provenance-root/1.1\""));
+        assert!(text.starts_with("{\"schema_version\":\"provenance-root/1.2\""));
         let sig_at = text
             .find(",\"signature\":{\"alg\":\"ed25519\",\"public_key\":\"")
             .unwrap();
@@ -2025,6 +2068,9 @@ mod tests {
         old.removals_lines = None;
         old.removals_bytes = None;
         old.removals_sha256 = None;
+        old.labels_lines = None;
+        old.labels_bytes = None;
+        old.labels_sha256 = None;
         fs::write(
             root.provenance_roots(),
             serde_json::to_string(&old).unwrap() + "\n",
@@ -2174,5 +2220,66 @@ mod tests {
         fs::write(&path, &torn).unwrap();
         let _again = Ledger::open(root.provenance_ledger());
         assert_eq!(fs::read(&path).unwrap(), clean);
+    }
+
+    // ---- label lines under the stored root (DMD-250) ----
+
+    #[test]
+    fn a_1_2_root_covers_the_label_lines() {
+        let (_dir, root, ledger) = signed_store();
+        let before = stored_lines(&root).len();
+        let line = crate::labels::AppendEvidence::in_process().line(EVT_A, "t".into(), "h");
+        let mut log = crate::labels::LabelLog::new(root.provenance_labels());
+        log.append(&line).unwrap();
+        ledger.record_root(1_751_500_900).unwrap();
+
+        let text = fs::read(root.provenance_labels()).unwrap();
+        let lines = stored_lines(&root);
+        assert_eq!(lines.len(), before + 1, "a new label line is a new root");
+        let last = lines.last().unwrap();
+        assert_eq!(last.schema_version, "provenance-root/1.2");
+        assert_eq!(last.labels_lines, Some(1));
+        assert_eq!(last.labels_bytes, Some(text.len() as u64));
+        assert_eq!(
+            last.labels_sha256.as_deref(),
+            Some(sha256_hex(&text).as_str())
+        );
+        assert!(last
+            .signature
+            .as_ref()
+            .unwrap()
+            .verifies(&last.signed_bytes()));
+
+        // Nothing changed: no second line.
+        ledger.record_root(1_751_501_000).unwrap();
+        assert_eq!(stored_lines(&root).len(), before + 1);
+        let report = verify_roots(&root).unwrap();
+        assert!(report.is_ok(), "{report:?}");
+    }
+
+    #[test]
+    fn a_torn_label_line_is_not_covered() {
+        let (_dir, root, ledger) = signed_store();
+        fs::write(root.provenance_labels(), b"{\"schema_version\":\"lab").unwrap();
+        ledger.record_root(1_751_500_900).unwrap();
+        let last = stored_lines(&root).pop().unwrap();
+        assert_eq!(last.labels_lines, Some(0));
+        assert_eq!(last.labels_bytes, Some(0));
+    }
+
+    #[test]
+    fn a_1_1_line_still_reads_and_a_1_1_line_with_label_keys_is_corrupt() {
+        let (_dir, root, _ledger) = store_with_one_root();
+        let mut old = stored_lines(&root).remove(0);
+        old.schema_version = ROOT_SCHEMA_VERSION_1_1.into();
+        let with_labels = serde_json::to_string(&old).unwrap();
+        old.labels_lines = None;
+        old.labels_bytes = None;
+        old.labels_sha256 = None;
+        let plain = serde_json::to_string(&old).unwrap();
+        fs::write(root.provenance_roots(), format!("{plain}\n{with_labels}\n")).unwrap();
+        let report = verify_roots(&root).unwrap();
+        assert_eq!(report.stored, 1);
+        assert_eq!(report.corrupt_lines, vec![2]);
     }
 }

@@ -80,6 +80,8 @@ pub enum WriterKind {
     Repair,
     /// `dreamd undo-cycle` (DMD-159).
     Undo,
+    /// `dreamd labels migrate` (DMD-250).
+    Labels,
 }
 
 impl WriterKind {
@@ -96,6 +98,7 @@ impl WriterKind {
             Self::Bisect => "bisect",
             Self::Repair => "repair",
             Self::Undo => "undo",
+            Self::Labels => "labels",
         }
     }
 }

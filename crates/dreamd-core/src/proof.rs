@@ -430,6 +430,9 @@ mod tests {
             removals_lines: Some(0),
             removals_bytes: Some(0),
             removals_sha256: Some(sha256_hex(b"")),
+            labels_lines: Some(0),
+            labels_bytes: Some(0),
+            labels_sha256: Some(sha256_hex(b"")),
             signature: None,
         };
         if let Some(key) = key {

@@ -65,6 +65,17 @@ pub struct LearnRequest {
     /// may send it here or in `X-Client-Dedup-Key`.
     #[serde(default)]
     pub client_dedup_key: Option<String>,
+    /// Optional cap on this event's trust label (DMD-250). It can only lower
+    /// the label the daemon picks from what it observed, never raise it. A
+    /// name the daemon does not know reads as `unknown`; it is never refused.
+    /// Omitted from the body when unset, so older daemons see the same body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_cap: Option<String>,
+    /// Optional, caller-asserted: where the content came from (`user`,
+    /// `model`, `tool_output`, `web`, `file`, `unknown`). Recorded beside the
+    /// label and never ranked (DMD-250).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_origin: Option<String>,
 }
 
 /// Shared learn ingress: validate, redact, and map inbound payloads before the

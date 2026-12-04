@@ -102,6 +102,7 @@ async fn fanout(tx: &mpsc::Sender<MemoryCoordinatorMsg>, content: String) -> Dur
         set.spawn(async move {
             let (resp_tx, resp_rx) = oneshot::channel();
             tx.send(MemoryCoordinatorMsg::AppendLearning {
+                evidence: dreamd_core::labels::AppendEvidence::in_process(),
                 learning,
                 // Critical: a shared dedup key would collapse the line count via
                 // the idempotency LRU. None guarantees 1000 distinct writes.

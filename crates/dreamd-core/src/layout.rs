@@ -242,6 +242,12 @@ impl AgentRoot {
             .join(crate::provenance::ROOTS_FILE_NAME)
     }
 
+    /// `<project>/.agent/.dreamd/provenance/labels.jsonl`: one append-only
+    /// trust label evidence line per event (DMD-250).
+    pub fn provenance_labels(&self) -> PathBuf {
+        self.provenance_dir().join(crate::labels::LABELS_FILE_NAME)
+    }
+
     /// `<project>/.agent/.dreamd/provenance/removals.jsonl`: append-only
     /// signed removal records, one per `dreamd forget` that cleared anything
     /// (DMD-143).

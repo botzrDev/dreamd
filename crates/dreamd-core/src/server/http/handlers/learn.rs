@@ -9,10 +9,11 @@ use crate::config::load_config;
 use crate::coordinator::{CoordinatorError, MemoryCoordinatorMsg};
 use crate::daemon_client::CONFIG_LOAD_FAILED;
 use crate::ingress::{LearnIngress, LearnRequest};
+use crate::labels::{AppendEvidence, Channel, ProjectTokenEvidence};
 use crate::registry::ProjectEntry;
 use crate::server::lifecycle::CoordinatorSendError;
 
-use super::super::router::{error_400, error_500};
+use super::super::router::{error_400, error_500, PeerPid, ProjectTokenChecked};
 use super::super::state::AppState;
 use super::super::types::LearnResponse;
 
@@ -45,6 +46,8 @@ use super::super::types::LearnResponse;
 pub(crate) async fn post_learn(
     State(state): State<AppState>,
     Extension(project): Extension<ProjectEntry>,
+    token_checked: Option<Extension<ProjectTokenChecked>>,
+    peer_pid: Option<Extension<PeerPid>>,
     headers: HeaderMap,
     Json(req): Json<LearnRequest>,
 ) -> axum::response::Response {
@@ -100,6 +103,21 @@ pub(crate) async fn post_learn(
     // across. Pinned by `learn_client_pinned_true_is_preserved`.
     learning.pinned = req.pinned;
 
+    // DMD-250: the label evidence is what this daemon observed: the channel
+    // it serves on and whether the project token checked. The caller's
+    // `trust_cap` can only lower the label; `source_harness` and
+    // `content_origin` are kept and never ranked. Nothing here refuses.
+    let mut evidence = AppendEvidence::on(
+        Channel::daemon_api(),
+        if token_checked.is_some() {
+            ProjectTokenEvidence::Ok
+        } else {
+            ProjectTokenEvidence::NotChecked
+        },
+    )
+    .with_caller(req.trust_cap.as_deref(), req.content_origin.as_deref());
+    evidence.peer_pid = peer_pid.and_then(|Extension(PeerPid(pid))| pid);
+
     // Resolve the coordinator that OWNS this project root (WEG-272),
     // then build and dispatch. Routing on `project.root` is what keeps a
     // `POST /learn` for project B out of the boot project's JSONL.
@@ -118,6 +136,7 @@ pub(crate) async fn post_learn(
 
         let (resp_tx, resp_rx) = oneshot::channel();
         let msg = MemoryCoordinatorMsg::AppendLearning {
+            evidence: evidence.clone(),
             learning: learning.clone(),
             client_dedup_key: client_dedup_key.clone(),
             response_tx: resp_tx,

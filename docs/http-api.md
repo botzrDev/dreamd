@@ -172,6 +172,8 @@ Append one episodic learning. The coordinator mints the event ID, stamps `schema
 | `source_harness` | string | Yes | Provenance tag, e.g. `"cursor"`, `"claude-code"` |
 | `content` | string | Yes | Free-text body; max ~4 KiB serialized line (413 if exceeded) |
 | `client_dedup_key` | string | No | Retry key (see [Idempotency](#idempotency-x-client-dedup-key)). Any characters, non-ASCII and newlines included. When the `X-Client-Dedup-Key` header is also sent, the two must be equal |
+| `trust_cap` | string | No | Caps this event's trust label (DMD-250, unreleased): `unknown`, `legacy`, `local_unverified`, `registered_client` or `daemon`. It can only lower the label the daemon picks from the channel it observed, never raise it. An unknown name reads as `unknown`; never refused. See [docs/provenance.md](provenance.md#label-evidence) |
+| `content_origin` | string | No | Where the content came from, as the caller says: `user`, `model`, `tool_output`, `web`, `file` or `unknown` (DMD-250, unreleased). Recorded beside the label, never ranked; an unknown name reads as `unknown` |
 
 **Daemon-owned fields:** `id`, `schema_version`, and `timestamp` are **not part of the request body**. The daemon mints the `evt_<ULID>` id and stamps the schema version and the UTC persistence timestamp on every durable write, so there is nothing useful a client can send. A body that still includes them — earlier versions of this document told you to — is **accepted and those values ignored**, never rejected. All three come back in the response.
 

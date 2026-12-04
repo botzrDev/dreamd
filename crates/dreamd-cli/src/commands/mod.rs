@@ -15,6 +15,7 @@ pub mod dream;
 pub mod forget;
 pub mod holdout;
 pub mod init;
+pub mod labels;
 pub mod lifecycle_cleanup;
 pub mod mcp;
 pub mod memory;

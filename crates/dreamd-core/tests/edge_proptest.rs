@@ -678,6 +678,8 @@ fn a_learning_lands_in_the_root_it_names_drm102() {
                 importance: Some(5.0),
                 client_dedup_key: None,
                 pinned: false,
+                trust_cap: None,
+                content_origin: None,
             }));
         let after = [
             log_lines(&target).len(),
@@ -751,6 +753,8 @@ fn a_root_ending_in_a_space_is_not_aliased_drm161() {
                 importance: Some(5.0),
                 client_dedup_key: None,
                 pinned: false,
+                trust_cap: None,
+                content_origin: None,
             }));
         assert!(
             matches!(appended, Err(MemoryStoreError::InvalidRequest(_))),
@@ -864,6 +868,8 @@ fn both_modes_store_or_refuse_alike_drm104() {
                 importance: Some(importance),
                 client_dedup_key: None,
                 pinned,
+                trust_cap: None,
+                content_origin: None,
             };
             let a = edge.rt().block_on(local.0.append(req.clone()));
             let b = edge.rt().block_on(daemon.append(req));

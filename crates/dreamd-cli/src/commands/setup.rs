@@ -1834,6 +1834,7 @@ fn append_in_process(project_root: &Path, stored: &str) -> Result<String, String
         let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
         tx.send(
             dreamd_core::coordinator::MemoryCoordinatorMsg::AppendLearning {
+                evidence: dreamd_core::labels::AppendEvidence::in_process(),
                 learning,
                 client_dedup_key: None,
                 response_tx: resp_tx,
@@ -1869,6 +1870,8 @@ fn append_via_daemon(
         importance: None,
         client_dedup_key: None,
         pinned: false,
+        trust_cap: None,
+        content_origin: None,
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

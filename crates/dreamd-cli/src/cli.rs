@@ -135,6 +135,36 @@ pub struct AuditExportArgs {
     pub receipts: Vec<PathBuf>,
 }
 
+/// Args for `dreamd labels` (DMD-250).
+#[derive(Args)]
+pub struct LabelsArgs {
+    #[command(subcommand)]
+    pub command: LabelsCommand,
+}
+
+/// `dreamd labels` verbs.
+#[derive(Subcommand)]
+pub enum LabelsCommand {
+    /// Label events written before trust labels existed as `legacy`.
+    ///
+    /// Gives each live event that has no line in
+    /// provenance/labels.jsonl, and is older than the first event labelled
+    /// when it was written, one `legacy` line. Idempotent and resumable;
+    /// writes only labels.jsonl, never a committed file. The daemon and an
+    /// in-process `dreamd mcp` do the same when they open the store, so this
+    /// is needed only to check (--dry-run) or to migrate a store no dreamd
+    /// has opened. Takes the project writer lock unless --dry-run.
+    Migrate(LabelsMigrateArgs),
+}
+
+/// Args for `dreamd labels migrate`.
+#[derive(Args)]
+pub struct LabelsMigrateArgs {
+    /// Count what would be labelled and write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 /// Args for `dreamd proof` (DMD-128).
 #[derive(Args)]
 pub struct ProofArgs {
@@ -286,6 +316,13 @@ pub enum Command {
     /// Refs live under .agent/.dreamd/branches/. Checkout replaces the live
     /// memory files and refuses while `dreamd watch` is running.
     Memory(MemoryArgs),
+    /// Trust label evidence (DMD-250): `dreamd labels migrate [--dry-run]`.
+    ///
+    /// Each event's label evidence is recorded in
+    /// .agent/.dreamd/provenance/labels.jsonl when it is written: the channel
+    /// it came through, never what the caller claims. A label says which
+    /// channel a memory came through, not that it is true.
+    Labels(LabelsArgs),
     /// Migrate episodic schema versions. The only path is 1.0.0 to 1.0.0, a no-op.
     Migrate(MigrateArgs),
     /// Write a membership proof: one event id is a leaf under a signed stored root.
@@ -1600,6 +1637,29 @@ fn run_proof(args: ProofArgs) -> ExitCode {
     }
 }
 
+fn run_labels(args: LabelsArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = std::io::stdout();
+    match args.command {
+        LabelsCommand::Migrate(a) => {
+            let now_sec = chrono::Utc::now().timestamp();
+            match commands::labels::migrate(&cwd, a.dry_run, now_sec, &mut out) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("dreamd: error: {e}");
+                    match e {
+                        commands::labels::LabelsCliError::NotFound => ExitCode::from(2),
+                        _ => ExitCode::from(1),
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn run_audit(args: AuditArgs) -> ExitCode {
     let cwd = match current_dir_or_exit() {
         Ok(p) => p,
@@ -2336,6 +2396,7 @@ pub fn run() -> ExitCode {
         Command::Memory(args) => run_memory(args.command),
         Command::Migrate(args) => run_migrate(args),
         Command::Proof(args) => run_proof(args),
+        Command::Labels(args) => run_labels(args),
         Command::Recall(args) => run_recall(args),
         Command::Score(args) => run_score(args),
         Command::Report(args) => run_report(args),
