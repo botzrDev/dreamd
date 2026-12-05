@@ -4,7 +4,7 @@ expression: "nested_subcommand_help(\"audit\", \"export\")"
 ---
 Write the audit bundle for this project's store into a new folder.
 
-Copies provenance/ledger.jsonl, roots.jsonl and removals.jsonl (each cut at its last complete line), a README.txt for the auditor, and each --receipt file into receipts/, then writes MANIFEST.json (audit-bundle/1.0) signed with ~/.agent/provenance_key.json. Reads the store and changes nothing: no lock, no new root, so it runs while the daemon is live. Never copies memory content.
+Copies provenance/ledger.jsonl, roots.jsonl, removals.jsonl and labels.jsonl (each cut at its last complete line), a README.txt for the auditor, and each --receipt file into receipts/, then writes MANIFEST.json (audit-bundle/1.0) signed with ~/.agent/provenance_key.json. Reads the store and changes nothing: no lock, no new root, so it runs while the daemon is live. Never copies memory content.
 
 Usage: export [OPTIONS] --out <DIR>
 

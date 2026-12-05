@@ -934,6 +934,7 @@ fn report_doctor(cwd: &Path, launcher: Launcher, out: &mut dyn Write) -> std::io
             repair: false,
             cluster_health: false,
             provenance: false,
+            trust: false,
             allow_empty_log: false,
         },
         now_sec,

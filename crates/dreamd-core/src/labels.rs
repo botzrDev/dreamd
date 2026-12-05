@@ -507,7 +507,8 @@ pub fn migrate_to_legacy(
 }
 
 /// The well-formed, complete lines of the label file. A missing file has
-/// none; a line that does not parse is skipped here (DMD-252 reports it).
+/// none; a line that does not parse is skipped here ([`verify_labels_in`]
+/// reports it).
 fn read_lines(path: &Path) -> Result<Vec<LabelledEvent>, LabelError> {
     let bytes = crate::provenance::read_or_empty(path)?;
     let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
@@ -525,6 +526,88 @@ pub fn read_label_lines(path: &Path) -> Result<Vec<LabelLine>, LabelError> {
         .split(|b| *b == b'\n')
         .filter_map(|raw| serde_json::from_slice::<LabelLine>(raw).ok())
         .collect())
+}
+
+/// One label line as [`verify_labels_in`] read it. Lenient: a channel, label
+/// or key a newer dreamd writes still reads, by its stored rank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelEntry {
+    /// 1-based line in `labels.jsonl`.
+    pub line: u64,
+    pub event_id: String,
+    /// The label the line names, read by [`Label::from_stored`].
+    pub label: Label,
+    /// The channel as written.
+    pub channel: String,
+    /// The caller's `source_harness`, as written.
+    pub claimed_harness: String,
+}
+
+/// The keys of a label line [`verify_labels_in`] checks.
+#[derive(Deserialize)]
+struct CheckedLine {
+    schema_version: String,
+    event_id: String,
+    at: String,
+    label: String,
+    rank: u32,
+    channel: String,
+    claimed_harness: String,
+}
+
+/// Result of [`verify_labels_in`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LabelsReport {
+    /// Every well-formed line, in file order.
+    pub entries: Vec<LabelEntry>,
+    /// Lines that are not a label line, or whose `rank` is not the rank of
+    /// the label they name (`corrupt_label`). An unterminated final fragment
+    /// (a torn write the next writer cuts) is not counted.
+    pub corrupt_lines: Vec<u64>,
+}
+
+impl LabelsReport {
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.corrupt_lines.is_empty()
+    }
+}
+
+/// Check every line of the label file at `path` (DMD-252): it parses as a
+/// `label/1.x` line with an event id, and the rank of a label this version
+/// knows is that label's rank. A label name this version does not know is
+/// not a fault: it reads by its rank, as recall reads it. Read-only, needs
+/// no project and no key: label lines carry no signature of their own. The
+/// stored roots cover the file ([`crate::provenance::verify_roots_in`]), so
+/// a covered line that was edited or deleted is reported there. A missing
+/// file is an empty, clean report.
+pub fn verify_labels_in(path: &Path) -> Result<LabelsReport, LabelError> {
+    let bytes = crate::provenance::read_or_empty(path)?;
+    let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let mut report = LabelsReport::default();
+    for (idx, raw) in bytes[..end].split(|b| *b == b'\n').enumerate() {
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let line = idx as u64 + 1;
+        let checked = serde_json::from_slice::<CheckedLine>(raw).ok().filter(|l| {
+            l.schema_version.starts_with("label/1.")
+                && !l.event_id.is_empty()
+                && !l.at.is_empty()
+                && Label::from_name(&l.label).is_none_or(|known| known.rank() == l.rank)
+        });
+        match checked {
+            Some(l) => report.entries.push(LabelEntry {
+                line,
+                label: Label::from_stored(Some(&l.label), Some(l.rank)),
+                event_id: l.event_id,
+                channel: l.channel,
+                claimed_harness: l.claimed_harness,
+            }),
+            None => report.corrupt_lines.push(line),
+        }
+    }
+    Ok(report)
 }
 
 /// The label of event `event_id` (DMD-251): the lowest label its label lines
@@ -650,6 +733,38 @@ mod tests {
             assert_eq!(line.label, "local_unverified");
             assert_eq!(line.claimed_harness, claim);
         }
+    }
+
+    #[test]
+    fn verify_labels_flags_bad_lines_and_reads_newer_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LABELS_FILE_NAME);
+        assert_eq!(verify_labels_in(&path).unwrap(), LabelsReport::default());
+        let good = serde_json::to_string(&AppendEvidence::in_process().line(
+            "evt_a",
+            "2026-12-05T00:00:00Z".into(),
+            "claude-code",
+        ))
+        .unwrap();
+        let wrong_rank = good.replace("\"rank\":20", "\"rank\":40");
+        let newer = good
+            .replace("label/1.0", "label/1.1")
+            .replace("\"local_unverified\"", "\"team_reviewed\"")
+            .replace("\"rank\":20", "\"rank\":35")
+            .replace("in_process", "satellite");
+        let body = format!(
+            "{good}\nnot json\n{wrong_rank}\n\n{newer}\n{{\"schema_version\":\"label/2.0\"}}\n{good}"
+        );
+        fs::write(&path, body).unwrap();
+        let report = verify_labels_in(&path).unwrap();
+        assert_eq!(report.corrupt_lines, vec![2, 3, 6]);
+        assert_eq!(report.entries.len(), 2, "the torn tail is not read");
+        assert_eq!(report.entries[0].label, Label::LocalUnverified);
+        assert_eq!(report.entries[0].channel, "in_process");
+        // An unknown label reads at or below its rank, never above.
+        assert_eq!(report.entries[1].line, 5);
+        assert_eq!(report.entries[1].label, Label::RegisteredClient);
+        assert_eq!(report.entries[1].channel, "satellite");
     }
 
     #[test]
