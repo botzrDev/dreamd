@@ -41,6 +41,8 @@ use crate::layout::AgentRoot;
 use crate::lessons;
 use crate::provenance::{self, RemovalLine};
 
+pub mod check;
+
 /// A hit's computed trust: the `trust` object on every recall hit and blame
 /// row. A snapshot: `computed_at` says when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

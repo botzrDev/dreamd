@@ -115,8 +115,8 @@ pub struct AuditArgs {
 pub enum AuditCommand {
     /// Write the audit bundle for this project's store into a new folder.
     ///
-    /// Copies provenance/ledger.jsonl, roots.jsonl and removals.jsonl (each
-    /// cut at its last complete line), a README.txt for the auditor, and
+    /// Copies provenance/ledger.jsonl, roots.jsonl, removals.jsonl and
+    /// labels.jsonl (each cut at its last complete line), a README.txt for the auditor, and
     /// each --receipt file into receipts/, then writes MANIFEST.json
     /// (audit-bundle/1.0) signed with ~/.agent/provenance_key.json. Reads
     /// the store and changes nothing: no lock, no new root, so it runs while
@@ -183,7 +183,8 @@ pub struct VerifyArgs {
     #[arg(value_name = "FILE")]
     pub files: Vec<PathBuf>,
     /// A copy of a store's provenance files: a project, its .agent/ folder,
-    /// or a folder holding ledger.jsonl, roots.jsonl and removals.jsonl.
+    /// or a folder holding ledger.jsonl, roots.jsonl, removals.jsonl and
+    /// labels.jsonl.
     #[arg(long, value_name = "DIR")]
     pub store: Option<PathBuf>,
     /// A public key to trust, 64 lowercase hex. Repeat for more. Without
@@ -242,6 +243,13 @@ pub struct DoctorArgs {
     /// Does not rewrite it.
     #[arg(long)]
     pub provenance: bool,
+    /// Check the trust label lines: covered lines the stored roots no longer
+    /// match, corrupt lines, live events with no label, and cycles among
+    /// lesson inputs. Counts live events per label and per channel. A label
+    /// says which channel a memory came through, not that it is true. Reads
+    /// only.
+    #[arg(long)]
+    pub trust: bool,
 }
 
 /// Top-level subcommands exposed by the `dreamd` binary.
@@ -393,7 +401,8 @@ pub enum Command {
     ///
     /// Each FILE is a proof from `dreamd proof` or a receipt from
     /// `dreamd forget --proof`; the type is read from its schema_version.
-    /// --store checks ledger.jsonl, roots.jsonl and removals.jsonl against
+    /// --store checks ledger.jsonl, roots.jsonl, removals.jsonl and
+    /// labels.jsonl against
     /// each other and ties each FILE to them. --key names a public key to
     /// trust; a signature by another key is a fault. Needs no project, no
     /// daemon and no key file. Exits 0 when nothing is flagged, 1 on any
@@ -1140,6 +1149,7 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
         allow_empty_log: args.allow_empty_log,
         cluster_health: args.cluster_health,
         provenance: args.provenance,
+        trust: args.trust,
     };
     let now_sec = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

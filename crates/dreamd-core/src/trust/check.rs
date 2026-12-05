@@ -1,0 +1,183 @@
+//! `dreamd doctor --trust` (DMD-252): check the label lines and report what
+//! the labels add up to. Read-only.
+//!
+//! Faults:
+//!
+//! - `labels_shorter`, `labels_changed`: a stored root covers bytes of
+//!   `labels.jsonl` that are gone or no longer hash the same
+//!   ([`provenance::verify_roots`]).
+//! - `corrupt_label`: a line that does not parse, or whose rank is not its
+//!   label's ([`labels::verify_labels_in`]).
+//! - `unlabelled_event`: a live event with no label line.
+//! - `edge_cycle`: a lesson on a cycle of lesson inputs. Every lesson on it
+//!   reads `unknown` at recall.
+//! - `counter_rollback`: a registered client's counter went down. No client
+//!   can register yet (DMD-253), so this is always zero for now.
+//!
+//! Report only: the `harness_mismatch` count (also zero until clients can
+//! register), and the live events per label and per channel.
+//!
+//! A clean check shows that the label lines the stored roots cover are the
+//! ones the holder of the provenance key stored, unchanged since. It does
+//! not show that the key holder was honest: a same-user process can read the
+//! key, write new label lines and sign again.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::labels::{self, Label, LabelsReport};
+use crate::layout::AgentRoot;
+use crate::provenance::{self, RootFault, RootMismatch};
+
+use super::{TrustError, TrustIndex};
+
+/// What [`check`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustCheck {
+    /// Stored roots whose covered label bytes are gone or changed.
+    pub root_faults: Vec<RootFault>,
+    /// Every label line, and the lines that are not label lines.
+    pub labels: LabelsReport,
+    /// Label lines the newest stored root covers. Lines after them are
+    /// covered by the next dream cycle or forget.
+    pub covered_lines: u64,
+    /// Distinct events in the live log.
+    pub live_events: usize,
+    /// Live events with no label line, in id order.
+    pub unlabelled: Vec<String>,
+    /// Lessons on a cycle of lesson inputs, in id order.
+    pub edge_cycles: Vec<String>,
+    /// Registered clients whose counter went down. None can register yet.
+    pub counter_rollbacks: u64,
+    /// Label lines whose registered client name differs from the claimed
+    /// harness. None can register yet.
+    pub harness_mismatch: u64,
+    /// Live events per label (lowest line per event; `unknown` when it has
+    /// none), every label listed.
+    pub by_label: BTreeMap<Label, u64>,
+    /// Live events per channel of the line that set their label; `none` for
+    /// an event with no line.
+    pub by_channel: BTreeMap<String, u64>,
+    /// Label lines of events no longer in the live log (forgotten or
+    /// decayed). Kept on purpose; not a fault.
+    pub lines_for_gone_events: u64,
+}
+
+impl TrustCheck {
+    /// How many faults the check found.
+    #[must_use]
+    pub fn faults(&self) -> usize {
+        self.root_faults.len()
+            + self.labels.corrupt_lines.len()
+            + self.unlabelled.len()
+            + self.edge_cycles.len()
+            + usize::try_from(self.counter_rollbacks).unwrap_or(usize::MAX)
+    }
+}
+
+/// Check the store's label lines (see the module docs). `now_sec` only
+/// stamps the join it loads.
+pub fn check(agent_root: &AgentRoot, now_sec: i64) -> Result<TrustCheck, TrustError> {
+    let roots = provenance::verify_roots(agent_root)
+        .map_err(|e| TrustError::Io(std::io::Error::other(e.to_string())))?;
+    let root_faults: Vec<RootFault> = roots
+        .faults
+        .into_iter()
+        .filter(|f| {
+            matches!(
+                f.reason,
+                RootMismatch::LabelsShorter | RootMismatch::LabelsChanged
+            )
+        })
+        .collect();
+    let covered_lines = roots.last.and_then(|l| l.labels_lines).unwrap_or(0);
+
+    let report = labels::verify_labels_in(&agent_root.provenance_labels())?;
+    let index = TrustIndex::load(agent_root, now_sec)?;
+
+    // The line that sets each event's label: its lowest, the first on a tie.
+    let mut setting: HashMap<&str, (Label, &str)> = HashMap::new();
+    let mut lines_for_gone_events = 0u64;
+    for entry in &report.entries {
+        if !index.live.contains(&entry.event_id) {
+            lines_for_gone_events += 1;
+            continue;
+        }
+        setting
+            .entry(entry.event_id.as_str())
+            .and_modify(|(label, channel)| {
+                if entry.label < *label {
+                    *label = entry.label;
+                    *channel = entry.channel.as_str();
+                }
+            })
+            .or_insert((entry.label, entry.channel.as_str()));
+    }
+
+    let mut by_label: BTreeMap<Label, u64> = Label::ALL.iter().map(|l| (*l, 0)).collect();
+    let mut by_channel: BTreeMap<String, u64> = BTreeMap::new();
+    let mut unlabelled = Vec::new();
+    let live: BTreeSet<&String> = index.live.iter().collect();
+    for id in &live {
+        let (label, channel) = match setting.get(id.as_str()) {
+            Some((label, channel)) => (*label, *channel),
+            None => {
+                unlabelled.push((*id).clone());
+                (Label::Unknown, "none")
+            }
+        };
+        *by_label.entry(label).or_default() += 1;
+        *by_channel.entry(channel.to_owned()).or_default() += 1;
+    }
+
+    Ok(TrustCheck {
+        root_faults,
+        covered_lines,
+        live_events: live.len(),
+        unlabelled,
+        edge_cycles: lessons_on_cycles(&index),
+        counter_rollbacks: 0,
+        harness_mismatch: 0,
+        by_label,
+        by_channel,
+        lines_for_gone_events,
+        labels: report,
+    })
+}
+
+/// Every lesson that can reach itself through the lesson inputs the join
+/// counts: the latest cycle's `lesson_input` edges and the citations its
+/// `LESSONS.md` section names. The ledger refuses such an edge at append,
+/// so a cycle means a hand edit.
+fn lessons_on_cycles(index: &TrustIndex) -> Vec<String> {
+    let mut graph: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (from, sources) in index
+        .latest_inputs
+        .iter()
+        .chain(index.section_citations.iter())
+    {
+        let next = graph.entry(from.as_str()).or_default();
+        next.extend(
+            sources
+                .iter()
+                .filter(|s| s.starts_with("lsn_"))
+                .map(String::as_str),
+        );
+    }
+    let mut on_cycle = Vec::new();
+    for start in graph.keys() {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut stack: Vec<&str> = graph[start].iter().copied().collect();
+        while let Some(node) = stack.pop() {
+            if node == *start {
+                on_cycle.push((*start).to_owned());
+                break;
+            }
+            if seen.insert(node) {
+                if let Some(next) = graph.get(node) {
+                    stack.extend(next.iter().copied());
+                }
+            }
+        }
+    }
+    on_cycle
+}
