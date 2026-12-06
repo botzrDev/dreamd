@@ -34,10 +34,20 @@ impl Fixture {
         ProvenanceKey::load_or_create(&self.key_path).expect("key")
     }
 
-    /// Two edges, a stored root, a removal record, and a root covering it.
+    /// Two edges, two label lines, a stored root, a removal record, and a
+    /// root covering it.
     fn with_history(self) -> Self {
         let a = "evt_01ARZ3NDEKTSV4RRFFQ69G5FA0".to_owned();
         let b = "evt_01ARZ3NDEKTSV4RRFFQ69G5FA1".to_owned();
+        let mut labels = crate::labels::LabelLog::new(self.store.join(LABELS_FILE_NAME));
+        for id in [&a, &b] {
+            let line = crate::labels::AppendEvidence::in_process().line(
+                id,
+                "2026-11-30T00:00:00Z".into(),
+                "claude-code",
+            );
+            labels.append(&line).unwrap();
+        }
         self.ledger
             .append(&[
                 (Kind::IndexDoc, a.clone(), a.clone()),
@@ -84,6 +94,7 @@ fn an_exported_bundle_checks_clean_and_matches_the_store() {
     assert_eq!(summary.ledger_lines, 2);
     assert_eq!(summary.stored_roots, 2);
     assert_eq!(summary.removals, 1);
+    assert_eq!(summary.labels, 2);
     assert_eq!(summary.roots_dropped, 0);
     let m = &summary.manifest;
     assert_eq!(m.schema_version, BUNDLE_SCHEMA_VERSION);
@@ -96,13 +107,19 @@ fn an_exported_bundle_checks_clean_and_matches_the_store() {
         paths,
         [
             "README.txt",
+            "labels.jsonl",
             "ledger.jsonl",
             "removals.jsonl",
             "roots.jsonl"
         ]
     );
 
-    for name in [LEDGER_FILE_NAME, ROOTS_FILE_NAME, REMOVALS_FILE_NAME] {
+    for name in [
+        LEDGER_FILE_NAME,
+        ROOTS_FILE_NAME,
+        REMOVALS_FILE_NAME,
+        LABELS_FILE_NAME,
+    ] {
         assert_eq!(
             fs::read(bundle.join(name)).unwrap(),
             fs::read(fx.store.join(name)).unwrap(),
@@ -117,6 +134,56 @@ fn an_exported_bundle_checks_clean_and_matches_the_store() {
     let copy = ProvenanceFiles::in_dir(&bundle);
     assert!(provenance::verify_roots_in(&copy).unwrap().is_ok());
     assert!(provenance::verify_removals_in(&copy).unwrap().is_ok());
+    let labels = crate::labels::verify_labels_in(&copy.labels).unwrap();
+    assert!(labels.is_ok(), "{labels:?}");
+    assert_eq!(labels.entries.len(), 2);
+}
+
+#[test]
+fn a_root_stored_after_the_labels_were_read_is_left_out() {
+    // DMD-252: label lines are appended on every write, so a root stored
+    // while the export reads can cover lines the copy does not hold.
+    let fx = Fixture::new().with_history();
+    let labels_len = fs::read(fx.store.join(LABELS_FILE_NAME)).unwrap().len() as u64;
+    let roots = fs::read(fx.store.join(ROOTS_FILE_NAME)).unwrap();
+    let (stored, _) = provenance::parse_stored_roots(&roots);
+    let mut newer = stored.last().unwrap().1.clone();
+    newer.labels_bytes = Some(labels_len + 10);
+    newer.signature = None;
+    let mut roots = roots.clone();
+    roots.extend(serde_json::to_vec(&newer).unwrap());
+    roots.push(b'\n');
+    fs::write(fx.store.join(ROOTS_FILE_NAME), &roots).unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    let bundle = out.path().join("b");
+    let summary = fx.export_to(&bundle);
+    assert_eq!(summary.roots_dropped, 1);
+    let copy = ProvenanceFiles::in_dir(&bundle);
+    assert!(provenance::verify_roots_in(&copy).unwrap().is_ok());
+}
+
+#[test]
+fn deleting_the_label_lines_from_a_bundle_is_caught_twice() {
+    // The manifest lists labels.jsonl, and the signed roots cover its bytes.
+    // (A 1.4.6 to 1.5 bundle has no labels.jsonl and 1.1 roots that cover
+    // none: tests/signing_1_4_5_compat.rs checks one.)
+    let fx = Fixture::new().with_history();
+    let out = tempfile::tempdir().unwrap();
+    let bundle = out.path().join("b");
+    fx.export_to(&bundle);
+    fs::remove_file(bundle.join(LABELS_FILE_NAME)).unwrap();
+    assert_eq!(
+        reasons(&check(&bundle).unwrap()),
+        [("missing_file", LABELS_FILE_NAME.to_owned())]
+    );
+    let reasons: Vec<_> = provenance::verify_roots_in(&ProvenanceFiles::in_dir(&bundle))
+        .unwrap()
+        .faults
+        .into_iter()
+        .map(|f| f.reason)
+        .collect();
+    assert_eq!(reasons, [provenance::RootMismatch::LabelsShorter; 2]);
 }
 
 #[test]

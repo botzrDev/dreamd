@@ -60,6 +60,11 @@
 //! skips the kind it does not know) is the root this writer stores. A
 //! removal record (`removal/1.1`) also keeps the forgotten event's label, the
 //! cap a lesson that cited it reads until the next cycle.
+//!
+//! Label lines (DMD-252): each 1.2 stored root covers a prefix of
+//! `provenance/labels.jsonl` the same way it covers the removal records, and
+//! [`verify_roots`] reports `labels_shorter` or `labels_changed` when a
+//! covered label line was deleted or edited.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -1166,6 +1171,12 @@ pub enum RootMismatch {
     /// The covered bytes of `removals.jsonl` no longer hash to
     /// `removals_sha256`: a removal record was edited, removed or inserted.
     RemovalsChanged,
+    /// `labels.jsonl` is shorter than the bytes the stored root covers: a
+    /// label line was deleted, or the file was cut or removed (DMD-252).
+    LabelsShorter,
+    /// The covered bytes of `labels.jsonl` no longer hash to
+    /// `labels_sha256`: a label line was edited, removed or inserted.
+    LabelsChanged,
 }
 
 impl RootMismatch {
@@ -1178,6 +1189,8 @@ impl RootMismatch {
             Self::UnsignedAfterSigned => "unsigned_after_signed",
             Self::RemovalsShorter => "removals_shorter",
             Self::RemovalsChanged => "removals_changed",
+            Self::LabelsShorter => "labels_shorter",
+            Self::LabelsChanged => "labels_changed",
         }
     }
 }
@@ -1216,14 +1229,17 @@ impl RootsReport {
     }
 }
 
-/// The three provenance files, wherever they are. [`ProvenanceFiles::of`]
-/// is a project's own; [`ProvenanceFiles::in_dir`] is a folder holding
-/// copies, as an auditor gets them (DMD-128).
+/// The provenance files, wherever they are. [`ProvenanceFiles::of`] is a
+/// project's own; [`ProvenanceFiles::in_dir`] is a folder holding copies, as
+/// an auditor gets them (DMD-128).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvenanceFiles {
     pub ledger: PathBuf,
     pub roots: PathBuf,
     pub removals: PathBuf,
+    /// `labels.jsonl` (DMD-250). A copy without it (an audit bundle from
+    /// before DMD-252) reads as an empty file.
+    pub labels: PathBuf,
 }
 
 impl ProvenanceFiles {
@@ -1234,16 +1250,19 @@ impl ProvenanceFiles {
             ledger: agent_root.provenance_ledger(),
             roots: agent_root.provenance_roots(),
             removals: agent_root.provenance_removals(),
+            labels: agent_root.provenance_labels(),
         }
     }
 
-    /// `ledger.jsonl`, `roots.jsonl` and `removals.jsonl` in `dir`.
+    /// `ledger.jsonl`, `roots.jsonl`, `removals.jsonl` and `labels.jsonl`
+    /// in `dir`.
     #[must_use]
     pub fn in_dir(dir: &Path) -> Self {
         Self {
             ledger: dir.join(LEDGER_FILE_NAME),
             roots: dir.join(ROOTS_FILE_NAME),
             removals: dir.join(REMOVALS_FILE_NAME),
+            labels: dir.join(crate::labels::LABELS_FILE_NAME),
         }
     }
 }
@@ -1348,25 +1367,45 @@ pub fn verify_roots_in(files: &ProvenanceFiles) -> Result<RootsReport, Provenanc
         }
     }
 
-    // The removal records each line covers (DMD-143).
+    // The removal records (DMD-143) and the label lines (DMD-252) each line
+    // covers: a prefix of each file, by length and SHA-256.
     let removals = read_or_empty(&files.removals)?;
+    let labels = read_or_empty(&files.labels)?;
     for (line, entry) in &stored {
-        let fault = |reason| RootFault {
-            line: *line,
-            reason,
-            stored: entry.clone(),
-        };
-        match (entry.removals_bytes, &entry.removals_sha256) {
-            (None, None) => {}
-            (Some(bytes), Some(sha)) => match usize::try_from(bytes) {
-                Ok(end) if end <= removals.len() => {
-                    if to_hex(&Sha256::digest(&removals[..end])) != *sha {
-                        faults.push(fault(RootMismatch::RemovalsChanged));
+        let covered = [
+            (
+                entry.removals_bytes,
+                &entry.removals_sha256,
+                &removals,
+                RootMismatch::RemovalsShorter,
+                RootMismatch::RemovalsChanged,
+            ),
+            (
+                entry.labels_bytes,
+                &entry.labels_sha256,
+                &labels,
+                RootMismatch::LabelsShorter,
+                RootMismatch::LabelsChanged,
+            ),
+        ];
+        for (bytes, sha, file, shorter, changed) in covered {
+            let reason = match (bytes, sha) {
+                (None, None) => None,
+                (Some(bytes), Some(sha)) => match usize::try_from(bytes) {
+                    Ok(end) if end <= file.len() => {
+                        (to_hex(&Sha256::digest(&file[..end])) != *sha).then_some(changed)
                     }
-                }
-                _ => faults.push(fault(RootMismatch::RemovalsShorter)),
-            },
-            _ => faults.push(fault(RootMismatch::RemovalsChanged)),
+                    _ => Some(shorter),
+                },
+                _ => Some(changed),
+            };
+            if let Some(reason) = reason {
+                faults.push(RootFault {
+                    line: *line,
+                    reason,
+                    stored: entry.clone(),
+                });
+            }
         }
     }
 
@@ -2549,6 +2588,63 @@ mod tests {
         assert_eq!(stored_lines(&root).len(), before + 1);
         let report = verify_roots(&root).unwrap();
         assert!(report.is_ok(), "{report:?}");
+    }
+
+    /// A signed store with two label lines under its newest root.
+    fn store_with_labels() -> (tempfile::TempDir, AgentRoot, Ledger) {
+        let (dir, root, ledger) = signed_store();
+        let mut log = crate::labels::LabelLog::new(root.provenance_labels());
+        for id in [EVT_A, EVT_B] {
+            let line = crate::labels::AppendEvidence::in_process().line(id, "t".into(), "h");
+            log.append(&line).unwrap();
+        }
+        ledger.record_root(1_751_500_900).unwrap();
+        assert!(verify_roots(&root).unwrap().is_ok());
+        (dir, root, ledger)
+    }
+
+    fn label_reasons(root: &AgentRoot) -> Vec<RootMismatch> {
+        verify_roots(root)
+            .unwrap()
+            .faults
+            .into_iter()
+            .map(|f| f.reason)
+            .collect()
+    }
+
+    #[test]
+    fn verify_roots_reports_an_edited_label_line() {
+        // DMD-252: the same check removal records get.
+        let (_dir, root, _ledger) = store_with_labels();
+        let path = root.provenance_labels();
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            text.replacen("\"claimed_harness\":\"h\"", "\"claimed_harness\":\"x\"", 1),
+        )
+        .unwrap();
+        assert_eq!(label_reasons(&root), vec![RootMismatch::LabelsChanged]);
+    }
+
+    #[test]
+    fn verify_roots_reports_a_deleted_label_line() {
+        let (_dir, root, _ledger) = store_with_labels();
+        let path = root.provenance_labels();
+        let text = fs::read_to_string(&path).unwrap();
+        let first = text.split_inclusive('\n').next().unwrap().to_owned();
+        fs::write(&path, first).unwrap();
+        assert_eq!(label_reasons(&root), vec![RootMismatch::LabelsShorter]);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(label_reasons(&root), vec![RootMismatch::LabelsShorter]);
+    }
+
+    #[test]
+    fn label_lines_appended_after_a_root_are_not_faults() {
+        let (_dir, root, _ledger) = store_with_labels();
+        let mut log = crate::labels::LabelLog::new(root.provenance_labels());
+        let line = crate::labels::AppendEvidence::in_process().line(EVT_A, "t".into(), "h");
+        log.append(&line).unwrap();
+        assert!(verify_roots(&root).unwrap().is_ok());
     }
 
     #[test]

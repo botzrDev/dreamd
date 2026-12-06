@@ -467,3 +467,128 @@ fn removal_records_of_both_versions_verify_and_a_mixed_one_is_corrupt() {
     assert_eq!(report.records[0].record.cap(), None);
     assert_eq!(report.records[1].record.cap(), Some(Label::Legacy));
 }
+
+// ---- doctor --trust (DMD-252) ----
+
+#[test]
+fn check_counts_live_events_per_label_and_channel() {
+    let s = Store::new();
+    s.live(&['A', 'B', 'C', 'D']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::Migration, None);
+    s.label('C', Channel::InProcess, Some("unknown"));
+    // A second line for A, lower: it sets A's label and channel.
+    s.label('A', Channel::Migration, None);
+    // A line for an event that left the log is kept and counted, not a fault.
+    s.label('Z', Channel::UnixSocket, None);
+    let report = check::check(&s.root, NOW).unwrap();
+    assert_eq!(report.live_events, 4);
+    assert_eq!(report.unlabelled, vec![eid('D')]);
+    assert_eq!(report.faults(), 1, "{report:?}");
+    assert_eq!(report.lines_for_gone_events, 1);
+    let by_label: Vec<(Label, u64)> = report.by_label.into_iter().collect();
+    assert_eq!(
+        by_label,
+        vec![
+            (Label::Unknown, 2),
+            (Label::Legacy, 2),
+            (Label::LocalUnverified, 0),
+            (Label::RegisteredClient, 0),
+            (Label::Daemon, 0),
+        ]
+    );
+    let by_channel: Vec<(String, u64)> = report.by_channel.into_iter().collect();
+    assert_eq!(
+        by_channel,
+        vec![
+            ("in_process".to_owned(), 1),
+            ("migration".to_owned(), 2),
+            ("none".to_owned(), 1),
+        ]
+    );
+    assert_eq!(report.counter_rollbacks, 0);
+    assert_eq!(report.harness_mismatch, 0);
+}
+
+#[test]
+fn check_of_a_labelled_store_is_clean_and_writes_nothing() {
+    let s = Store::new();
+    s.live(&['A']);
+    s.label('A', Channel::UnixSocket, None);
+    let before = fs::read(s.root.provenance_labels()).unwrap();
+    let report = check::check(&s.root, NOW).unwrap();
+    assert_eq!(report.faults(), 0, "{report:?}");
+    assert_eq!(report.labels.entries.len(), 1);
+    assert_eq!(fs::read(s.root.provenance_labels()).unwrap(), before);
+    assert!(!s.root.provenance_roots().exists());
+}
+
+#[test]
+fn check_flags_a_corrupt_label_line() {
+    let s = Store::new();
+    s.live(&['A']);
+    s.label('A', Channel::UnixSocket, None);
+    let path = s.root.provenance_labels();
+    let mut bytes = fs::read(&path).unwrap();
+    let raised = String::from_utf8(bytes.clone())
+        .unwrap()
+        .replace("\"rank\":20", "\"rank\":40");
+    bytes.extend(raised.as_bytes());
+    bytes.extend(b"garbage\n");
+    fs::write(&path, bytes).unwrap();
+    let report = check::check(&s.root, NOW).unwrap();
+    assert_eq!(report.labels.corrupt_lines, vec![2, 3]);
+    assert_eq!(report.faults(), 2);
+}
+
+#[test]
+fn check_flags_every_lesson_on_a_cycle_of_inputs() {
+    let s = Store::new();
+    s.live(&['A', 'B', 'C']);
+    for c in ['A', 'B', 'C'] {
+        s.label(c, Channel::UnixSocket, None);
+    }
+    let line = |from: &str, to: &str| {
+        format!(
+            "{{\"schema_version\":\"provenance/1.0\",\"kind\":\"lesson_input\",\"from\":\"{from}\",\"to\":\"{to}\",\"cycle_id\":\"cyc_x\"}}\n"
+        )
+    };
+    let ledger = [
+        line(&eid('A'), &lsn('A')),
+        line(&lsn('B'), &lsn('A')),
+        line(&lsn('A'), &lsn('B')),
+        // C reads B, but is not on the cycle itself.
+        line(&lsn('B'), &lsn('C')),
+    ]
+    .concat();
+    fs::write(s.root.provenance_ledger(), ledger).unwrap();
+    let report = check::check(&s.root, NOW).unwrap();
+    assert_eq!(report.edge_cycles, vec![lsn('A'), lsn('B')]);
+    assert_eq!(report.faults(), 2);
+}
+
+#[test]
+fn check_reports_a_label_line_edited_under_a_stored_root() {
+    let s = Store::new();
+    s.live(&['A']);
+    s.label('A', Channel::UnixSocket, None);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A')]);
+    s.ledger().record_root(NOW).unwrap();
+    let report = check::check(&s.root, NOW).unwrap();
+    assert_eq!(report.faults(), 0, "{report:?}");
+    assert_eq!(report.covered_lines, 1);
+
+    let path = s.root.provenance_labels();
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replace(
+            "\"claimed_harness\":\"test\"",
+            "\"claimed_harness\":\"tesx\"",
+        ),
+    )
+    .unwrap();
+    let report = check::check(&s.root, NOW).unwrap();
+    let reasons: Vec<_> = report.root_faults.iter().map(|f| f.reason).collect();
+    assert_eq!(reasons, vec![provenance::RootMismatch::LabelsChanged]);
+}

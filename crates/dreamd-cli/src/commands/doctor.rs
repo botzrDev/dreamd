@@ -43,6 +43,14 @@
 //! fault. An orphan edge of an event a removal record names is printed as
 //! `forgotten`, not as a fault (DMD-114). It only reads the ledger; it does not rewrite it, and `--repair`
 //! does not touch it either (BZR-148).
+//!
+//! `--trust` checks the trust label lines (DMD-252): covered label bytes the
+//! stored roots no longer match (`labels_shorter`, `labels_changed`), lines
+//! that are not label lines (`corrupt_label`), live events with no label line
+//! (`unlabelled_event`), lessons on a cycle of lesson inputs (`edge_cycle`)
+//! and client counters that went down (`counter_rollback`), and fails the run
+//! on any. It reports the `harness_mismatch` count and the live events per
+//! label and per channel. It only reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -81,6 +89,8 @@ pub struct DoctorFlags {
     /// Print the provenance ledger verify report; flag orphans, missing
     /// edges, and corrupt lines.
     pub provenance: bool,
+    /// Check the trust label lines and count labels (DMD-252).
+    pub trust: bool,
 }
 
 /// Run `dreamd doctor` and write output to `out` (repair refusals go to `err`).
@@ -406,6 +416,10 @@ pub fn run(
 
     if flags.provenance {
         all_ok &= check_provenance(agent_root, out)?;
+    }
+
+    if flags.trust {
+        all_ok &= check_trust(agent_root, now_sec, out)?;
     }
 
     all_ok &= check_dream_cycle_wal(agent_root, flags.repair, out)?;
@@ -1212,8 +1226,20 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
                     )
                 })
                 .count();
+        let label_faults = roots
+            .faults
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.reason,
+                    RootMismatch::LabelsShorter | RootMismatch::LabelsChanged
+                )
+            })
+            .count();
         let warning = if removal_faults > 0 {
             "a removal record was edited, deleted or does not match the stored roots"
+        } else if label_faults > 0 {
+            "a trust label line was edited or deleted after a stored root covered it"
         } else if signature_faults > 0 {
             "a stored root's signature is missing or does not verify; it may have been edited"
         } else if root_faults > 0 {
@@ -1285,6 +1311,100 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
             "provenance: skipped_unknown_kind={}",
             report.skipped_unknown_kind
         )?;
+    }
+    Ok(faults == 0)
+}
+
+/// Live-event ids `--trust` prints one by one before it only counts them.
+const TRUST_IDS_SHOWN: usize = 20;
+
+/// `--trust`: check the label lines and count labels (DMD-252). See the
+/// module docs. Reads only.
+fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io::Result<bool> {
+    let report = match dreamd_core::trust::check::check(agent_root, now_sec) {
+        Ok(r) => r,
+        Err(e) => {
+            writeln!(
+                out,
+                "trust: error  [WARNING: could not check the label lines: {e}]"
+            )?;
+            return Ok(false);
+        }
+    };
+    let faults = report.faults();
+    let lines = (report.labels.entries.len() + report.labels.corrupt_lines.len()) as u64;
+    if faults == 0 {
+        writeln!(
+            out,
+            "trust: ok labels_lines={lines} live_events={}",
+            report.live_events
+        )?;
+    } else {
+        for fault in &report.root_faults {
+            writeln!(
+                out,
+                "trust: {} roots_line={} at={} labels_lines={}",
+                fault.reason.as_str(),
+                fault.line,
+                fault.stored.at,
+                fault.stored.labels_lines.unwrap_or(0)
+            )?;
+        }
+        for line in &report.labels.corrupt_lines {
+            writeln!(out, "trust: corrupt_label labels_line={line}")?;
+        }
+        for id in report.unlabelled.iter().take(TRUST_IDS_SHOWN) {
+            writeln!(out, "trust: unlabelled_event event={id}")?;
+        }
+        if report.unlabelled.len() > TRUST_IDS_SHOWN {
+            writeln!(
+                out,
+                "trust: unlabelled_event (+{} more)",
+                report.unlabelled.len() - TRUST_IDS_SHOWN
+            )?;
+        }
+        for id in &report.edge_cycles {
+            writeln!(out, "trust: edge_cycle lesson={id}")?;
+        }
+        let warning = if !report.root_faults.is_empty() {
+            "a label line was edited or deleted after a stored root covered it"
+        } else if !report.labels.corrupt_lines.is_empty() {
+            "a label line does not parse or its rank does not match its label"
+        } else if !report.unlabelled.is_empty() {
+            "live events have no label line and read unknown; if this store was written \
+             before labels, run `dreamd labels migrate --dry-run`"
+        } else {
+            "a lesson is on a cycle of lesson inputs and reads unknown"
+        };
+        writeln!(out, "trust: {faults} fault(s)  [WARNING: {warning}]")?;
+    }
+    writeln!(
+        out,
+        "trust: covered_lines={} uncovered_lines={} lines_for_gone_events={}",
+        report.covered_lines,
+        lines.saturating_sub(report.covered_lines),
+        report.lines_for_gone_events
+    )?;
+    writeln!(
+        out,
+        "trust: counter_rollback={} harness_mismatch={} registered_clients=0",
+        report.counter_rollbacks, report.harness_mismatch
+    )?;
+    let by_label: Vec<String> = report
+        .by_label
+        .iter()
+        .map(|(label, n)| format!("{label}={n}"))
+        .collect();
+    writeln!(out, "trust: labels {}", by_label.join(" "))?;
+    let by_channel: Vec<String> = report
+        .by_channel
+        .iter()
+        .map(|(channel, n)| format!("{channel}={n}"))
+        .collect();
+    if by_channel.is_empty() {
+        writeln!(out, "trust: channels none")?;
+    } else {
+        writeln!(out, "trust: channels {}", by_channel.join(" "))?;
     }
     Ok(faults == 0)
 }

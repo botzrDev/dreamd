@@ -4,7 +4,7 @@ expression: "subcommand_help(\"verify\")"
 ---
 Check proofs, forget receipts and a copied store's provenance files, offline.
 
-Each FILE is a proof from `dreamd proof` or a receipt from `dreamd forget --proof`; the type is read from its schema_version. --store checks ledger.jsonl, roots.jsonl and removals.jsonl against each other and ties each FILE to them. --key names a public key to trust; a signature by another key is a fault. Needs no project, no daemon and no key file. Exits 0 when nothing is flagged, 1 on any fault, 2 on a usage error.
+Each FILE is a proof from `dreamd proof` or a receipt from `dreamd forget --proof`; the type is read from its schema_version. --store checks ledger.jsonl, roots.jsonl, removals.jsonl and labels.jsonl against each other and ties each FILE to them. --key names a public key to trust; a signature by another key is a fault. Needs no project, no daemon and no key file. Exits 0 when nothing is flagged, 1 on any fault, 2 on a usage error.
 
 Usage: verify [OPTIONS] [FILE]...
 
@@ -14,7 +14,7 @@ Arguments:
 
 Options:
       --store <DIR>
-          A copy of a store's provenance files: a project, its .agent/ folder, or a folder holding ledger.jsonl, roots.jsonl and removals.jsonl
+          A copy of a store's provenance files: a project, its .agent/ folder, or a folder holding ledger.jsonl, roots.jsonl, removals.jsonl and labels.jsonl
 
       --key <HEX>
           A public key to trust, 64 lowercase hex. Repeat for more. Without one, any valid signature passes and the key ids are printed

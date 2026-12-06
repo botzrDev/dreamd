@@ -437,3 +437,76 @@ fn a_forgotten_id_stays_in_the_ledger_and_doctor_passes() {
     );
     assert!(!after.contains("provenance: forgotten"), "{after}");
 }
+
+/// `dreamd doctor --trust`; (exit, stdout).
+fn doctor_trust(env: &Env) -> (Option<i32>, String) {
+    let out = env.run(&["doctor", "--trust"]);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn doctor_trust_checks_the_label_lines_and_counts_labels() {
+    // DMD-252. The log was imported by hand, so its events have no label
+    // line until `dreamd labels migrate` gives each one `legacy`.
+    let env = store_after_one_cycle();
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("dreamd labels migrate --dry-run"), "{out}");
+    env.ok(&["labels", "migrate"]);
+    env.ok(&["dream", "--no-llm", "--no-commit"]);
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("trust: ok labels_lines=3 live_events=3\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "trust: labels unknown=0 legacy=3 local_unverified=0 registered_client=0 daemon=0\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("trust: channels migration=3\n"), "{out}");
+    assert!(
+        out.contains("trust: counter_rollback=0 harness_mismatch=0 registered_clients=0\n"),
+        "{out}"
+    );
+
+    // An event appended with no label line is a fault, and reads unknown.
+    let log = env.agent().join("episodic/AGENT_LEARNINGS.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str(&line(
+        "evt_01ARZ3NDEKTSV4RRFFQ69G5FA9",
+        0.5,
+        "rust::clippy",
+        6.0,
+        "clippy D",
+    ));
+    std::fs::write(&log, text).unwrap();
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("trust: unlabelled_event event=evt_01ARZ3NDEKTSV4RRFFQ69G5FA9\n"),
+        "{out}"
+    );
+    assert!(out.contains("trust: 1 fault(s)"), "{out}");
+    assert!(out.contains("channels migration=3 none=1"), "{out}");
+
+    // A covered label line edited by hand.
+    let labels = env.agent().join(".dreamd/provenance/labels.jsonl");
+    let raised = std::fs::read_to_string(&labels).unwrap().replacen(
+        "\"channel\":\"migration\"",
+        "\"channel\":\"daemon___\"",
+        1,
+    );
+    std::fs::write(&labels, raised).unwrap();
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("trust: labels_changed roots_line="), "{out}");
+    // --provenance sees it too.
+    let (_, out) = doctor_provenance(&env);
+    assert!(out.contains("reason=labels_changed"), "{out}");
+}

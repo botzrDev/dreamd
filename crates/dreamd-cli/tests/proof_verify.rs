@@ -349,10 +349,13 @@ fn an_audit_bundle_verifies_offline_and_holds_no_memory_content() {
         receipt.to_str().unwrap(),
     ]);
     assert!(
-        summary.starts_with(&format!("audit: bundle={b} files=5 ")),
+        summary.starts_with(&format!("audit: bundle={b} files=6 ")),
         "{summary}"
     );
     assert!(summary.contains(" removals=1 receipts=1 "), "{summary}");
+    // DMD-252: the label lines travel with the bundle (none here: the log
+    // was imported by hand and never migrated).
+    assert!(summary.contains(" receipts=1 labels=0 "), "{summary}");
     assert!(summary.contains(" signed=true key="), "{summary}");
     assert!(
         summary.contains(&format!("audit: check it with: dreamd verify --bundle {b}")),
@@ -403,6 +406,59 @@ fn an_audit_bundle_verifies_offline_and_holds_no_memory_content() {
         "{out}"
     );
     assert!(out.contains("reason=no_removal_record"), "{out}");
+}
+
+#[test]
+fn verify_store_checks_the_label_lines_with_no_key_and_no_project() {
+    // DMD-252: label lines carry no signature of their own; the signed
+    // stored roots cover them, and each line must parse with its label's rank.
+    let env = store_after_one_cycle();
+    // Label the imported events, and store a root that covers the lines.
+    env.ok(&["labels", "migrate"]);
+    env.ok(&["dream", "--no-llm", "--no-commit"]);
+    let copy = tempfile::tempdir().unwrap();
+    for name in [
+        "ledger.jsonl",
+        "roots.jsonl",
+        "removals.jsonl",
+        "labels.jsonl",
+    ] {
+        let from = env.agent().join(".dreamd/provenance").join(name);
+        if from.exists() {
+            std::fs::copy(&from, copy.path().join(name)).unwrap();
+        }
+    }
+    let dir = copy.path().to_str().unwrap();
+    let (code, out) = verify(&env, &["--store", dir]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains(" labels=3\n"), "{out}");
+
+    // Raise one covered label by hand: the stored roots no longer match.
+    let labels = copy.path().join("labels.jsonl");
+    let text = std::fs::read_to_string(&labels).unwrap();
+    assert!(text.contains("\"label\":\"legacy\",\"rank\":10"), "{text}");
+    let raised = text.replacen(
+        "\"label\":\"legacy\",\"rank\":10",
+        "\"label\":\"daemon\",\"rank\":40",
+        1,
+    );
+    std::fs::write(&labels, &raised).unwrap();
+    let (code, out) = verify(&env, &["--store", dir]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("verify: fault store reason=labels_changed"),
+        "{out}"
+    );
+
+    // A line appended after the roots is not covered, but must still parse.
+    std::fs::write(&labels, format!("{text}not a label\n")).unwrap();
+    let (code, out) = verify(&env, &["--store", dir]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("verify: fault store reason=corrupt_label labels_line=4"),
+        "{out}"
+    );
+    assert!(!out.contains("labels_changed"), "{out}");
 }
 
 #[test]

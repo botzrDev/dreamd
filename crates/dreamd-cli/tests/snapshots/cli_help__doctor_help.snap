@@ -19,5 +19,8 @@ Options:
       --provenance
           Recompute the provenance Merkle root and list orphan edges, missing lesson and recurrence edges, and corrupt ledger lines. Reads the ledger. Does not rewrite it
 
+      --trust
+          Check the trust label lines: covered lines the stored roots no longer match, corrupt lines, live events with no label, and cycles among lesson inputs. Counts live events per label and per channel. A label says which channel a memory came through, not that it is true. Reads only
+
   -h, --help
           Print help
