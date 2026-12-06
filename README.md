@@ -17,7 +17,13 @@
 
 dreamd is the audit and trust layer for what your AI agents learn. It is self-hosted, so the record stays on your hardware, it works with any MCP-aware agent on any model, and it shows where each memory came from.
 
-Want to shape what comes next? Talk to us about a design partnership in [Discussions](https://github.com/botzrDev/dreamd/discussions).
+```bash
+npx -y dreamd-mcp setup   # scaffold .agent/ and wire your harness once per user
+```
+
+![dreamd blame finds the memory behind a bad answer, dreamd forget removes it and writes a receipt, and the same query no longer returns it](docs/assets/blame-forget.gif)
+
+Recorded live on dreamd 1.2.0, sped up 1.5x: `blame` finds the event behind a bad answer, `forget` removes it with a receipt, and the same query comes back without it. Tape: [docs/assets/blame-forget.tape](docs/assets/blame-forget.tape).
 
 **The problem.** Coding agents now write their own memories. When one picks up a bad lesson, most teams can't tell where it came from or whether it's really gone.
 
@@ -27,19 +33,9 @@ Want to shape what comes next? Talk to us about a design partnership in [Discuss
 - **Remove it.** `dreamd forget <event-id>` takes a memory and the lesson state built from it out of the live record and search, and writes a receipt. It does not remove every copy: earlier git commits keep one until you rewrite them, and [What works today](#what-works-today) lists the other places a copy can stay.
 - **Review it.** Memory is plain JSONL and Markdown, committed with your code, so you review what agents learned in a pull request and take back a dream cycle with `dreamd undo-cycle`.
 
-**What's next.** Trust labels on every memory, and a managed plan where we keep your dreamd servers healthy while your data never leaves the building. Neither has shipped yet; see [What's next](#whats-next).
-
 **Who it's for.** First, coding teams of about ten or more developers running several coding agents. Next, teams that run agents for other people and won't send that memory to someone else's cloud.
 
 Self-hosted, single binary, Apache-2.0, no telemetry.
-
-```bash
-npx -y dreamd-mcp setup   # scaffold .agent/ and wire your harness once per user
-```
-
-![dreamd blame finds the memory behind a bad answer, dreamd forget removes it and writes a receipt, and the same query no longer returns it](docs/assets/blame-forget.gif)
-
-Recorded live on dreamd 1.2.0, sped up 1.5x: `blame` finds the event behind a bad answer, `forget` removes it with a receipt, and the same query comes back without it. Tape: [docs/assets/blame-forget.tape](docs/assets/blame-forget.tape).
 
 ---
 
@@ -122,7 +118,15 @@ Released in **v1.5.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, m
 
 To undo a whole dream cycle, stop the daemon and run `dreamd undo-cycle <commit>` with its `dreamd: cycle` commit. It puts back the `LESSONS.md`, pins and archived events the cycle changed, keeps every event appended before or after it, and refreshes the recall index. An event `forget` removed is never brought back. `--dry-run` prints the plan. A clone or a worktree of the project has the committed memory; with a daemon running, run `dreamd init` once in it ([GUIDE §9](./GUIDE.md#9-clones-and-worktrees)).
 
-**What dreamd does not do.** It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)). `source_harness` is asserted by the caller, not verified. Stored ledger roots and the forget receipt are signed with a per-user key in `~/.agent/provenance_key.json`; a signature shows who wrote a record, not that it is true, and the key holder can rewrite and sign again. There are no trust labels yet. `forget` does not remove every copy of a memory: git history, dream cycle commit messages, clones and remotes, agent transcripts, model providers that received the text, logs and backups can keep it, and the receipt records the removal, not that every copy is gone ([docs/provenance.md](./docs/provenance.md#dreamd-forget-event_id)). dreamd makes bad memory traceable and removable; it does not make it impossible.
+**What dreamd does not do.**
+
+- It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)).
+- `source_harness` is asserted by the caller, not verified.
+- Stored ledger roots and the forget receipt are signed with a per-user key in `~/.agent/provenance_key.json`. A signature shows who wrote a record, not that it is true, and the key holder can rewrite and sign again.
+- There are no trust labels yet.
+- `forget` does not remove every copy of a memory: git history, dream cycle commit messages, clones and remotes, agent transcripts, model providers that received the text, logs and backups can keep it. The receipt records the removal, not that every copy is gone ([docs/provenance.md](./docs/provenance.md#dreamd-forget-event_id)).
+
+dreamd makes bad memory traceable and removable; it does not make it impossible.
 
 **Benchmarks.** **WasTrue** tests whether a memory system updates a fact that later changes; the harness here is a scaffold and no results are published yet ([scripts/benchmark/README.md](./scripts/benchmark/README.md)). The **coding recall oracle** is a 12-episode in-repo check, not a general benchmark and not a study result. `python3 scripts/benchmark/coding_oracle.py` prints `dreamd_only=12 both=0 stuffing_only=0 neither=0 n=12`: after one `dreamd dream --no-llm`, k=32 recall packed to the same token budget found the 12 episodes that context stuffing missed.
 
@@ -156,14 +160,7 @@ The npm package downloads a prebuilt binary for Linux x86_64 and macOS. On nativ
 
 stdio is the default transport. `dreamd mcp --bind 127.0.0.1:<port>` is an opt-in Streamable HTTP server at `/mcp`. It is unauthenticated, and it is only in source builds with `--features mcp-http`. See [docs/mcp-transports.md](./docs/mcp-transports.md).
 
-### Upgrading from 1.4.x
-
-Nothing in your store changes: the record schema (`1.0.0`) and the index schema are the same, so there is no migration and no index rebuild.
-
-1. Replace a running daemon. A client refuses a daemon of another version, so a 1.4.x `dreamd watch` left running answers every MCP call with `version mismatch`. Run `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch` if you use the daemon. If a `dreamd service` unit runs it, also run the `service install` and `service restart` commands `update` prints. With a cargo-installed `dreamd`, stop the old daemon and run `dreamd watch`.
-2. Reload your MCP harness.
-
-Your project `.mcp.json`, `.cursor/mcp.json` and `CLAUDE.md` or `AGENTS.md` block from an earlier setup keep working as they are. To switch to the per-user install, run `npx -y dreamd-mcp setup` in a project once: it adds the `dreamd` entry to `~/.claude.json` and `~/.cursor/mcp.json` and the block to `~/.claude/CLAUDE.md`, and leaves the project files byte for byte. Where a project and the user config both name `dreamd`, the harness uses the project entry, and both run the same `npx -y dreamd-mcp`. You can then remove the `dreamd` entry and block from the project files, or keep them if your team commits them. An offline host keeps the hand-written config from [docs/air-gapped.md](./docs/air-gapped.md#5-point-the-agent-harness-at-the-binary): do not run a plain `setup` there.
+Upgrading from an earlier release: [docs/upgrading.md](./docs/upgrading.md).
 
 ### Cargo
 
@@ -195,37 +192,9 @@ Recall ranks episodes and lessons with BM25 × salience (age decay, pain, import
 
 ## What dreamd writes
 
-| Location | Contents | Commit? |
-|---|---|---|
-| `<project>/.agent/` | Episodic JSONL, semantic lessons, personal prefs | **Yes** (this is the shared memory) |
-| `<project>/.agent/.dreamd/` | Local index, daemon state, `config.toml`, provenance ledger, decay archive (`snapshots/`), memory branches (`branches/`) | No (gitignored by `init`); `git clean -fdX` deletes it, see [troubleshooting](docs/troubleshooting.md#git-clean--fdx-deleted-agentdreamd) |
-| `~/.claude.json` | The `dreamd` entry under `mcpServers` (Claude Code), from `setup`. Every other byte of the file is kept | No |
-| `~/.claude/CLAUDE.md` | The dreamd block that tells each Claude Code session to search memory, from `setup` | No |
-| `~/.cursor/mcp.json` | The `dreamd` entry for Cursor, from `setup` | No |
-| `~/.agent/registry.toml` | Which projects have a store | No |
-| `~/.agent/dreamd.sock` | Daemon API socket (while running) | No |
-| `~/.agent/star-asked` | Set after setup has asked for a GitHub star, once per user | No |
+Memory lives in `<project>/.agent/` and is committed with your code; only `.agent/.dreamd/` (index, daemon state, ledger) is local and gitignored. `setup` also adds a `dreamd` entry to `~/.claude.json` and `~/.cursor/mcp.json` and a dreamd block to `~/.claude/CLAUDE.md`. Every file and folder it touches, and how to uninstall: [docs/what-dreamd-writes.md](./docs/what-dreamd-writes.md).
 
-`setup` scaffolds the store by calling `init`, then writes the harness MCP config and the dreamd block in your user files (above). For Cursor it also writes `.cursor/rules/dreamd-recall.mdc` in the project, because Cursor has no user-level rule file. With `--scope project`, it writes `.mcp.json` and `.cursor/mcp.json` in the project instead, and for Claude Code a dreamd block in the project. With an `AGENTS.md` at the project root, the block goes there, and a missing `CLAUDE.md` becomes the one line `@AGENTS.md`, which Claude Code needs to keep loading `AGENTS.md`; a `CLAUDE.md` of your own that does not import `AGENTS.md` keeps the block instead. Without an `AGENTS.md`, the block goes into `CLAUDE.md`. Both are idempotent. To uninstall from a machine, run `npx -y dreamd-mcp uninstall`. On a tty it waits for `y`; pass `--yes` in a script. Without a tty and without `--yes` it exits 2 and changes nothing. Project `.agent/` stores are left in place. `npx -y` is npx's flag, not dreamd's `--yes`. `npx -y dreamd-mcp init --uninstall-project` drops only the registry entry; `dreamd init` puts it back and does not rewrite the store.
-
----
-
-## All inspection commands
-
-The MCP surface is two tools (`search_nodes`, `append_node`). Everything else is CLI over the same files. `dreamd <cmd> --help` is the reference for flags.
-
-| Command | What it does |
-|---|---|
-| `dreamd recall <query>` | Ranked search as a markdown table. `--explain` prints the salience factors per hit; `--without <id>` / `--without-cluster <prefix>` drop hits before top-k, so you can see the answer without a suspect memory |
-| `dreamd blame <query>` | Which stored memories drove a query's ranking: id, timestamp, `skill_action`, content, bm25, salience, total, layer. `--json` for one compact array |
-| `dreamd score` | Top memories by salience alone, no query |
-| `dreamd salience-drift` | Salience distribution, top clusters, and drift against the snapshot from seven days earlier. See [docs/observability.md](./docs/observability.md) |
-| `dreamd report` | Repeat failures per cluster, before and after its lesson. See [docs/report.md](./docs/report.md) |
-| `dreamd dream --dry` | Print the `LESSONS.md` the next cycle would write, without writing |
-| `dreamd undo-cycle <commit>` | Take back one dream cycle without `git revert`. `--dry-run` prints the plan. Refuses while the daemon is running |
-| `dreamd forget <event-id>` | Remove one episodic event and the lesson state built from it. `--dry-run` writes nothing; `--proof <path>` writes a signed receipt (`forget-receipt/1.2`). Refuses while the daemon is running. What it clears and what it leaves: [What works today](#what-works-today) |
-| `dreamd doctor --provenance` | Recompute the provenance ledger's Merkle root and list orphan edges, missing edges and corrupt lines. Read-only. See [docs/provenance.md](./docs/provenance.md) |
-| `dreamd memory branch\|checkout\|branches\|delete\|diff\|bisect` | Deprecated in 1.2.0, removed in 2.0. `.agent/` is plain files, so use git. See [docs/branching-guide.md](./docs/branching-guide.md) |
+The MCP surface is two tools (`search_nodes`, `append_node`). Everything else is CLI over the same files: [docs/cli.md](./docs/cli.md) maps every command, and `dreamd <cmd> --help` is the reference for flags.
 
 ---
 
@@ -263,30 +232,6 @@ The prebuilt Linux x86_64 binary is one static build with no glibc requirement, 
 
 ---
 
-## Release history
-
-| Version | What |
-|---|---|
-| **v1.5.0** (2026-12-03) | Install once per user: `dreamd setup` wires `~/.claude.json`, `~/.cursor/mcp.json` and `~/.claude/CLAUDE.md` (`--scope project` keeps the project files); `forget` also reports commit messages, the git reflog, the daemon log and partial copies under `.agent/`, and its `git filter-repo` command rewrites those messages; `doctor --provenance` passes after a forget; the test suite passes on Windows |
-| **v1.4.6** (2026-11-30) | Audit handover: `dreamd audit export` writes one signed bundle an auditor checks offline with `dreamd verify --bundle`; `dreamd holdout` runs a randomized pilot for `dreamd report`; ed25519-dalek 3.0 clears RUSTSEC-2026-0620 with the same keys and signatures; air-gapped install guide and compliance map |
-| **v1.4.5** (2026-11-29) | The trust baseline: `forget` clears the copies dreamd keeps under `.agent/`, reads `.agent/` again and names the git commits that keep a copy; stored ledger roots and the forget receipt are signed; new `dreamd report`, `undo-cycle`, `proof` and `verify`; several lessons per cycle with `lesson_clusters`; rmcp 3.12.0 clears five advisories |
-| **v1.4.1** (2026-11-27) | In daemon mode, a project whose path ends in a space or tab is refused instead of reaching another folder; after `update`, an installed `dreamd service` still starts, and one whose binary is gone is reported; a SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops the native daemon |
-| **v1.4.0** (2026-11-20) | Recall takes any text, in one order, with `k` at most 100; each project is redacted and configured by its own config; an API key goes only to its own vendor; a dream cycle keeps a hand-edited `LESSONS.md` and commits only on a branch; every client call has a deadline and checks the daemon's version first; `setup` keeps a repo's `AGENTS.md` loaded in Claude Code |
-| **v1.3.2** (2026-11-17) | `dreamd watch` opens a project again when `git clean -fdX` deletes its `.agent/.dreamd/`, and no dreamd process writes into a store that replaced its own; an empty dedup key no longer drops learnings; `watch` no longer deletes a file at `DREAMD_SOCK` that is not a socket |
-| **v1.3.1** (2026-11-16) | A failed dream cycle no longer blocks the next one; an event's content can no longer forge a lesson; the first requests to a project, at once or after it idles, no longer fail on the daemon's own writer lock; an idle `dreamd mcp` session no longer holds a connection to the daemon |
-| **v1.3.0** (2026-11-07) | Recall ranks the event that has a multi-word query's missing words, and a fat `skill_action` parent no longer outweighs a more painful child (`SPEC.md` v0.2); recall hits carry their `id`; the dream cycle's git commit runs again; a client and a daemon of different versions say so |
-| **v1.2.2** (2026-11-04) | `dreamd setup` through npx names `npx -y dreamd-mcp …` commands, and its card lists everything it wrote with an Undo line for each |
-| **v1.2.1** (2026-11-03) | Static Linux binary with no glibc requirement (runs on Ubuntu 20.04 and 22.04, Debian 12 and Alpine); fixes from the 1.2.0 torture session; the npm shim forwards every `dreamd` command |
-| **v1.2.0** (2026-10-29) | Windows dream cycle and Tantivy index; audit fixes (writer lock, atomic dream cycle, faithful log rewrites, index coverage); deprecates `dreamd memory` branch commands, `vectors enable` and `dream --auto` for removal in 2.0. No 1.1.0 tag |
-| **v1.0.1** (2026-10-21) | Dependency security fixes |
-| **v1.0.0** (2026-10-02) | Provenance ledger and `doctor --provenance`, `dreamd forget`, `dreamd blame`, `recall --without`, `salience-drift`, `explain=1` citations on HTTP recall |
-| **v0.1.1** (2026-09-14) | LLM dream cycle, `LESSONS.md` semantic layer, Windows watch and learn, `dreamd service` |
-| **v0.1.0** (2026-08-05) | BM25 lexical recall, Linux and macOS, deterministic dream cycle, npm `dreamd-mcp` |
-
-Full notes: [CHANGELOG.md](./CHANGELOG.md).
-
----
-
 ## Documentation
 
 | Doc | What |
@@ -294,6 +239,7 @@ Full notes: [CHANGELOG.md](./CHANGELOG.md).
 | [GUIDE.md](./GUIDE.md) | 20-minute walkthrough, including inspect and undo |
 | [docs/README.md](./docs/README.md) | Full documentation index |
 | [docs/air-gapped.md](./docs/air-gapped.md) | Self-hosted and air-gapped install, with no outbound network |
+| [docs/cli.md](./docs/cli.md) | Every command, with links to its detail page |
 | [docs/compliance.md](./docs/compliance.md) | One-page map from GDPR, the EU AI Act, FINRA and CSA guidance to dreamd features, and what decay and retention keep |
 | [docs/provenance.md](./docs/provenance.md) | Provenance ledger format and what `doctor --provenance` checks |
 | [docs/observability.md](./docs/observability.md) | Recall citations, `blame`, counterfactual recall and salience drift |
@@ -305,6 +251,9 @@ Full notes: [CHANGELOG.md](./CHANGELOG.md).
 | [docs/salience.md](./docs/salience.md) | Salience formula deep-dive |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Engineering decisions |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Dev setup and RFC process |
+| [docs/what-dreamd-writes.md](./docs/what-dreamd-writes.md) | Every file and folder dreamd and `setup` write, and how to uninstall |
+| [docs/upgrading.md](./docs/upgrading.md) | Upgrading from an earlier release |
+| [CHANGELOG.md](./CHANGELOG.md) | Every release, with notes |
 
 ---
 
@@ -323,6 +272,8 @@ dreamd is open source under Apache-2.0 and built by a small team. A star on the 
 - [GitHub Sponsors](https://github.com/sponsors/botzrDev)
 - [Patreon](https://www.patreon.com/c/dreamd_dev)
 - [Ko-fi](https://ko-fi.com/dreamd_dev)
+
+Want to shape what comes next? Talk to us about a design partnership in [Discussions](https://github.com/botzrDev/dreamd/discussions).
 
 ### Sponsors
 
