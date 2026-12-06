@@ -1333,6 +1333,10 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
     };
     let faults = report.faults();
     let lines = (report.labels.entries.len() + report.labels.corrupt_lines.len()) as u64;
+    // DMD-253: active registered clients (key present, not revoked).
+    let registered_clients = dreamd_core::clients::list(agent_root)
+        .map(|all| all.iter().filter(|c| c.is_active()).count())
+        .unwrap_or(0);
     if faults == 0 {
         writeln!(
             out,
@@ -1366,6 +1370,12 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
         for id in &report.edge_cycles {
             writeln!(out, "trust: edge_cycle lesson={id}")?;
         }
+        for (line, client) in &report.counter_rollback_lines {
+            writeln!(
+                out,
+                "trust: counter_rollback client={client} labels_line={line}"
+            )?;
+        }
         let warning = if !report.root_faults.is_empty() {
             "a label line was edited or deleted after a stored root covered it"
         } else if !report.labels.corrupt_lines.is_empty() {
@@ -1373,8 +1383,10 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
         } else if !report.unlabelled.is_empty() {
             "live events have no label line and read unknown; if this store was written \
              before labels, run `dreamd labels migrate --dry-run`"
-        } else {
+        } else if !report.edge_cycles.is_empty() {
             "a lesson is on a cycle of lesson inputs and reads unknown"
+        } else {
+            "a client counter went down: a label line was edited after it was written"
         };
         writeln!(out, "trust: {faults} fault(s)  [WARNING: {warning}]")?;
     }
@@ -1387,8 +1399,8 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
     )?;
     writeln!(
         out,
-        "trust: counter_rollback={} harness_mismatch={} registered_clients=0",
-        report.counter_rollbacks, report.harness_mismatch
+        "trust: counter_rollback={} harness_mismatch={} registered_clients={}",
+        report.counter_rollbacks, report.harness_mismatch, registered_clients
     )?;
     let by_label: Vec<String> = report
         .by_label

@@ -11,11 +11,13 @@
 //! - `unlabelled_event`: a live event with no label line.
 //! - `edge_cycle`: a lesson on a cycle of lesson inputs. Every lesson on it
 //!   reads `unknown` at recall.
-//! - `counter_rollback`: a registered client's counter went down. No client
-//!   can register yet (DMD-253), so this is always zero for now.
+//! - `counter_rollback`: a line whose client MAC checked `ok` carries a
+//!   counter at or below an earlier `ok` line of the same client (DMD-253).
+//!   The writer accepts only rising counters, so this means a hand edit.
 //!
-//! Report only: the `harness_mismatch` count (also zero until clients can
-//! register), and the live events per label and per channel.
+//! Report only: the `harness_mismatch` count (lines whose registered client
+//! name differs from the claimed harness), and the live events per label and
+//! per channel.
 //!
 //! A clean check shows that the label lines the stored roots cover are the
 //! ones the holder of the provenance key stored, unchanged since. It does
@@ -46,10 +48,13 @@ pub struct TrustCheck {
     pub unlabelled: Vec<String>,
     /// Lessons on a cycle of lesson inputs, in id order.
     pub edge_cycles: Vec<String>,
-    /// Registered clients whose counter went down. None can register yet.
+    /// Label lines whose client counter is not above an earlier accepted
+    /// one of the same client: `(labels line, client id)`, in file order.
+    pub counter_rollback_lines: Vec<(u64, String)>,
+    /// How many such lines.
     pub counter_rollbacks: u64,
     /// Label lines whose registered client name differs from the claimed
-    /// harness. None can register yet.
+    /// harness.
     pub harness_mismatch: u64,
     /// Live events per label (lowest line per event; `unknown` when it has
     /// none), every label listed.
@@ -129,14 +134,30 @@ pub fn check(agent_root: &AgentRoot, now_sec: i64) -> Result<TrustCheck, TrustEr
         *by_channel.entry(channel.to_owned()).or_default() += 1;
     }
 
+    // DMD-253: accepted client counters only rise, per client, in file order.
+    let mut highest: HashMap<&str, u64> = HashMap::new();
+    let mut rollbacks: Vec<(u64, String)> = Vec::new();
+    for entry in &report.entries {
+        if let Some((id, counter)) = &entry.client {
+            match highest.get(id.as_str()) {
+                Some(high) if counter <= high => rollbacks.push((entry.line, id.clone())),
+                _ => {
+                    highest.insert(id.as_str(), *counter);
+                }
+            }
+        }
+    }
+    let harness_mismatch = report.entries.iter().filter(|e| e.harness_mismatch).count() as u64;
+
     Ok(TrustCheck {
         root_faults,
         covered_lines,
         live_events: live.len(),
         unlabelled,
         edge_cycles: lessons_on_cycles(&index),
-        counter_rollbacks: 0,
-        harness_mismatch: 0,
+        counter_rollbacks: rollbacks.len() as u64,
+        counter_rollback_lines: rollbacks,
+        harness_mismatch,
         by_label,
         by_channel,
         lines_for_gone_events,

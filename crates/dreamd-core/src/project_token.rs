@@ -143,7 +143,7 @@ pub fn load_or_mint(project_root: &Path) -> io::Result<ProjectToken> {
 }
 
 /// Create `path` new and write `contents`, `0600` on Unix.
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);

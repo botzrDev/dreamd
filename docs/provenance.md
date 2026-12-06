@@ -172,12 +172,13 @@ A record that is deleted or edited after a root covering it was stored is report
 - `schema_version` is `label/1.0`.
 - `event_id` is the event's id. `at` is when the line was written, RFC 3339 UTC to the second.
 - `label` and `rank` are the event's label: `unknown` 0, `legacy` 10, `local_unverified` 20, `registered_client` 30, `daemon` 40. Ranks are never renumbered. A reader that does not know a label name uses `rank`.
-- `channel` is what the daemon observed: `unix_socket` (the peer UID matched), `loopback_bearer` (off Unix, the bearer token matched), `in_process` (a process holding the writer lock wrote it, such as `dreamd mcp` with no daemon), `daemon` (dreamd's own code), or `migration`. The first three earn `local_unverified`, `daemon` earns `daemon`, and `migration` writes `legacy`. Nothing yet earns `registered_client`: that needs a per-client key (DMD-253).
+- `channel` is what the daemon observed: `unix_socket` (the peer UID matched), `loopback_bearer` (off Unix, the bearer token matched), `in_process` (a process holding the writer lock wrote it, such as `dreamd mcp` with no daemon), `daemon` (dreamd's own code), or `migration`. The first three earn `local_unverified`, or `registered_client` when the append carried a valid, fresh registered-client MAC ([Registered clients](#registered-clients)); `daemon` earns `daemon`, and `migration` writes `legacy`.
 - `project_token` is `ok` when the request carried the project's token (DMD-131), else `not_checked`. It is kept and never raises a label: every harness in the project shares the token.
 - `claimed_harness` is the caller's `source_harness`, as sent. It is never checked and never raises a label.
 - `content_origin` (optional) is what the caller says the content is: `user`, `model`, `tool_output`, `web`, `file` or `unknown`. Kept, never ranked.
 - `trust_cap` (optional) is the caller's own cap. A caller MAY send `trust_cap` on `POST /api/v1/learn` or `append_node` to lower its label; it is always honoured and can never raise one. A name dreamd does not know reads as `unknown`.
 - `peer_pid` (optional) is the peer's process id where the socket reports one. Kept for forensics; it never raises a label.
+- `client_id`, `client_name`, `client_counter`, `client_check` and `harness_mismatch` (optional, DMD-253) are present only when the append was signed by a registered client; see [Registered clients](#registered-clients).
 
 Nothing a caller sends raises a label: not `source_harness`, not an `x_trust` field, not a `label` in the body. `dreamd mcp --bind` (unauthenticated HTTP, feature builds only) caps every append it takes at `unknown`. **No write is ever refused because of a label.** An unknown `trust_cap` or `content_origin` is read as `unknown`, and a label line that cannot be written is a warning: the event is still written, and it has no label line.
 
@@ -188,6 +189,24 @@ A lesson's label is not stored here or anywhere. It is computed at recall; see t
 **What is checked (DMD-252, not yet released).** Label lines carry no signature of their own. Each signed stored root covers a prefix of `labels.jsonl` by length and SHA-256, as it covers the removal records, so a covered line that is edited or deleted is reported as `labels_changed` or `labels_shorter` by `dreamd doctor --provenance`, `dreamd doctor --trust` and `dreamd verify`, with no key file and no project. Each line must also parse as a `label/1.x` line with an event id, and a label this version knows must carry its own rank (`corrupt_label`). A label name this version does not know is not a fault: it reads by its rank. Lines appended after the newest stored root are not covered yet; the next dream cycle or forget covers them.
 
 What a check shows: the holder of the provenance key stored these label lines, and nobody changed them since. What it does not show: that the key holder was honest. A same-user process can read `~/.agent/provenance_key.json`, write new label lines and sign a new root over them. Only a checkpoint kept outside the store (a pushed commit, a CI witness, a bundle a teammate kept) shows that. And a label says which channel a memory came through, never that it is true.
+
+## Registered clients
+
+**Not yet released (DMD-253).** The project token is shared by every harness in a project, so it cannot tell one agent from another. A registered client can:
+
+```text
+$ dreamd client register --name claude-code
+client_registered: id=cli_3f9a0c2b7d1e4a65 name=claude-code key=/home/you/proj/.agent/.dreamd/clients/cli_3f9a0c2b7d1e4a65.key
+To sign this harness's appends, start its MCP server with `--client claude-code` (or set DREAMD_CLIENT=claude-code). Signed appends are labelled registered_client.
+```
+
+- The key is 32 random bytes in `.agent/.dreamd/clients/<client_id>.key` (`client-key/1.0`, `0600` on Unix), per project and gitignored with the rest of `.agent/.dreamd/`. It is never printed. A name an active client already has is refused; revoke it first.
+- `dreamd mcp --client <name>` (or the `DREAMD_CLIENT` environment variable) makes the MCP process sign every append. The signature is HMAC-SHA256 under the client's key over `dreamd-client-mac/1`, the client id, a counter and the SHA-256 of the learn body without its `client_auth` field, one per line. The counter strictly increases per client (the larger of the last plus one and the wall clock in microseconds). It travels as `client_auth: {client_id, counter, mac}` in the `POST /api/v1/learn` body, so it works the same through the daemon proxy and in process. The tool call itself cannot carry one.
+- The process that writes the event checks it, under the writer lock, and records the result on the label line as `client_check`: `ok` (valid and fresh: the event reads `registered_client`), `invalid`, `replayed` (the counter is not above the client's highest accepted one), `revoked` or `unknown_client`. Anything but `ok` reads `local_unverified`, as an unsigned append does. **No append is ever refused for it.** A caller's `trust_cap` still lowers the label.
+- With `ok`, `harness_mismatch` records whether the registered name differs from the append's `source_harness`. It is kept and never ranked.
+- `dreamd client revoke <name|id>` appends a `revoke` line to `.agent/.dreamd/clients/clients.jsonl` (the register and revoke log, which never holds a key), then deletes the key. Appends still signed with it read `revoked`. `dreamd client list` shows every client, active and revoked.
+
+What a valid MAC shows: the append came from a process that could read that client's key file. A same-user process can read it too, and a registered harness that was prompt-injected still writes at `registered_client`. A label says which channel a memory came through, never that it is true. Trace and remove stay the answer.
 
 ## Trust labels at recall
 
@@ -413,7 +432,8 @@ trust: 1 fault(s)  [WARNING: live events have no label line and read unknown; if
 | `trust: unlabelled_event event=<id>` | A live event has no label line, so it reads `unknown`. The first 20 are listed, then a count. A store written before labels has these until `dreamd labels migrate` (or the next dreamd that opens it under the writer lock) gives them `legacy`. Fault. |
 | `trust: edge_cycle lesson=<id>` | The lesson is on a cycle of lesson inputs (the latest cycle's `lesson_input` edges and its `LESSONS.md` citations). The ledger refuses such an edge, so this means a hand edit. Every lesson on it reads `unknown`. Fault. |
 | `trust: covered_lines=<n> uncovered_lines=<n> lines_for_gone_events=<n>` | Label lines under the newest stored root, lines after it (the next cycle or forget covers them), and lines of events no longer in the live log, which are kept on purpose. Not a fault. |
-| `trust: counter_rollback=<n> harness_mismatch=<n> registered_clients=<n>` | Registered client checks. No client can register yet, so all three are 0. `counter_rollback` will be a fault. |
+| `trust: counter_rollback client=<id> labels_line=<n>` | Line `<n>` records an accepted counter for that client at or below an earlier accepted one. The writer accepts only rising counters, so this means a hand edit. Fault. |
+| `trust: counter_rollback=<n> harness_mismatch=<n> registered_clients=<n>` | Registered client checks ([Registered clients](#registered-clients)): rollbacks (each a fault, listed above), label lines whose registered name differs from the claimed harness (not a fault), and active clients. |
 | `trust: labels …`, `trust: channels …` | Live events per label (every label listed, an event with no line as `unknown`) and per channel of the line that set its label (`none` for no line). Not a fault. |
 
 What a clean check shows and does not show is in [Label evidence](#label-evidence): the key holder stored these labels and nobody changed them, not that the key holder was honest. A label says which channel a memory came through, never that it is true. `doctor --trust` refuses nothing and changes no label.

@@ -123,6 +123,49 @@ pub struct AppendRequest {
     pub trust_cap: Option<String>,
     /// Caller-asserted content origin, recorded and never ranked (DMD-250).
     pub content_origin: Option<String>,
+    /// The registered client's proof for this append (DMD-253), set by the
+    /// MCP process that signs it. See [`LearnRequest::client_auth`].
+    pub client_auth: Option<crate::clients::ClientAuth>,
+}
+
+impl AppendRequest {
+    /// The [`LearnRequest`] body this append goes as: the fields as given, an
+    /// omitted score as [`DEFAULT_SCORE`], a score JSON cannot carry as
+    /// [`wire_score`] makes it. The daemon client sends it, and the client
+    /// MAC covers its hash ([`crate::clients::body_sha256`]), so a signer and
+    /// both writers hash the same bytes.
+    #[must_use]
+    pub fn learn_request(&self) -> LearnRequest {
+        LearnRequest {
+            pain: wire_score(self.pain.unwrap_or(DEFAULT_SCORE)),
+            importance: wire_score(self.importance.unwrap_or(DEFAULT_SCORE)),
+            pinned: self.pinned,
+            skill_action: self.skill_action.clone(),
+            source_harness: self.source_harness.clone(),
+            content: self.content.clone(),
+            client_dedup_key: self.client_dedup_key.clone(),
+            trust_cap: self.trust_cap.clone(),
+            content_origin: self.content_origin.clone(),
+            client_auth: self.client_auth.clone(),
+        }
+    }
+
+    /// The hash the client MAC covers for this append.
+    #[must_use]
+    pub fn body_sha256(&self) -> String {
+        crate::clients::body_sha256(&self.learn_request())
+    }
+
+    /// The client claim a writer checks for this append, when it is signed.
+    #[must_use]
+    pub fn client_claim(&self) -> Option<crate::clients::ClientClaim> {
+        self.client_auth
+            .clone()
+            .map(|auth| crate::clients::ClientClaim {
+                auth,
+                body_sha256: self.body_sha256(),
+            })
+    }
 }
 
 /// Recall and append behind one interface.
@@ -358,7 +401,8 @@ impl MemoryStore for InProcessStore {
                 // DMD-250: this process holds the writer lock and writes in
                 // process; the caller's fields can only lower the label.
                 evidence: crate::labels::AppendEvidence::in_process()
-                    .with_caller(req.trust_cap.as_deref(), req.content_origin.as_deref()),
+                    .with_caller(req.trust_cap.as_deref(), req.content_origin.as_deref())
+                    .with_client(req.client_claim()),
                 learning,
                 client_dedup_key: req.client_dedup_key,
                 response_tx: resp_tx,
@@ -687,20 +731,8 @@ pub(crate) fn build_learn_request(
     if let Some(msg) = crate::daemon_client::agent_root_header_refusal(agent_root_header) {
         return Err(MemoryStoreError::invalid(msg));
     }
-    let pain = wire_score(req.pain.unwrap_or(DEFAULT_SCORE));
-    let importance = wire_score(req.importance.unwrap_or(DEFAULT_SCORE));
-    let body = serde_json::to_vec(&LearnRequest {
-        pain,
-        importance,
-        pinned: req.pinned,
-        skill_action: req.skill_action.clone(),
-        source_harness: req.source_harness.clone(),
-        content: req.content.clone(),
-        client_dedup_key: req.client_dedup_key.clone(),
-        trust_cap: req.trust_cap.clone(),
-        content_origin: req.content_origin.clone(),
-    })
-    .map_err(|e| MemoryStoreError::internal(format!("serialize learning failed: {e}")))?;
+    let body = serde_json::to_vec(&req.learn_request())
+        .map_err(|e| MemoryStoreError::internal(format!("serialize learning failed: {e}")))?;
 
     hyper::Request::builder()
         .method(hyper::Method::POST)
@@ -897,6 +929,7 @@ mod tests {
             pinned: false,
             trust_cap: None,
             content_origin: None,
+            client_auth: None,
         };
         let body = |r: &AppendRequest| {
             let built = build_learn_request(r, "/p").unwrap();
@@ -982,6 +1015,7 @@ mod tests {
             pinned: false,
             trust_cap: None,
             content_origin: None,
+            client_auth: None,
         };
         let resp = store.append(req.clone()).await.expect("append");
         assert_eq!(resp.id, "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV");
@@ -1016,6 +1050,7 @@ mod tests {
             pinned: false,
             trust_cap: None,
             content_origin: None,
+            client_auth: None,
         };
         assert_eq!(
             store.append(req.clone()).await.unwrap_err(),
@@ -1759,6 +1794,7 @@ mod tests {
             pinned: false,
             trust_cap: None,
             content_origin: None,
+            client_auth: None,
         }
     }
 

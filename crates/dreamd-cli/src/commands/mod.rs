@@ -7,6 +7,7 @@
 pub mod archive;
 pub mod audit;
 pub mod blame;
+pub mod client;
 pub mod confirm;
 pub mod daemon_home_store;
 pub mod deprecation;

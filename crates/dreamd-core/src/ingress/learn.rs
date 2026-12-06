@@ -76,6 +76,14 @@ pub struct LearnRequest {
     /// label and never ranked (DMD-250).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_origin: Option<String>,
+    /// Optional per-request proof from a registered client (DMD-253): its id,
+    /// a strictly increasing counter, and an HMAC-SHA256 over them and the
+    /// hash of this body without this field
+    /// ([`crate::clients::body_sha256`]). Valid and fresh, the event reads
+    /// `registered_client`; missing, invalid, replayed or revoked, it reads
+    /// `local_unverified`. Never refused. Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_auth: Option<crate::clients::ClientAuth>,
 }
 
 /// Shared learn ingress: validate, redact, and map inbound payloads before the

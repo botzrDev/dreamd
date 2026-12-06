@@ -67,6 +67,29 @@ impl Store {
         fs::write(self.root.provenance_labels(), bytes).unwrap();
     }
 
+    /// A label line for `c` signed as `client` with `counter`, checked `check`.
+    fn client_label(
+        &self,
+        c: char,
+        client: &str,
+        name: &str,
+        counter: u64,
+        check: crate::clients::ClientCheck,
+    ) {
+        let mut evidence = AppendEvidence::on(Channel::UnixSocket, ProjectTokenEvidence::Ok);
+        evidence.client = Some(Box::new(crate::clients::ClientEvidence {
+            client_id: client.into(),
+            name: Some(name.into()),
+            counter,
+            check,
+        }));
+        let line = evidence.line(&eid(c), labels::rfc3339(NOW), "test");
+        let mut bytes = fs::read(self.root.provenance_labels()).unwrap_or_default();
+        bytes.extend(serde_json::to_vec(&line).unwrap());
+        bytes.push(b'\n');
+        fs::write(self.root.provenance_labels(), bytes).unwrap();
+    }
+
     fn ledger(&self) -> Ledger {
         Ledger::open(self.root.provenance_ledger())
     }
@@ -508,6 +531,35 @@ fn check_counts_live_events_per_label_and_channel() {
     );
     assert_eq!(report.counter_rollbacks, 0);
     assert_eq!(report.harness_mismatch, 0);
+}
+
+// ---- registered clients (DMD-253) ----
+
+#[test]
+fn check_finds_counter_rollbacks_and_counts_harness_mismatches() {
+    use crate::clients::ClientCheck;
+    let s = Store::new();
+    s.live(&['A', 'B', 'C', 'D', 'E', 'F']);
+    let (one, two) = ("cli_0000000000000001", "cli_0000000000000002");
+    // Named "test", the claimed harness: no mismatch.
+    s.client_label('A', one, "test", 10, ClientCheck::Ok);
+    s.client_label('B', two, "cursor", 5, ClientCheck::Ok);
+    // Not accepted: never a rollback, never a mismatch.
+    s.client_label('C', one, "test", 3, ClientCheck::Replayed);
+    s.client_label('D', one, "test", 12, ClientCheck::Ok);
+    // Edited by hand: an accepted counter at or below an earlier one.
+    s.client_label('E', one, "test", 12, ClientCheck::Ok);
+    s.client_label('F', two, "cursor", 4, ClientCheck::Ok);
+    let report = check::check(&s.root, NOW).unwrap();
+    assert_eq!(report.counter_rollbacks, 2);
+    assert_eq!(
+        report.counter_rollback_lines,
+        vec![(5, one.to_owned()), (6, two.to_owned())]
+    );
+    assert_eq!(report.faults(), 2, "{report:?}");
+    assert_eq!(report.harness_mismatch, 2, "B and F name cursor, not test");
+    assert_eq!(report.by_label[&Label::RegisteredClient], 5);
+    assert_eq!(report.by_label[&Label::LocalUnverified], 1);
 }
 
 #[test]

@@ -248,6 +248,9 @@ pub struct MemoryMcpServer {
     /// top of the caller's own. `dreamd mcp --bind` serves unauthenticated
     /// HTTP, so its appends are capped at `unknown`.
     trust_cap: Option<crate::labels::Label>,
+    /// The registered client this server signs every append as (DMD-253),
+    /// from `dreamd mcp --client` or `DREAMD_CLIENT`. `None` signs nothing.
+    client: Option<Arc<crate::clients::ClientSigner>>,
     /// Test-only view of the Tantivy handle map the in-process store owns
     /// (WEG-252), so `search_nodes_reuses_index_handle_across_calls` can count
     /// entries.
@@ -268,6 +271,7 @@ impl MemoryMcpServer {
         Self {
             tool_router: Self::tool_router(),
             trust_cap: None,
+            client: None,
             #[cfg(all(test, unix))]
             index_map: index_map.clone(),
             store: Arc::new(InProcessStore::new(
@@ -286,6 +290,15 @@ impl MemoryMcpServer {
     #[must_use]
     pub fn with_trust_cap(mut self, cap: crate::labels::Label) -> Self {
         self.trust_cap = Some(self.trust_cap.map_or(cap, |c| c.min(cap)));
+        self
+    }
+
+    /// The same server, signing every append as the registered client
+    /// `signer` names (DMD-253). The signature covers the append's body, so
+    /// it works the same through the daemon proxy and in process.
+    #[must_use]
+    pub fn with_client_signer(mut self, signer: Option<Arc<crate::clients::ClientSigner>>) -> Self {
+        self.client = signer;
         self
     }
 
@@ -361,6 +374,7 @@ impl MemoryMcpServer {
         Self {
             tool_router: Self::tool_router(),
             trust_cap: None,
+            client: None,
             store: Arc::new(DaemonStore::uds(
                 sock_path,
                 agent_root_header,
@@ -380,6 +394,7 @@ impl MemoryMcpServer {
         Self {
             tool_router: Self::tool_router(),
             trust_cap: None,
+            client: None,
             store: Arc::new(NotSetUpStore::new(
                 start,
                 crate::launcher::Launcher::from_env(),
@@ -406,6 +421,7 @@ impl MemoryMcpServer {
         Self {
             tool_router: Self::tool_router(),
             trust_cap: None,
+            client: None,
             store: Arc::new(DaemonStore::tcp(
                 endpoint,
                 token,
@@ -487,6 +503,12 @@ impl MemoryMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let mut req: AppendRequest = p.into();
         apply_server_cap(&mut req, self.trust_cap);
+        // DMD-253: the client proof comes from this process only, never from
+        // the tool call. Signed last, over the body as it will be sent.
+        req.client_auth = None;
+        if let Some(signer) = &self.client {
+            req.client_auth = signer.sign(&req.body_sha256());
+        }
         let response = self.store.append(req).await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string(&response)
@@ -520,6 +542,7 @@ impl From<AppendNodeParams> for AppendRequest {
             pinned: false,
             trust_cap: p.trust_cap,
             content_origin: p.content_origin,
+            client_auth: None,
         }
     }
 }
@@ -636,6 +659,18 @@ fn resolve_sock_path() -> Result<PathBuf, McpRunError> {
 /// [`McpRunError::HttpTransportNotBuilt`], equally before anything opens.
 #[cfg(unix)]
 pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(), McpRunError> {
+    run_mcp_server_as(cwd, listen, None).await
+}
+
+/// [`run_mcp_server`], signing every append as the registered client
+/// `client` names, by name or id (DMD-253). A name no active client has is
+/// a warning on stderr and the appends go unsigned; nothing is refused.
+#[cfg(unix)]
+pub async fn run_mcp_server_as(
+    cwd: &Path,
+    listen: Option<WatchListen>,
+    client: Option<String>,
+) -> Result<(), McpRunError> {
     let transport = Transport::bind(listen).await?;
 
     // One discovery decides the store; the daemon home never counts (DRM-101).
@@ -659,6 +694,7 @@ pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(
         );
         return transport.serve(MemoryMcpServer::not_set_up(cwd)).await;
     };
+    let signer = client_signer(&root, client);
 
     // Daemon proxy: if reachable over UDS, serve MCP backed by the daemon
     // store.
@@ -685,7 +721,10 @@ pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(
                 sock_path.display()
             );
             return transport
-                .serve(MemoryMcpServer::with_remote(sock_path, agent_root_header))
+                .serve(
+                    MemoryMcpServer::with_remote(sock_path, agent_root_header)
+                        .with_client_signer(signer),
+                )
                 .await;
         }
         Err(_) => {
@@ -712,7 +751,8 @@ pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(
         root,
         runtime.supervisor(),
         Arc::clone(runtime.index()),
-    );
+    )
+    .with_client_signer(signer);
     let served = transport.serve(server).await;
     runtime.shutdown().await;
     served?;
@@ -751,6 +791,17 @@ pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(
 /// not a back door to an in-process store.
 #[cfg(not(unix))]
 pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(), McpRunError> {
+    run_mcp_server_as(cwd, listen, None).await
+}
+
+/// Non-Unix [`run_mcp_server`], signing every append as the registered
+/// client `client` names (DMD-253).
+#[cfg(not(unix))]
+pub async fn run_mcp_server_as(
+    cwd: &Path,
+    listen: Option<WatchListen>,
+    client: Option<String>,
+) -> Result<(), McpRunError> {
     use crate::daemon_client::{read_auth_token, resolve_daemon_tcp, tcp_endpoint_is_live};
 
     let transport = Transport::bind(listen).await?;
@@ -774,7 +825,12 @@ pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(
     // server-side lookup (registry roots are stored canonicalized — see
     // registry.rs). No `.agent/` in ancestry → send the cwd; remote calls then
     // 404, which is the correct "not registered" signal.
-    let agent_root_header: String = match AgentRoot::discover(cwd) {
+    let found = AgentRoot::discover(cwd);
+    let signer = found
+        .as_ref()
+        .ok()
+        .and_then(|root| client_signer(root, client));
+    let agent_root_header: String = match found {
         Ok(root) => std::fs::canonicalize(root.project_root())
             .unwrap_or_else(|_| root.project_root().to_path_buf())
             .to_string_lossy()
@@ -788,12 +844,26 @@ pub async fn run_mcp_server(cwd: &Path, listen: Option<WatchListen>) -> Result<(
     );
 
     transport
-        .serve(MemoryMcpServer::with_remote_tcp(
-            endpoint,
-            token,
-            agent_root_header,
-        ))
+        .serve(
+            MemoryMcpServer::with_remote_tcp(endpoint, token, agent_root_header)
+                .with_client_signer(signer),
+        )
         .await
+}
+
+/// The signer for `client` in `root`'s store, or `None` with no client.
+fn client_signer(
+    root: &AgentRoot,
+    client: Option<String>,
+) -> Option<Arc<crate::clients::ClientSigner>> {
+    let client = client
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())?;
+    eprintln!("dreamd mcp: signing appends as registered client {client:?}");
+    Some(Arc::new(crate::clients::ClientSigner::new(
+        root.clone(),
+        client,
+    )))
 }
 
 /// The line `dreamd mcp` writes to stderr when stdin is a terminal and the
@@ -950,6 +1020,7 @@ mod tests {
             pinned: false,
             trust_cap: cap.map(str::to_owned),
             content_origin: None,
+            client_auth: None,
         };
         for (caller, server, want) in [
             (None, None, None),
@@ -1515,6 +1586,68 @@ mod tests {
             result.is_err(),
             "append_node with no coordinator must return an error"
         );
+    }
+
+    /// DMD-253: an in-process server started as a registered client signs
+    /// every append, and the writer labels it `registered_client`. The tool
+    /// call itself cannot carry a client proof.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn append_node_signed_as_a_registered_client_reads_registered_client() {
+        use crate::server::{Supervisor, COORDINATOR_CHANNEL_CAPACITY};
+        use rmcp::handler::server::wrapper::Parameters;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = setup_agent_root(dir.path());
+        crate::clients::register(&root, "claude-code", 0).unwrap();
+        let lock = writer_lock(&root);
+        let supervisor = Supervisor::start(&root, &lock, COORDINATOR_CHANNEL_CAPACITY, None)
+            .expect("start supervisor");
+        let signer = Arc::new(crate::clients::ClientSigner::new(
+            root.clone(),
+            "claude-code",
+        ));
+        let signed = MemoryMcpServer::with_coordinator(root.clone(), supervisor.sender())
+            .with_client_signer(Some(signer));
+        let unsigned = MemoryMcpServer::with_coordinator(root.clone(), supervisor.sender());
+        let params = |harness: &str| AppendNodeParams {
+            content: "test content".to_string(),
+            source_harness: harness.to_string(),
+            skill_action: "rust::test".to_string(),
+            pain: None,
+            importance: None,
+            client_dedup_key: None,
+            trust_cap: None,
+            content_origin: None,
+        };
+        signed
+            .append_node(Parameters(params("claude-code")))
+            .await
+            .unwrap();
+        signed
+            .append_node(Parameters(params("cursor")))
+            .await
+            .unwrap();
+        unsigned
+            .append_node(Parameters(params("claude-code")))
+            .await
+            .unwrap();
+
+        let lines = crate::labels::read_label_lines(&root.provenance_labels()).unwrap();
+        let got: Vec<(&str, Option<bool>)> = lines
+            .iter()
+            .map(|l| (l.label.as_str(), l.harness_mismatch))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("registered_client", Some(false)),
+                ("registered_client", Some(true)),
+                ("local_unverified", None),
+            ]
+        );
+        drop(supervisor);
+        drop(lock);
     }
 
     #[cfg(unix)]

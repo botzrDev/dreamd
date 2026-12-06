@@ -115,7 +115,17 @@ pub(crate) async fn post_learn(
             ProjectTokenEvidence::NotChecked
         },
     )
-    .with_caller(req.trust_cap.as_deref(), req.content_origin.as_deref());
+    .with_caller(req.trust_cap.as_deref(), req.content_origin.as_deref())
+    // DMD-253: a registered client's proof, with the hash of the body it
+    // came with. The coordinator checks it; nothing here refuses.
+    .with_client(
+        req.client_auth
+            .clone()
+            .map(|auth| crate::clients::ClientClaim {
+                auth,
+                body_sha256: crate::clients::body_sha256(&req),
+            }),
+    );
     evidence.peer_pid = peer_pid.and_then(|Extension(PeerPid(pid))| pid);
 
     // Resolve the coordinator that OWNS this project root (WEG-272),

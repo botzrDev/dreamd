@@ -28,7 +28,7 @@ use std::process::ExitCode;
 
 use dreamd_core::launcher::Launcher;
 use dreamd_core::layout::same_dir;
-use dreamd_core::mcp::{run_mcp_server, McpRunError};
+use dreamd_core::mcp::{run_mcp_server_as, McpRunError};
 use dreamd_core::server::WatchListen;
 
 use crate::cli::McpArgs;
@@ -48,8 +48,14 @@ pub fn run(cwd: &Path, args: &McpArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // DMD-253: the registered client to sign appends as.
+    let client = args.client.clone().or_else(|| {
+        std::env::var(dreamd_core::clients::CLIENT_ENV)
+            .ok()
+            .filter(|c| !c.trim().is_empty())
+    });
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    match rt.block_on(run_mcp_server(cwd, listen)) {
+    match rt.block_on(run_mcp_server_as(cwd, listen, client)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             match &e {
@@ -217,6 +223,7 @@ mod tests {
             project_root: None,
             bind: bind.map(str::to_owned),
             insecure,
+            client: None,
         }
     }
 

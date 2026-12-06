@@ -19,5 +19,8 @@ Options:
       --insecure
           Allow a non-loopback --bind. Logs a warning on every start and accepts any Host header. Requires --bind
 
+      --client <NAME>
+          Sign every append as this registered client, by name or id (DMD-253). Register one with `dreamd client register --name <NAME>`. Falls back to the DREAMD_CLIENT environment variable. A client this project does not have is a warning, and appends go unsigned
+
   -h, --help
           Print help

@@ -187,6 +187,13 @@ impl AgentRoot {
         self.dreamd_dir().join("project_token")
     }
 
+    /// `<project>/.agent/.dreamd/clients/`: this project's registered client
+    /// keys and their register and revoke log (DMD-253,
+    /// [`crate::clients`]). Gitignored with the rest of `.dreamd/`.
+    pub fn clients_dir(&self) -> PathBuf {
+        self.dreamd_dir().join("clients")
+    }
+
     /// `<project>/.agent/.dreamd/dream_in_progress.wal` — the dream cycle's
     /// redo WAL. Exists only between a cycle's commit point and the end of its
     /// apply; a writer that finds it when taking the project lock rolls the

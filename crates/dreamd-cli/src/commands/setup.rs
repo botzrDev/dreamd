@@ -1873,6 +1873,7 @@ fn append_via_daemon(
         pinned: false,
         trust_cap: None,
         content_origin: None,
+        client_auth: None,
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
