@@ -11,6 +11,7 @@
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](#platforms)
 
 [![dreamd MCP server](https://mcprush.com/badge/dreamd-mcp/card.svg)](https://mcprush.com/to/dreamd-mcp?ref=badge)
+[![botzrDev/dreamd MCP server](https://glama.ai/mcp/servers/botzrDev/dreamd/badges/score.svg)](https://glama.ai/mcp/servers/botzrDev/dreamd)
 
 ### Every memory, traced. Every removal, on record.
 
