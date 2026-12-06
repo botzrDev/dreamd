@@ -11,6 +11,7 @@ pub mod autobiography;
 pub mod bisect;
 #[cfg(unix)]
 pub mod client;
+pub mod clients;
 pub mod collector;
 pub mod config;
 pub mod consolidation;

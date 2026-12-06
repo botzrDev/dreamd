@@ -18,6 +18,7 @@ Commands:
   mcp             Start the MCP server, bridged to the running daemon or, on Unix, in-process when none is running
   memory          Deprecated, removed in 2.0. Name memory snapshots as branches and check them out
   labels          Trust label evidence (DMD-250): `dreamd labels migrate [--dry-run]`
+  client          Registered clients (DMD-253): `dreamd client register|revoke|list`
   migrate         Migrate episodic schema versions. The only path is 1.0.0 to 1.0.0, a no-op
   proof           Write a membership proof: one event id is a leaf under a signed stored root
   recall          Search stored memories by query, ranked by BM25 × salience (markdown table)

@@ -233,6 +233,8 @@ pub struct MemoryCoordinator {
     /// The trust label evidence appender (DMD-250). `None` from `open_at`,
     /// which holds no lock: such a coordinator records no labels.
     labels: Option<LabelLog>,
+    /// The check of registered-client MACs (DMD-253). Set with `labels`.
+    clients: Option<crate::clients::ClientVerifier>,
     rx: mpsc::Receiver<MemoryCoordinatorMsg>,
     /// Canonicalized AgentRoot path — the first part of the idempotency LRU
     /// key. Falls back to the un-canonicalized path if canonicalization fails
@@ -300,6 +302,7 @@ impl MemoryCoordinator {
             ),
         }
         coordinator.labels = Some(LabelLog::new(agent_root.provenance_labels()));
+        coordinator.clients = Some(crate::clients::ClientVerifier::load(agent_root));
         Ok(coordinator)
     }
 
@@ -350,6 +353,7 @@ impl MemoryCoordinator {
             agent_root: AgentRoot::new(agent_root),
             ledger: None,
             labels: None,
+            clients: None,
             rx,
             agent_root_key,
             idempotency: LruCache::new(cap),
@@ -485,6 +489,14 @@ impl MemoryCoordinator {
         // under the same writer lock. Never refuses the append: a line that
         // cannot be written is a warning, and the event reads as `unknown`.
         if let Some(labels) = self.labels.as_mut() {
+            // DMD-253: check the client MAC here, in the one writer, so the
+            // counter check sees every append in order. Never refuses.
+            let mut evidence = evidence.clone();
+            if let (Some(verifier), Some(claim)) =
+                (self.clients.as_mut(), evidence.client_claim.as_ref())
+            {
+                evidence.client = Some(Box::new(verifier.verify(claim)));
+            }
             let line = evidence.line(
                 event_id.as_str(),
                 crate::labels::rfc3339(stamped.timestamp()),
@@ -2907,6 +2919,98 @@ mod tests {
         );
         assert_eq!(lines[3].trust_cap.as_deref(), Some("legacy"));
         assert_eq!(lines[4].project_token, ProjectTokenEvidence::NotChecked);
+    }
+
+    // DMD-253: a registered client's MAC, checked by the writer.
+
+    #[tokio::test]
+    async fn a_valid_fresh_client_mac_reads_registered_client() {
+        use crate::clients::{self, ClientAuth, ClientCheck, ClientClaim};
+        use crate::labels::{Channel, ProjectTokenEvidence};
+        let dir = tempfile::tempdir().unwrap();
+        let root = AgentRoot::new(dir.path());
+        std::fs::create_dir_all(root.agent_dir()).unwrap();
+        let key = clients::register(&root, "test-harness", 0).unwrap();
+        let other = clients::register(&root, "cursor", 0).unwrap();
+        let body = clients::sha256_hex(b"body");
+        let signed = |key: &clients::ClientKey, counter: u64| ClientClaim {
+            auth: ClientAuth {
+                client_id: key.client_id.clone(),
+                counter,
+                mac: key.mac(counter, &body),
+            },
+            body_sha256: body.clone(),
+        };
+        let socket = AppendEvidence::on(Channel::UnixSocket, ProjectTokenEvidence::Ok);
+
+        let (task, tx, lock) = open_locked(&root);
+        let ok = |c| socket.clone().with_client(Some(c));
+        append_with(&tx, sample_learning(), None, ok(signed(&key, 1))).await;
+        // Replayed.
+        append_with(&tx, sample_learning(), None, ok(signed(&key, 1))).await;
+        // Valid, capped by the caller.
+        append_with(
+            &tx,
+            sample_learning(),
+            None,
+            socket
+                .clone()
+                .with_caller(Some("legacy"), None)
+                .with_client(Some(signed(&key, 2))),
+        )
+        .await;
+        // Another client whose name is not the claimed harness.
+        append_with(&tx, sample_learning(), None, ok(signed(&other, 1))).await;
+        // In process, signed.
+        append_with(
+            &tx,
+            sample_learning(),
+            None,
+            AppendEvidence::in_process().with_client(Some(signed(&key, 3))),
+        )
+        .await;
+        // Unsigned.
+        append_with(&tx, sample_learning(), None, socket.clone()).await;
+        drop(tx);
+        task.await.unwrap();
+        drop(lock);
+
+        let lines = label_lines(&root);
+        let got: Vec<(&str, Option<ClientCheck>, Option<bool>)> = lines
+            .iter()
+            .map(|l| (l.label.as_str(), l.client_check, l.harness_mismatch))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("registered_client", Some(ClientCheck::Ok), Some(false)),
+                ("local_unverified", Some(ClientCheck::Replayed), None),
+                ("legacy", Some(ClientCheck::Ok), Some(false)),
+                ("registered_client", Some(ClientCheck::Ok), Some(true)),
+                ("registered_client", Some(ClientCheck::Ok), Some(false)),
+                ("local_unverified", None, None),
+            ]
+        );
+        assert_eq!(lines[0].client_id.as_deref(), Some(key.client_id.as_str()));
+        assert_eq!(lines[0].client_name.as_deref(), Some("test-harness"));
+        assert_eq!(lines[0].client_counter, Some(1));
+        assert_eq!(lines[3].client_name.as_deref(), Some("cursor"));
+
+        // A reopened writer remembers the highest accepted counter.
+        let (task, tx, lock) = open_locked(&root);
+        append_with(&tx, sample_learning(), None, ok(signed(&key, 3))).await;
+        clients::revoke(&root, "test-harness", 1).unwrap();
+        append_with(&tx, sample_learning(), None, ok(signed(&key, 9))).await;
+        drop(tx);
+        task.await.unwrap();
+        drop(lock);
+        let lines = label_lines(&root);
+        let tail: Vec<Option<ClientCheck>> = lines[6..].iter().map(|l| l.client_check).collect();
+        assert_eq!(
+            tail,
+            vec![Some(ClientCheck::Replayed), Some(ClientCheck::Revoked)]
+        );
+        assert!(lines[6..].iter().all(|l| l.label == "local_unverified"));
     }
 
     #[tokio::test]

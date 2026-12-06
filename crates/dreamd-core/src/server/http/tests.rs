@@ -565,6 +565,71 @@ async fn learn_records_label_evidence_and_never_refuses_on_a_label() {
     assert_eq!(lines[3].trust_cap.as_deref(), Some("unknown"));
 }
 
+/// DMD-253: the body the daemon-mode MCP client sends, signed by a
+/// registered client, reads `registered_client`; the same body replayed, or
+/// edited after signing, reads `local_unverified`. Nothing is refused.
+#[tokio::test]
+async fn learn_checks_a_registered_client_mac() {
+    use crate::clients::{self, ClientCheck, ClientSigner};
+    use crate::memory_store::{build_learn_request, AppendRequest};
+    use http_body_util::BodyExt as _;
+    let (dir, root_str, router) = real_router_with_dir();
+    let agent_root = AgentRoot::new(dir.path());
+    std::fs::create_dir_all(agent_root.agent_dir()).unwrap();
+    clients::register(&agent_root, "claude-code", 0).unwrap();
+    let signer = ClientSigner::new(agent_root.clone(), "claude-code");
+    let mut service = router.into_service();
+
+    let mut req = AppendRequest {
+        content: "learned something useful".into(),
+        source_harness: "claude-code".into(),
+        skill_action: "rust::cargo::test".into(),
+        pain: Some(4.0),
+        importance: None,
+        client_dedup_key: None,
+        pinned: false,
+        trust_cap: None,
+        content_origin: Some("user".into()),
+        client_auth: None,
+    };
+    req.client_auth = signer.sign(&req.body_sha256());
+    let wire = build_learn_request(&req, &root_str).unwrap();
+    let body = wire.into_body().collect().await.unwrap().to_bytes();
+    let mut edited: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    edited["content"] = "something else".into();
+    let edited = serde_json::to_vec(&edited).unwrap();
+
+    for bytes in [body.to_vec(), body.to_vec(), edited] {
+        let post = with_peer_uid(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/learn")
+                .agent_root(&root_str)
+                .header("content-type", "application/json")
+                .body(Body::from(bytes))
+                .unwrap(),
+        );
+        let resp = (&mut service).oneshot(post).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+
+    let lines = crate::labels::read_label_lines(&agent_root.provenance_labels()).unwrap();
+    let got: Vec<(&str, Option<ClientCheck>)> = lines
+        .iter()
+        .map(|l| (l.label.as_str(), l.client_check))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("registered_client", Some(ClientCheck::Ok)),
+            ("local_unverified", Some(ClientCheck::Replayed)),
+            ("local_unverified", Some(ClientCheck::Invalid)),
+        ]
+    );
+    assert_eq!(lines[0].client_name.as_deref(), Some("claude-code"));
+    assert_eq!(lines[0].harness_mismatch, Some(false));
+}
+
 #[tokio::test]
 async fn learn_invalid_skill_action_returns_400() {
     let (_dir, root_str, router) = mock_router_with_dir();

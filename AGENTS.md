@@ -28,8 +28,10 @@ fed which index document and lesson. On main, unreleased, each event's label evi
 recorded at write in `provenance/labels.jsonl` (DMD-250, `labels.rs`), and each recall
 hit and `blame` row carries a `trust` object computed at recall and never stored
 (DMD-251, `trust.rs`). `dreamd doctor --trust`, `dreamd verify` and `dreamd audit
-export` check and copy the label lines (DMD-252, `trust/check.rs`). No taint or tier exists, `source_harness` is caller-asserted and
-never raises a label, and no write or recall is refused for a label.
+export` check and copy the label lines (DMD-252, `trust/check.rs`). A registered client
+(`dreamd client register`, `clients.rs`) signs appends from `dreamd mcp --client` with a
+per-client HMAC, and a valid, fresh one reads `registered_client` (DMD-253). No taint or
+tier exists, `source_harness` is caller-asserted and never raises a label, and no write or recall is refused for a label.
 Do not document a trust label, taint, or "the Memory" as if it shipped. Do not claim
 momo `MemoryRegion` objects. Do not describe a larger product, kernel, or sibling
 repository that dreamd belongs to in this repository's docs, README, or llms files

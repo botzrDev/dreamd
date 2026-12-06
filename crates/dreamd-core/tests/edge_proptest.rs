@@ -680,6 +680,7 @@ fn a_learning_lands_in_the_root_it_names_drm102() {
                 pinned: false,
                 trust_cap: None,
                 content_origin: None,
+                client_auth: None,
             }));
         let after = [
             log_lines(&target).len(),
@@ -755,6 +756,7 @@ fn a_root_ending_in_a_space_is_not_aliased_drm161() {
                 pinned: false,
                 trust_cap: None,
                 content_origin: None,
+                client_auth: None,
             }));
         assert!(
             matches!(appended, Err(MemoryStoreError::InvalidRequest(_))),
@@ -870,6 +872,7 @@ fn both_modes_store_or_refuse_alike_drm104() {
                 pinned,
                 trust_cap: None,
                 content_origin: None,
+                client_auth: None,
             };
             let a = edge.rt().block_on(local.0.append(req.clone()));
             let b = edge.rt().block_on(daemon.append(req));

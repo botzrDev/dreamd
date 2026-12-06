@@ -331,6 +331,13 @@ pub enum Command {
     /// it came through, never what the caller claims. A label says which
     /// channel a memory came through, not that it is true.
     Labels(LabelsArgs),
+    /// Registered clients (DMD-253): `dreamd client register|revoke|list`.
+    ///
+    /// A registered client signs each append with its own key, so a memory
+    /// can be traced to the harness that wrote it. The label then reads
+    /// `registered_client`. It says which channel a memory came through, not
+    /// that it is true.
+    Client(ClientArgs),
     /// Migrate episodic schema versions. The only path is 1.0.0 to 1.0.0, a no-op.
     Migrate(MigrateArgs),
     /// Write a membership proof: one event id is a leaf under a signed stored root.
@@ -494,6 +501,55 @@ pub struct McpArgs {
     /// any Host header. Requires --bind.
     #[arg(long)]
     pub insecure: bool,
+    /// Sign every append as this registered client, by name or id (DMD-253).
+    /// Register one with `dreamd client register --name <NAME>`. Falls back
+    /// to the DREAMD_CLIENT environment variable. A client this project does
+    /// not have is a warning, and appends go unsigned.
+    #[arg(long, value_name = "NAME")]
+    pub client: Option<String>,
+}
+
+/// Args for `dreamd client`.
+#[derive(Args)]
+pub struct ClientArgs {
+    #[command(subcommand)]
+    pub command: ClientCommand,
+}
+
+/// `dreamd client` verbs.
+#[derive(Subcommand)]
+pub enum ClientCommand {
+    /// Register a client: a 32-byte key in .agent/.dreamd/clients/.
+    ///
+    /// The MCP server started with `--client <NAME>` (or DREAMD_CLIENT)
+    /// signs each append with it, and those appends are labelled
+    /// `registered_client`. The key file is 0600 on Unix and gitignored with
+    /// the rest of .agent/.dreamd/. The key is never printed.
+    Register(ClientRegisterArgs),
+    /// Revoke a client by name or id: log it and delete its key.
+    ///
+    /// Appends still signed with it are recorded as `revoked` and labelled
+    /// `local_unverified`. Never refused.
+    Revoke(ClientRevokeArgs),
+    /// List this project's clients, active and revoked.
+    List,
+}
+
+/// Args for `dreamd client register`.
+#[derive(Args)]
+pub struct ClientRegisterArgs {
+    /// The harness this client is, e.g. `claude-code` or `cursor`. Letters,
+    /// digits, `.`, `_`, `-`; at most 64 bytes. Compared with each append's
+    /// `source_harness` to record `harness_mismatch`.
+    #[arg(long)]
+    pub name: String,
+}
+
+/// Args for `dreamd client revoke`.
+#[derive(Args)]
+pub struct ClientRevokeArgs {
+    /// The client's name or id (`cli_...`).
+    pub client: String,
 }
 
 /// Arguments for the `dreamd migrate` subcommand (WEG-133).
@@ -1670,6 +1726,27 @@ fn run_labels(args: LabelsArgs) -> ExitCode {
     }
 }
 
+fn run_client(args: ClientArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = std::io::stdout();
+    let now_sec = chrono::Utc::now().timestamp();
+    let result = match args.command {
+        ClientCommand::Register(a) => commands::client::register(&cwd, &a.name, now_sec, &mut out),
+        ClientCommand::Revoke(a) => commands::client::revoke(&cwd, &a.client, now_sec, &mut out),
+        ClientCommand::List => commands::client::list(&cwd, &mut out),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dreamd: error: {e}");
+            ExitCode::from(e.exit_code())
+        }
+    }
+}
+
 fn run_audit(args: AuditArgs) -> ExitCode {
     let cwd = match current_dir_or_exit() {
         Ok(p) => p,
@@ -2407,6 +2484,7 @@ pub fn run() -> ExitCode {
         Command::Migrate(args) => run_migrate(args),
         Command::Proof(args) => run_proof(args),
         Command::Labels(args) => run_labels(args),
+        Command::Client(args) => run_client(args),
         Command::Recall(args) => run_recall(args),
         Command::Score(args) => run_score(args),
         Command::Report(args) => run_report(args),

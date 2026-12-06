@@ -60,8 +60,8 @@ pub enum Label {
     /// the bearer token off Unix, or an in-process write), but not from a
     /// registered client.
     LocalUnverified,
-    /// Came from a client the owner registered, proven per request (DMD-253;
-    /// no channel yields it yet).
+    /// Came from a client the owner registered, proven per request: a valid
+    /// per-client HMAC with a fresh counter (DMD-253, [`crate::clients`]).
     RegisteredClient,
     /// Written by dreamd itself.
     Daemon,
@@ -159,8 +159,9 @@ pub enum Channel {
 }
 
 impl Channel {
-    /// The label this channel earns with no per-client key (DMD-253 adds the
-    /// key that earns `registered_client`).
+    /// The label this channel earns with no per-client key. A valid client
+    /// MAC on a same-user channel earns `registered_client` instead
+    /// ([`AppendEvidence::label`]).
     #[must_use]
     pub fn label(self) -> Label {
         match self {
@@ -252,6 +253,12 @@ pub struct AppendEvidence {
     /// The caller's own cap. Only ever lowers the label.
     pub trust_cap: Option<Label>,
     pub content_origin: Option<ContentOrigin>,
+    /// The caller's registered-client proof and the hash of the body it came
+    /// with, as received (DMD-253). Unchecked until the writer checks it.
+    pub client_claim: Option<Box<crate::clients::ClientClaim>>,
+    /// The writer's check of `client_claim`. Only a coordinator that records
+    /// labels sets it, just before it writes the line.
+    pub client: Option<Box<crate::clients::ClientEvidence>>,
 }
 
 impl AppendEvidence {
@@ -272,6 +279,8 @@ impl AppendEvidence {
             peer_pid: None,
             trust_cap: None,
             content_origin: None,
+            client_claim: None,
+            client: None,
         }
     }
 
@@ -284,11 +293,33 @@ impl AppendEvidence {
         self
     }
 
-    /// The event's label: the channel's label, lowered to `trust_cap` when
-    /// the caller sent one. Nothing the caller sends raises it.
+    /// The same evidence with the caller's registered-client proof, as
+    /// received (DMD-253). It raises nothing until the writer checks it.
+    #[must_use]
+    pub fn with_client(mut self, claim: Option<crate::clients::ClientClaim>) -> Self {
+        self.client_claim = claim.map(Box::new);
+        self
+    }
+
+    /// The event's label: the channel's label, or `registered_client` when a
+    /// same-user channel carried a client MAC the writer checked as valid and
+    /// fresh (DMD-253), lowered to `trust_cap` when the caller sent one.
+    /// Nothing the caller says about itself raises it.
     #[must_use]
     pub fn label(&self) -> Label {
-        let earned = self.channel.label();
+        let same_user = matches!(
+            self.channel,
+            Channel::UnixSocket | Channel::LoopbackBearer | Channel::InProcess
+        );
+        let checked = self
+            .client
+            .as_ref()
+            .is_some_and(|c| c.check == crate::clients::ClientCheck::Ok);
+        let earned = if same_user && checked {
+            Label::RegisteredClient
+        } else {
+            self.channel.label()
+        };
         match self.trust_cap {
             Some(cap) => earned.min(cap),
             None => earned,
@@ -300,6 +331,7 @@ impl AppendEvidence {
     #[must_use]
     pub fn line(&self, event_id: &str, at: String, claimed_harness: &str) -> LabelLine {
         let label = self.label();
+        let client = self.client.as_deref();
         LabelLine {
             schema_version: LABEL_SCHEMA_VERSION.to_owned(),
             event_id: event_id.to_owned(),
@@ -312,6 +344,14 @@ impl AppendEvidence {
             content_origin: self.content_origin,
             trust_cap: self.trust_cap.map(|c| c.as_str().to_owned()),
             peer_pid: self.peer_pid,
+            client_id: client.map(|c| c.client_id.clone()),
+            client_name: client.and_then(|c| c.name.clone()),
+            client_counter: client.map(|c| c.counter),
+            client_check: client.map(|c| c.check),
+            harness_mismatch: client
+                .filter(|c| c.check == crate::clients::ClientCheck::Ok)
+                .and_then(|c| c.name.as_deref())
+                .map(|name| name != claimed_harness.trim()),
         }
     }
 }
@@ -340,6 +380,24 @@ pub struct LabelLine {
     pub trust_cap: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_pid: Option<i32>,
+    /// The registered client id the append was signed as (DMD-253), whether
+    /// or not it checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The name that client was registered with, when its key was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_name: Option<String>,
+    /// The counter the append was signed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_counter: Option<u64>,
+    /// How the client MAC checked: `ok`, `invalid`, `replayed`, `revoked` or
+    /// `unknown_client`. Absent when the append was not signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_check: Option<crate::clients::ClientCheck>,
+    /// With a valid client MAC: whether the registered name differs from the
+    /// caller's `claimed_harness`. Recorded, never ranked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_mismatch: Option<bool>,
 }
 
 /// The fields of a label line [`migrate_to_legacy`] needs. Lenient, so a line
@@ -541,6 +599,12 @@ pub struct LabelEntry {
     pub channel: String,
     /// The caller's `source_harness`, as written.
     pub claimed_harness: String,
+    /// The client id and counter of a line whose client MAC checked `ok`
+    /// (DMD-253).
+    pub client: Option<(String, u64)>,
+    /// The line records a registered name that differs from the claimed
+    /// harness.
+    pub harness_mismatch: bool,
 }
 
 /// The keys of a label line [`verify_labels_in`] checks.
@@ -553,6 +617,14 @@ struct CheckedLine {
     rank: u32,
     channel: String,
     claimed_harness: String,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    client_counter: Option<u64>,
+    #[serde(default)]
+    client_check: Option<String>,
+    #[serde(default)]
+    harness_mismatch: Option<bool>,
 }
 
 /// Result of [`verify_labels_in`].
@@ -599,6 +671,11 @@ pub fn verify_labels_in(path: &Path) -> Result<LabelsReport, LabelError> {
         match checked {
             Some(l) => report.entries.push(LabelEntry {
                 line,
+                client: match (&l.client_id, l.client_counter, l.client_check.as_deref()) {
+                    (Some(id), Some(counter), Some("ok")) => Some((id.clone(), counter)),
+                    _ => None,
+                },
+                harness_mismatch: l.harness_mismatch == Some(true),
                 label: Label::from_stored(Some(&l.label), Some(l.rank)),
                 event_id: l.event_id,
                 channel: l.channel,
@@ -675,6 +752,74 @@ mod tests {
             let e = socket.clone().with_caller(Some(cap), None);
             assert_eq!(e.label(), want, "cap {cap:?}");
         }
+    }
+
+    #[test]
+    fn only_a_checked_client_on_a_same_user_channel_is_registered_client() {
+        use crate::clients::{ClientCheck, ClientEvidence};
+        let checked = |check| {
+            Some(Box::new(ClientEvidence {
+                client_id: "cli_0123456789abcdef".into(),
+                name: Some("claude-code".into()),
+                counter: 1,
+                check,
+            }))
+        };
+        for channel in [
+            Channel::UnixSocket,
+            Channel::LoopbackBearer,
+            Channel::InProcess,
+        ] {
+            let mut e = AppendEvidence::on(channel, ProjectTokenEvidence::Ok);
+            e.client = checked(ClientCheck::Ok);
+            assert_eq!(e.label(), Label::RegisteredClient, "{channel:?}");
+            for bad in [
+                ClientCheck::Invalid,
+                ClientCheck::Replayed,
+                ClientCheck::Revoked,
+                ClientCheck::UnknownClient,
+            ] {
+                e.client = checked(bad);
+                assert_eq!(e.label(), Label::LocalUnverified, "{bad:?}");
+            }
+            // An unchecked claim raises nothing.
+            e.client = None;
+            assert_eq!(e.label(), Label::LocalUnverified);
+        }
+        // The migration and daemon channels keep their own labels.
+        let mut m = AppendEvidence::on(Channel::Migration, ProjectTokenEvidence::NotChecked);
+        m.client = checked(ClientCheck::Ok);
+        assert_eq!(m.label(), Label::Legacy);
+        // A cap still lowers it.
+        let mut capped = AppendEvidence::in_process().with_caller(Some("unknown"), None);
+        capped.client = checked(ClientCheck::Ok);
+        assert_eq!(capped.label(), Label::Unknown);
+        // The line records the client and the harness check.
+        let mut e = AppendEvidence::in_process();
+        e.client = checked(ClientCheck::Ok);
+        let line = e.line("evt_x", "t".into(), "cursor");
+        let json = serde_json::to_string(&line).unwrap();
+        assert!(
+            json.ends_with(
+                "\"client_id\":\"cli_0123456789abcdef\",\"client_name\":\"claude-code\",\
+                 \"client_counter\":1,\"client_check\":\"ok\",\"harness_mismatch\":true}"
+            ),
+            "{json}"
+        );
+        assert_eq!(read_back(&json).client.unwrap().1, 1);
+        e.client = checked(ClientCheck::Invalid);
+        let line = e.line("evt_x", "t".into(), "cursor");
+        assert_eq!(
+            line.harness_mismatch, None,
+            "only a checked client is compared"
+        );
+    }
+
+    fn read_back(json: &str) -> LabelEntry {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LABELS_FILE_NAME);
+        fs::write(&path, format!("{json}\n")).unwrap();
+        verify_labels_in(&path).unwrap().entries.remove(0)
     }
 
     #[test]
