@@ -250,6 +250,7 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 | `q` | Yes | — | Any text. dreamd splits it on whitespace and into words with the content field's tokenizer. A piece that splits into several words, such as `parse_config()` or `README.md`, matches as a phrase. Quotes, colons, `AND`/`OR`/`NOT`, `+`, `-`, `*` and parentheses are not operators. Text with no words matches nothing. At most 16384 bytes once decoded; a longer `q` is a `414` |
 | `k` | No | `5` (`DEFAULT_RECALL_K`) | Maximum results: a whole number from 0 to 100 (`MAX_RECALL_K`). Default `5`. A larger `k` is a `400` `{"error":"k must be at most 100"}`; `0` returns no results |
 | `explain` | No | omitted | Exact value `1` adds a `citations` array (see below). Any other value, including absent, omits it. HTTP-only — MCP `search_nodes` has no equivalent parameter. |
+| `client` | No | none | Not yet released (DMD-254). The registered client making this recall, by name or `cli_…` id. When it is an active client of the project, each hit's `trust.relayed` says whether that client observed none of the hit's sources. Unknown or revoked reads as no caller. Only marks hits; never filters or refuses. `dreamd mcp --client` sends it on every `search_nodes` |
 | `exclude` | No | none | Repeatable (`exclude=evt_a&exclude=evt_b`). Drops the document with that exact `event_id` before the top-`k` cut, so up to `k` of the remaining hits come back. Nothing is deleted. There is no cluster parameter. HTTP-only. See [`docs/observability.md`](observability.md#counterfactual-recall---without--exclude-bzr-194). |
 
 #### Response (`200 OK`)
@@ -277,6 +278,9 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
         "rank": 20,
         "lowest_source": "evt_01J1Z7Q8K4M2N6P3R5S7T9V0WX",
         "sources": 1,
+        "observers": ["local"],
+        "depth": 0,
+        "relayed": false,
         "stale": false,
         "computed_at": "2026-12-04T18:00:00Z"
       }
@@ -298,7 +302,7 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 | `metadata.recurrence` | The raw count: live episodic events whose `skill_action` equals the hit's or extends it with `::`, computed from the index per searcher (see below). The formula applies `d` to it |
 | `metadata.skill_action` | Hierarchical cluster key of the matched learning (e.g. `rust::error_handling::axum_rejection`) |
 | `metadata.source_harness` | Harness that authored the learning (e.g. `"cursor"`, `"claude-code"`) — makes recall cross-harness-attributable |
-| `trust` | Not yet released (DMD-251). The hit's trust label, computed at recall and never stored: `label` and `rank`, the `lowest_source` that set it, how many live `sources` it covered, `stale` while a forgotten source still caps it, and `computed_at`. For a lesson it is the lowest label among the live events it came from. It says which channel a memory came through, not that it is true. See [provenance.md](provenance.md#trust-labels-at-recall). Absent only when the label inputs could not be read |
+| `trust` | Not yet released (DMD-251). The hit's trust label, computed at recall and never stored: `label` and `rank`, the `lowest_source` that set it, how many live `sources` it covered, `stale` while a forgotten source still caps it, and `computed_at`. For a lesson it is the lowest label among the live events it came from. DMD-254 adds `observers` (registered client ids, `local` or `unknown`; never `source_harness`), `depth` (0 for an event, 1 plus the deepest source for a lesson) and `relayed` (true when the `client=` caller observed none of its sources); see [provenance.md](provenance.md#shared-memory-observers-depth-and-relayed). It says which channel a memory came through, not that it is true. See [provenance.md](provenance.md#trust-labels-at-recall). Absent only when the label inputs could not be read |
 
 An event's `id` is what `dreamd forget`, `dreamd recall --without` and `exclude=` take. A lesson's `lsn_…` id works with `exclude=` and `--without`; `dreamd forget` refuses it.
 

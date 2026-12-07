@@ -337,6 +337,9 @@ mod tests {
             rank: 10,
             lowest_source: Some(r.event_id.clone()),
             sources: 2,
+            observers: vec!["local".to_string()],
+            depth: 1,
+            relayed: false,
             stale,
             computed_at: "2025-06-15T15:06:40Z".to_string(),
         };
@@ -383,6 +386,9 @@ mod tests {
                 "rank": 10,
                 "lowest_source": r.event_id,
                 "sources": 2,
+                "observers": ["local"],
+                "depth": 1,
+                "relayed": false,
                 "stale": true,
                 "computed_at": "2025-06-15T15:06:40Z"
             })

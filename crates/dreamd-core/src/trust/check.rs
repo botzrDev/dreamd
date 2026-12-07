@@ -16,8 +16,10 @@
 //!   The writer accepts only rising counters, so this means a hand edit.
 //!
 //! Report only: the `harness_mismatch` count (lines whose registered client
-//! name differs from the claimed harness), and the live events per label and
-//! per channel.
+//! name differs from the claimed harness), the live events per label and
+//! per channel, and the lessons whose live sources all come from one
+//! observer (DMD-254): where one agent repeating itself can look like broad
+//! support. A single-observer lesson is not a fault.
 //!
 //! A clean check shows that the label lines the stored roots cover are the
 //! ones the holder of the provenance key stored, unchanged since. It does
@@ -65,6 +67,21 @@ pub struct TrustCheck {
     /// Label lines of events no longer in the live log (forgotten or
     /// decayed). Kept on purpose; not a fault.
     pub lines_for_gone_events: u64,
+    /// Lessons in `LESSONS.md` with at least one live source whose live
+    /// sources all share one observer (DMD-254): `(lesson id, observer,
+    /// sources)`, in lesson id order. Report only, never a fault.
+    pub single_observer_lessons: Vec<SingleObserver>,
+}
+
+/// One lesson whose live sources all come from one observer (DMD-254).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleObserver {
+    /// The lesson's `lsn_` id.
+    pub lesson: String,
+    /// The one observer: a registered client id, `local` or `unknown`.
+    pub observer: String,
+    /// How many live events the lesson rests on.
+    pub sources: usize,
 }
 
 impl TrustCheck {
@@ -149,6 +166,23 @@ pub fn check(agent_root: &AgentRoot, now_sec: i64) -> Result<TrustCheck, TrustEr
     }
     let harness_mismatch = report.entries.iter().filter(|e| e.harness_mismatch).count() as u64;
 
+    // DMD-254: lessons resting on a single observer. Report only.
+    let single_observer_lessons = index
+        .current_lessons()
+        .into_iter()
+        .filter_map(|lesson| {
+            let trust = index.trust_of(lesson);
+            match trust.observers.as_slice() {
+                [only] if trust.sources > 0 => Some(SingleObserver {
+                    lesson: lesson.to_owned(),
+                    observer: only.clone(),
+                    sources: trust.sources,
+                }),
+                _ => None,
+            }
+        })
+        .collect();
+
     Ok(TrustCheck {
         root_faults,
         covered_lines,
@@ -161,6 +195,7 @@ pub fn check(agent_root: &AgentRoot, now_sec: i64) -> Result<TrustCheck, TrustEr
         by_label,
         by_channel,
         lines_for_gone_events,
+        single_observer_lessons,
         labels: report,
     })
 }

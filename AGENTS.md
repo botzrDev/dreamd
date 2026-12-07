@@ -30,7 +30,9 @@ hit and `blame` row carries a `trust` object computed at recall and never stored
 (DMD-251, `trust.rs`). `dreamd doctor --trust`, `dreamd verify` and `dreamd audit
 export` check and copy the label lines (DMD-252, `trust/check.rs`). A registered client
 (`dreamd client register`, `clients.rs`) signs appends from `dreamd mcp --client` with a
-per-client HMAC, and a valid, fresh one reads `registered_client` (DMD-253). No taint or
+per-client HMAC, and a valid, fresh one reads `registered_client` (DMD-253). Each `trust`
+object also lists its `observers`, `depth` and `relayed` (DMD-254), and `doctor --trust`
+reports lessons resting on one observer; report only. No taint or
 tier exists, `source_harness` is caller-asserted and never raises a label, and no write or recall is refused for a label.
 Do not document a trust label, taint, or "the Memory" as if it shipped. Do not claim
 momo `MemoryRegion` objects. Do not describe a larger product, kernel, or sibling

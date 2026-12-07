@@ -23,12 +23,16 @@ use super::super::types::RecallParams;
 fn recall_to_json_excluding(
     reader: &RecallReader,
     root: &crate::layout::AgentRoot,
-    query: &str,
+    params: &RecallParams,
     k: u32,
     exclusion: &RecallExclusion,
-    explain: bool,
     now_sec: i64,
 ) -> tantivy::Result<String> {
+    let (query, explain, client) = (
+        params.q.as_str(),
+        params.explain_requested(),
+        params.client.as_deref(),
+    );
     let (_, schema_fields) = crate::index::build_schema();
     let results = crate::collector::recall_excluding(
         reader,
@@ -47,12 +51,18 @@ fn recall_to_json_excluding(
             None
         }
     };
+    // DMD-254: the caller is the active registered client `client=` names,
+    // or none. It only sets `relayed`.
+    let caller = trust
+        .as_ref()
+        .and_then(|_| crate::trust::registered_caller(root, client));
+    let caller = caller.as_deref();
     Ok(match (explain, trust) {
         (true, Some(index)) => {
-            RecallIngress::to_json_with_citations_trusted(results, now_sec, &index)
+            RecallIngress::to_json_with_citations_trusted(results, now_sec, &index, caller)
         }
         (true, None) => RecallIngress::to_json_with_citations(results, now_sec),
-        (false, Some(index)) => RecallIngress::to_json_trusted(results, &index),
+        (false, Some(index)) => RecallIngress::to_json_trusted(results, &index, caller),
         (false, None) => RecallIngress::to_json(results),
     })
 }
@@ -70,6 +80,8 @@ fn recall_to_json_excluding(
 ///   other value, including absent, omits it
 /// * `exclude` (optional, repeatable) — drop this `event_id` before top-k
 ///   (BZR-194). Citations cover the filtered hits. No cluster parameter.
+/// * `client` (optional) — the registered client id or name making this
+///   recall (DMD-254). Sets each hit's `trust.relayed`; never filters.
 ///
 /// # Responses
 /// * `200` — `{"results":[{"id","score","bm25","salience","source","content","metadata":{…}}]}`,
@@ -139,15 +151,7 @@ pub(crate) async fn get_recall(
         cluster_prefixes: Vec::new(),
     };
     let agent_root = crate::layout::AgentRoot::new(root.to_path_buf());
-    let result = recall_to_json_excluding(
-        &reader,
-        &agent_root,
-        &params.q,
-        k,
-        &exclusion,
-        params.explain_requested(),
-        now_sec,
-    );
+    let result = recall_to_json_excluding(&reader, &agent_root, &params, k, &exclusion, now_sec);
 
     match result {
         Ok(json) => (

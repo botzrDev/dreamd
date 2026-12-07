@@ -49,6 +49,13 @@ pub struct RecallParams {
     /// parameter.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// `client=<id or name>`: the registered client making this recall
+    /// (DMD-254). When it names an active client of the project, each hit's
+    /// `trust.relayed` says whether that client observed none of its
+    /// sources. Unknown or revoked reads as no caller (`relayed: false`).
+    /// Only marks hits; never filters or refuses. `dreamd mcp --client`
+    /// sends it on every `search_nodes` through the daemon.
+    pub client: Option<String>,
 }
 
 /// Default max results for recall when `k` is omitted (HTTP and MCP).

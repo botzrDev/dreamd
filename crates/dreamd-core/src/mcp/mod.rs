@@ -454,9 +454,12 @@ impl MemoryMcpServer {
         &self,
         Parameters(p): Parameters<SearchNodesParams>,
     ) -> Result<CallToolResult, McpError> {
+        // DMD-254: recall as the registered client this server signs as, so
+        // each hit's `trust.relayed` is set for it.
+        let caller = self.client.as_ref().map(|c| c.selector());
         let json = self
             .store
-            .recall_json(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K))
+            .recall_json_as(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller)
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
@@ -482,9 +485,12 @@ impl MemoryMcpServer {
         &self,
         Parameters(p): Parameters<SearchNodesParams>,
     ) -> Result<CallToolResult, McpError> {
+        // DMD-254: recall as the registered client this server signs as, so
+        // each hit's `trust.relayed` is set for it.
+        let caller = self.client.as_ref().map(|c| c.selector());
         let json = self
             .store
-            .recall_json(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K))
+            .recall_json_as(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller)
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
@@ -1561,6 +1567,89 @@ mod tests {
         );
 
         drop(server);
+        runtime.shutdown().await;
+    }
+
+    /// DMD-254: `search_nodes` recalls as the registered client the server
+    /// signs as, so `trust.relayed` reads false for its own observations and
+    /// true for another client's. With no client it is always false.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn search_nodes_marks_hits_relayed_for_the_signing_client() {
+        use crate::server::tantivy_handle::IndexerMsg;
+        use crate::server::ProjectRuntime;
+        use rmcp::handler::server::wrapper::Parameters;
+        use tokio::sync::oneshot;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = setup_agent_root(dir.path());
+        let claude = crate::clients::register(&root, "claude-code", 0).unwrap();
+        crate::clients::register(&root, "cursor", 0).unwrap();
+        let runtime = ProjectRuntime::open(&root, WriterKind::Mcp).expect("open project runtime");
+        let server = |client: Option<&str>| {
+            MemoryMcpServer::with_coordinator_and_index(
+                root.clone(),
+                runtime.supervisor(),
+                Arc::clone(runtime.index()),
+            )
+            .with_client_signer(
+                client.map(|c| Arc::new(crate::clients::ClientSigner::new(root.clone(), c))),
+            )
+        };
+        server(Some("claude-code"))
+            .append_node(Parameters(AppendNodeParams {
+                content: "wombat relays its burrow plan".to_string(),
+                source_harness: "claude-code".to_string(),
+                skill_action: "rust::mcp".to_string(),
+                pain: Some(6.0),
+                importance: Some(7.0),
+                client_dedup_key: None,
+                trust_cap: None,
+                content_origin: None,
+            }))
+            .await
+            .expect("append_node ok");
+        let (ack_tx, ack_rx) = oneshot::channel();
+        runtime
+            .index()
+            .sender()
+            .send(IndexerMsg::Flush { ack: ack_tx })
+            .await
+            .expect("send flush");
+        ack_rx.await.expect("flush ack").expect("flush ok");
+        runtime.index().reader().reload().expect("reload reader");
+
+        for (client, relayed) in [
+            (Some("claude-code"), false),
+            (Some("cursor"), true),
+            (Some("nobody"), false),
+            (None, false),
+        ] {
+            let result = server(client)
+                .search_nodes(Parameters(SearchNodesParams {
+                    query: "wombat".to_string(),
+                    k: Some(5),
+                }))
+                .await
+                .expect("search_nodes ok");
+            let text = result
+                .content
+                .iter()
+                .find_map(|c| c.as_text().map(|t| t.text.clone()))
+                .expect("text content present");
+            let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+            let hit = &parsed["results"][0];
+            assert_eq!(
+                hit["trust"]["observers"],
+                serde_json::json!([claude.client_id]),
+                "{parsed}"
+            );
+            assert_eq!(hit["trust"]["depth"], 0, "{parsed}");
+            assert_eq!(
+                hit["trust"]["relayed"], relayed,
+                "client={client:?}: {parsed}"
+            );
+        }
         runtime.shutdown().await;
     }
 

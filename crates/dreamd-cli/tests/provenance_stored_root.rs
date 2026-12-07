@@ -510,3 +510,23 @@ fn doctor_trust_checks_the_label_lines_and_counts_labels() {
     let (_, out) = doctor_provenance(&env);
     assert!(out.contains("reason=labels_changed"), "{out}");
 }
+
+#[test]
+fn doctor_trust_reports_lessons_resting_on_one_observer() {
+    // DMD-254. Every event was migrated, so every source's observer is
+    // `local`, and each lesson rests on that one observer. Report only: the
+    // run stays clean.
+    let env = store_after_one_cycle();
+    env.ok(&["labels", "migrate"]);
+    env.ok(&["dream", "--no-llm", "--no-commit"]);
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(
+            "trust: single_observer_lessons=1\n\
+             trust: single_observer lesson=lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0 observer=local sources=3\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("fault"), "{out}");
+}
