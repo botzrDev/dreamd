@@ -176,6 +176,20 @@ pub trait MemoryStore: Send + Sync {
     /// `InvalidParams` with [`k_too_large_message`] (DRM-109).
     async fn recall_json(&self, query: &str, k: u32) -> Result<String, MemoryStoreError>;
 
+    /// [`Self::recall_json`] as the registered client `caller` (an id or a
+    /// name) sees it: each hit's `trust.relayed` is set for that client
+    /// (DMD-254). A caller that is not an active client of the project reads
+    /// as none. The default ignores `caller`.
+    async fn recall_json_as(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+    ) -> Result<String, MemoryStoreError> {
+        let _ = caller;
+        self.recall_json(query, k).await
+    }
+
     /// Durably append one learning.
     async fn append(&self, req: AppendRequest) -> Result<LearnResponse, MemoryStoreError>;
 }
@@ -199,17 +213,25 @@ pub(crate) fn recall_to_json(
 /// (DMD-251). The hits and their order are the same. When the label inputs
 /// cannot be read the hits go out without `trust` and a warning is logged:
 /// a label never fails a recall.
+///
+/// `caller` names the registered client recalling (an id or a name); when it
+/// is an active client of `root`'s project, each hit's `relayed` is set for
+/// it (DMD-254).
 pub(crate) fn recall_to_json_trusted(
     reader: &RecallReader,
     root: &AgentRoot,
     query: &str,
     k: u32,
     now_sec: i64,
+    caller: Option<&str>,
 ) -> tantivy::Result<String> {
     let (_, schema_fields) = crate::index::build_schema();
     let results = crate::recall(reader, &schema_fields, query, k as usize, now_sec)?;
     Ok(match crate::trust::cached(root, now_sec) {
-        Ok(index) => RecallIngress::to_json_trusted(results, &index),
+        Ok(index) => {
+            let caller = crate::trust::registered_caller(root, caller);
+            RecallIngress::to_json_trusted(results, &index, caller.as_deref())
+        }
         Err(e) => {
             tracing::warn!(error = %e, "recall: trust labels could not be computed");
             RecallIngress::to_json(results)
@@ -300,6 +322,7 @@ impl InProcessStore {
         root: &AgentRoot,
         query: &str,
         k: u32,
+        caller: Option<&str>,
     ) -> Result<String, MemoryStoreError> {
         let reader = if let Some(pinned) = &self.pinned {
             pinned.index.reader().clone()
@@ -324,7 +347,7 @@ impl InProcessStore {
             handle.reader().clone()
         };
         let now_sec = chrono::Utc::now().timestamp();
-        recall_to_json_trusted(&reader, root, query, k, now_sec)
+        recall_to_json_trusted(&reader, root, query, k, now_sec, caller)
             .map_err(|e| MemoryStoreError::invalid(format!("recall failed: {e}")))
     }
 }
@@ -332,6 +355,15 @@ impl InProcessStore {
 #[async_trait::async_trait]
 impl MemoryStore for InProcessStore {
     async fn recall_json(&self, query: &str, k: u32) -> Result<String, MemoryStoreError> {
+        self.recall_json_as(query, k, None).await
+    }
+
+    async fn recall_json_as(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+    ) -> Result<String, MemoryStoreError> {
         // The same limits the daemon and its client apply (BZR-1301,
         // DRM-109), so one call gets one answer in both modes.
         if query.len() > MAX_RECALL_QUERY_BYTES {
@@ -361,11 +393,11 @@ impl MemoryStore for InProcessStore {
                     .appended;
                 pinned.index.recall_flusher().commit_pending(appended).await;
             }
-            self.recall_local(root, query, k)
+            self.recall_local(root, query, k, caller)
         }
         #[cfg(not(unix))]
         {
-            let _ = (root, query, k);
+            let _ = (root, query, k, caller);
             Ok(EMPTY_RESULTS.to_string())
         }
     }
@@ -621,9 +653,18 @@ impl DaemonStore {
 #[async_trait::async_trait]
 impl MemoryStore for DaemonStore {
     async fn recall_json(&self, query: &str, k: u32) -> Result<String, MemoryStoreError> {
+        self.recall_json_as(query, k, None).await
+    }
+
+    async fn recall_json_as(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+    ) -> Result<String, MemoryStoreError> {
         let (status, body) = self
             .send_for_project(
-                || build_recall_request(query, k, &self.agent_root_header),
+                || build_recall_request_as(query, k, caller, &self.agent_root_header),
                 map_transport_error,
             )
             .await?;
@@ -685,9 +726,22 @@ fn percent_encode_query(value: &str) -> String {
 /// (DRM-109), so nothing is sent that the daemon would refuse. A root ending
 /// in a space or tab is refused first, before the query and `k`, as
 /// `InvalidRequest` (DRM-161).
+#[cfg(test)]
 pub(crate) fn build_recall_request(
     query: &str,
     k: u32,
+    agent_root_header: &str,
+) -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError> {
+    build_recall_request_as(query, k, None, agent_root_header)
+}
+
+/// [`build_recall_request`] with `&client=<caller>` added when there is a
+/// caller (DMD-254), so the daemon sets each hit's `relayed` for it. With no
+/// caller the request is byte-identical to [`build_recall_request`].
+pub(crate) fn build_recall_request_as(
+    query: &str,
+    k: u32,
+    caller: Option<&str>,
     agent_root_header: &str,
 ) -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError> {
     if let Some(msg) = crate::daemon_client::agent_root_header_refusal(agent_root_header) {
@@ -699,7 +753,11 @@ pub(crate) fn build_recall_request(
     if k > MAX_RECALL_K {
         return Err(MemoryStoreError::params(k_too_large_message()));
     }
-    let uri = format!("/api/v1/recall?q={}&k={k}", percent_encode_query(query));
+    let mut uri = format!("/api/v1/recall?q={}&k={k}", percent_encode_query(query));
+    if let Some(caller) = caller.map(str::trim).filter(|c| !c.is_empty()) {
+        uri.push_str("&client=");
+        uri.push_str(&percent_encode_query(caller));
+    }
     hyper::Request::builder()
         .method(hyper::Method::GET)
         .uri(uri)
@@ -1737,6 +1795,26 @@ mod tests {
         let req = build_recall_request("tokio", MAX_RECALL_K, "/home/u/project")
             .expect("k at the limit builds");
         assert_eq!(req.uri().to_string(), "/api/v1/recall?q=tokio&k=100");
+    }
+
+    /// DMD-254: the daemon client names the registered caller with
+    /// `client=`, encoded; with none the request is unchanged.
+    #[test]
+    fn build_recall_request_as_adds_the_caller() {
+        let req = build_recall_request_as("tokio", 5, Some("claude code"), "/home/u/project")
+            .expect("builds");
+        assert_eq!(
+            req.uri().to_string(),
+            "/api/v1/recall?q=tokio&k=5&client=claude%20code"
+        );
+        for none in [None, Some(""), Some("  ")] {
+            let req = build_recall_request_as("tokio", 5, none, "/home/u/project").unwrap();
+            assert_eq!(req.uri().to_string(), "/api/v1/recall?q=tokio&k=5");
+        }
+        let parsed =
+            crate::ingress::wire::RecallParams::from_query("q=tokio&k=5&client=claude%20code")
+                .unwrap();
+        assert_eq!(parsed.client.as_deref(), Some("claude code"));
     }
 
     /// The `X-Agent-Root` a built request carries, as a string.

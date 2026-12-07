@@ -644,3 +644,287 @@ fn check_reports_a_label_line_edited_under_a_stored_root() {
     let reasons: Vec<_> = report.root_faults.iter().map(|f| f.reason).collect();
     assert_eq!(reasons, vec![provenance::RootMismatch::LabelsChanged]);
 }
+
+// ---- shared-memory source facts (DMD-254) ----
+
+const ONE: &str = "cli_0000000000000001";
+const TWO: &str = "cli_0000000000000002";
+
+#[test]
+fn an_events_observer_is_its_checked_client_else_local_or_unknown() {
+    use crate::clients::ClientCheck;
+    let s = Store::new();
+    s.live(&['A', 'B', 'C', 'D', 'E', 'F', 'G']);
+    s.client_label('A', ONE, "test", 1, ClientCheck::Ok);
+    // A MAC that did not check never names its client.
+    s.client_label('B', TWO, "test", 1, ClientCheck::Invalid);
+    s.label('C', Channel::UnixSocket, None);
+    s.label('D', Channel::Migration, None);
+    // `dreamd mcp --bind` caps its appends at unknown.
+    s.label('E', Channel::UnixSocket, Some("unknown"));
+    s.label('F', Channel::Daemon, None);
+    // G has no label line.
+    let observers = |c: char| s.trust(&eid(c)).observers;
+    assert_eq!(observers('A'), vec![ONE.to_owned()]);
+    assert_eq!(observers('B'), vec!["local".to_owned()]);
+    assert_eq!(observers('C'), vec!["local".to_owned()]);
+    assert_eq!(observers('D'), vec!["local".to_owned()]);
+    assert_eq!(observers('E'), vec!["unknown".to_owned()]);
+    assert_eq!(observers('F'), vec!["local".to_owned()]);
+    assert_eq!(observers('G'), vec!["unknown".to_owned()]);
+    // Not live: no observers.
+    assert!(observers('H').is_empty());
+    // Never source_harness: every line above claims "test".
+    for c in ['A', 'B', 'C', 'D', 'E', 'F', 'G'] {
+        assert!(!observers(c).contains(&"test".to_owned()));
+    }
+}
+
+#[test]
+fn the_line_that_sets_the_label_sets_the_observer() {
+    use crate::clients::ClientCheck;
+    let s = Store::new();
+    s.live(&['A']);
+    s.client_label('A', ONE, "test", 1, ClientCheck::Ok);
+    // A second, lower line for the same event wins, label and observer.
+    s.label('A', Channel::UnixSocket, None);
+    let t = s.trust(&eid('A'));
+    assert_eq!(t.label, "local_unverified");
+    assert_eq!(t.observers, vec!["local".to_owned()]);
+}
+
+#[test]
+fn a_lesson_lists_the_distinct_observers_of_its_live_sources() {
+    use crate::clients::ClientCheck;
+    let s = Store::new();
+    s.live(&['A', 'B', 'C', 'D']);
+    s.client_label('A', ONE, "test", 1, ClientCheck::Ok);
+    s.client_label('B', ONE, "test", 2, ClientCheck::Ok);
+    s.client_label('C', TWO, "cursor", 1, ClientCheck::Ok);
+    s.label('D', Channel::UnixSocket, None);
+    s.inputs(
+        "cyc_1",
+        &lsn('A'),
+        &[&eid('A'), &eid('B'), &eid('C'), &eid('D')],
+    );
+    let t = s.trust(&lsn('A'));
+    assert_eq!(
+        t.observers,
+        vec![ONE.to_owned(), TWO.to_owned(), "local".to_owned()]
+    );
+    assert_eq!(t.sources, 4);
+}
+
+#[test]
+fn depth_is_zero_for_an_event_and_one_more_than_the_deepest_source_for_a_lesson() {
+    let s = Store::new();
+    s.live(&['A', 'B', 'C']);
+    for c in ['A', 'B', 'C'] {
+        s.label(c, Channel::UnixSocket, None);
+    }
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A')]);
+    s.inputs("cyc_2", &lsn('B'), &[&eid('B'), &lsn('A')]);
+    s.inputs("cyc_3", &lsn('C'), &[&eid('C'), &lsn('B'), &lsn('A')]);
+    assert_eq!(s.trust(&eid('A')).depth, 0);
+    assert_eq!(s.trust(&lsn('A')).depth, 1);
+    assert_eq!(s.trust(&lsn('B')).depth, 2);
+    assert_eq!(s.trust(&lsn('C')).depth, 3, "1 + the deepest, not the sum");
+    // A lesson with no recorded source is still one step from observation.
+    assert_eq!(s.trust(&lsn('Z')).depth, 1);
+}
+
+#[test]
+fn depth_follows_only_the_latest_cycle() {
+    let s = Store::new();
+    s.live(&['A', 'B']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::UnixSocket, None);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A')]);
+    s.inputs("cyc_2", &lsn('B'), &[&lsn('A')]);
+    assert_eq!(s.trust(&lsn('B')).depth, 2);
+    s.inputs("cyc_3", &lsn('B'), &[&eid('B')]);
+    assert_eq!(s.trust(&lsn('B')).depth, 1);
+}
+
+#[test]
+fn a_cycle_written_by_hand_does_not_loop_the_depth() {
+    let s = Store::new();
+    s.live(&['A', 'B']);
+    s.label('A', Channel::UnixSocket, None);
+    s.label('B', Channel::UnixSocket, None);
+    let line = |from: &str, to: &str| {
+        format!(
+            "{{\"schema_version\":\"provenance/1.0\",\"kind\":\"lesson_input\",\"from\":\"{from}\",\"to\":\"{to}\",\"cycle_id\":\"cyc_x\"}}\n"
+        )
+    };
+    let ledger = [
+        line(&eid('A'), &lsn('A')),
+        line(&lsn('B'), &lsn('A')),
+        line(&eid('B'), &lsn('B')),
+        line(&lsn('A'), &lsn('B')),
+    ]
+    .concat();
+    fs::write(s.root.provenance_ledger(), ledger).unwrap();
+    // A reads B (2), B meets A again and stops there.
+    assert_eq!(s.trust(&lsn('A')).depth, 2);
+    assert_eq!(s.trust(&lsn('B')).depth, 2);
+}
+
+#[test]
+fn relayed_is_set_only_for_a_registered_caller_that_observed_none_of_the_sources() {
+    use crate::clients::ClientCheck;
+    let s = Store::new();
+    s.live(&['A', 'B']);
+    s.client_label('A', ONE, "test", 1, ClientCheck::Ok);
+    s.label('B', Channel::UnixSocket, None);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A'), &eid('B')]);
+    let index = TrustIndex::load(&s.root, NOW).unwrap();
+    // No registered caller: never relayed.
+    assert!(!index.trust_for(&eid('A'), None).relayed);
+    assert!(!index.trust_of(&eid('A')).relayed);
+    // Its own observation, and a lesson with one of its own sources.
+    assert!(!index.trust_for(&eid('A'), Some(ONE)).relayed);
+    assert!(!index.trust_for(&lsn('A'), Some(ONE)).relayed);
+    // Another client recalls the same hits.
+    assert!(index.trust_for(&eid('A'), Some(TWO)).relayed);
+    assert!(index.trust_for(&lsn('A'), Some(TWO)).relayed);
+    // A local event is relayed to any registered client.
+    assert!(index.trust_for(&eid('B'), Some(ONE)).relayed);
+    // The memo stays caller-free.
+    assert!(!index.trust_of(&lsn('A')).relayed);
+}
+
+#[test]
+fn registered_caller_reads_only_an_active_client() {
+    let s = Store::new();
+    let key = crate::clients::register(&s.root, "cursor", NOW).unwrap();
+    assert_eq!(
+        registered_caller(&s.root, Some("cursor")).as_deref(),
+        Some(key.client_id.as_str())
+    );
+    assert_eq!(
+        registered_caller(&s.root, Some(&key.client_id)).as_deref(),
+        Some(key.client_id.as_str())
+    );
+    assert_eq!(registered_caller(&s.root, Some("claude-code")), None);
+    assert_eq!(registered_caller(&s.root, Some("  ")), None);
+    assert_eq!(registered_caller(&s.root, None), None);
+    crate::clients::revoke(&s.root, "cursor", NOW + 1).unwrap();
+    assert_eq!(registered_caller(&s.root, Some("cursor")), None);
+}
+
+#[test]
+fn check_reports_lessons_resting_on_a_single_observer() {
+    use crate::clients::ClientCheck;
+    let s = Store::new();
+    s.live(&['A', 'B', 'C', 'D', 'E']);
+    s.client_label('A', ONE, "test", 1, ClientCheck::Ok);
+    s.client_label('B', ONE, "test", 2, ClientCheck::Ok);
+    s.client_label('C', TWO, "cursor", 1, ClientCheck::Ok);
+    s.label('D', Channel::UnixSocket, None);
+    s.label('E', Channel::UnixSocket, None);
+    // A: two events, both from ONE. C: ONE and TWO. D: one local event.
+    // E's lesson has no live source.
+    s.lessons(&[('A', &[]), ('C', &[]), ('D', &[]), ('E', &[])]);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A'), &eid('B')]);
+    s.inputs("cyc_1", &lsn('C'), &[&eid('A'), &eid('C')]);
+    s.inputs("cyc_1", &lsn('D'), &[&eid('D')]);
+    s.inputs("cyc_1", &lsn('E'), &[&eid('Z')]);
+    let report = check::check(&s.root, NOW).unwrap();
+    assert_eq!(
+        report.single_observer_lessons,
+        vec![
+            check::SingleObserver {
+                lesson: lsn('A'),
+                observer: ONE.to_owned(),
+                sources: 2,
+            },
+            check::SingleObserver {
+                lesson: lsn('D'),
+                observer: "local".to_owned(),
+                sources: 1,
+            },
+        ]
+    );
+    // Report only: never a fault.
+    assert_eq!(report.faults(), 0, "{report:?}");
+}
+
+#[test]
+fn recall_json_carries_observers_depth_and_relayed() {
+    use crate::clients::ClientCheck;
+    use crate::index::Layer;
+    use crate::ingress::RecallIngress;
+    let s = Store::new();
+    s.live(&['A', 'B', 'C']);
+    s.client_label('A', ONE, "test", 1, ClientCheck::Ok);
+    s.client_label('B', TWO, "cursor", 1, ClientCheck::Ok);
+    s.label('C', Channel::UnixSocket, None);
+    s.inputs("cyc_1", &lsn('A'), &[&eid('A')]);
+    s.inputs("cyc_2", &lsn('B'), &[&eid('B'), &lsn('A')]);
+    let hit = |id: String, layer: Layer| crate::RecallResult {
+        score: 1.0,
+        bm25: 1.0,
+        salience: 1.0,
+        layer,
+        content: "x".into(),
+        timestamp_sec: 0,
+        pain: 5.0,
+        importance: 5.0,
+        recurrence: 0,
+        skill_action: "rust::eh".into(),
+        source_harness: "test".into(),
+        event_id: id,
+    };
+    let hits = || {
+        vec![
+            hit(eid('C'), Layer::Episodic),
+            hit(lsn('A'), Layer::Semantic),
+            hit(lsn('B'), Layer::Semantic),
+        ]
+    };
+    let index = TrustIndex::load(&s.root, NOW).unwrap();
+    let facts = |json: String| -> Vec<serde_json::Value> {
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                serde_json::json!([
+                    h["trust"]["observers"],
+                    h["trust"]["depth"],
+                    h["trust"]["relayed"]
+                ])
+            })
+            .collect()
+    };
+    // Event depth 0, lesson 1, lesson of a lesson 2. No caller: not relayed.
+    assert_eq!(
+        facts(RecallIngress::to_json_trusted(hits(), &index, None)),
+        vec![
+            serde_json::json!([["local"], 0, false]),
+            serde_json::json!([[ONE], 1, false]),
+            serde_json::json!([[ONE, TWO], 2, false]),
+        ]
+    );
+    // As ONE: its own lesson is not relayed, and nor is one that rests on
+    // it in part; the local event is.
+    assert_eq!(
+        facts(RecallIngress::to_json_trusted(hits(), &index, Some(ONE))),
+        vec![
+            serde_json::json!([["local"], 0, true]),
+            serde_json::json!([[ONE], 1, false]),
+            serde_json::json!([[ONE, TWO], 2, false]),
+        ]
+    );
+    // As TWO: only the lesson with a source of its own is not relayed.
+    assert_eq!(
+        facts(RecallIngress::to_json_trusted(hits(), &index, Some(TWO))),
+        vec![
+            serde_json::json!([["local"], 0, true]),
+            serde_json::json!([[ONE], 1, true]),
+            serde_json::json!([[ONE, TWO], 2, false]),
+        ]
+    );
+}

@@ -15,6 +15,7 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | Label evidence (`label/1.0`) | Written, not yet released. One line per event in `labels.jsonl`, recorded when the event is written; see [Label evidence](#label-evidence). Checked by `dreamd doctor --trust` and `dreamd verify`, and copied by `dreamd audit export` (DMD-252, not yet released). |
 | `lesson_input` edges | Written, not yet released (DMD-251). One per input a dream cycle used for a lesson it wrote, tagged with the cycle's `cycle_id`; see [Edge records](#edge-records). Covered by the stored root's bytes, not Merkle leaves. |
 | Trust labels at recall | Computed, not yet released (DMD-251). Every recall hit and `blame` row carries a `trust` object, computed on read and never stored; see [Trust labels at recall](#trust-labels-at-recall). |
+| Observers, depth and relayed | Computed, not yet released (DMD-254). Every `trust` object lists its observers, depth from an observation and whether a registered caller's hit was relayed; `doctor --trust` lists lessons resting on one observer. Report only; see [Shared memory](#shared-memory-observers-depth-and-relayed). |
 | Removal records (`removal/1.1`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. dreamd 1.4.5 to 1.5 wrote `removal/1.0` lines with no label keys; they are still read. |
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
 | Proof object (`provenance-proof/1.0`) | Written by `dreamd proof`: the event's audit path to a stored root, and a copy of that signed root line. See [Proof object](#proof-object). |
@@ -213,13 +214,25 @@ What a valid MAC shows: the append came from a process that could read that clie
 **Not yet released (DMD-251).** Every recall hit (`GET /api/v1/recall`, MCP `search_nodes`) and every `dreamd blame` row carries a `trust` object, computed when the hit is returned and never written to disk:
 
 ```json
-"trust":{"label":"legacy","rank":10,"lowest_source":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","sources":3,"stale":false,"computed_at":"2026-12-04T18:00:00Z"}
+"trust":{"label":"legacy","rank":10,"lowest_source":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","sources":3,"observers":["local"],"depth":1,"relayed":false,"stale":false,"computed_at":"2026-12-04T18:00:00Z"}
 ```
 
 - **An event** (an `evt_` hit, an index entry through its `index_doc` edge) reads its own label line while it is in the live log: the lowest label its lines name, `unknown` when it has none. An id no longer in the log reads `unknown` with `sources: 0`.
 - **A lesson** (an `lsn_` hit) reads the join: the lowest label among the live events it came from, which are the `lesson_input` edges of the latest cycle that wrote it plus the citations its `LESSONS.md` section names now. An input that is itself a lesson is joined the same way; a cycle among lesson inputs (only possible by hand) reads `unknown`. `recurrence` edges carry a count, not content, and never count. With no live source the label is `unknown`. An input that decayed out of the log is left out.
 - **A forgotten source** caps the label at the `label` its removal record kept and sets `stale: true`, until the next cycle writes the lesson without it. For a lesson written before `lesson_input` edges, the ledger's `lesson_citation` edges stand in for the latest cycle's inputs. A `removal/1.0` record kept no cap; the event's own label line is used, else `unknown`.
 - `lowest_source` is the event that set the label (on a tie, the smallest id); `sources` is how many live events it was computed over; `computed_at` says when: labels in output are snapshots.
+
+### Shared memory: observers, depth and relayed
+
+**Not yet released (DMD-254).** Three more facts on every `trust` object answer the shared-memory source rules (DMD-37): an error one agent writes cannot pass as another agent's observation without that showing. They are computed at recall from the same label lines and ledger edges, never stored, and **report only: nothing is refused or hidden.**
+
+- **`observers`**: who observed the live events the label was computed over, distinct and sorted. An event's observer is the registered client id (`cli_…`) when its label line's client MAC checked `ok` ([Registered clients](#registered-clients)). Otherwise it is `local` (a same-user channel the daemon checks, the daemon itself, or an event migrated to `legacy`) or `unknown` (no label line, or a line whose label is `unknown`, as `dreamd mcp --bind` writes). It is never the caller's `source_harness`. With several label lines for one event, the line that sets its label sets its observer. Empty with no live source.
+- **`depth`**: steps of inference from an observation. An event is `0`. A lesson is 1 plus the largest depth among the sources the join counts for it (the latest cycle's `lesson_input` edges and its current `LESSONS.md` citations), so a lesson built from a lesson is `2`. A lesson met again on its own chain (a cycle, only possible by hand) adds nothing, so depth always ends.
+- **`relayed`**: `true` when a registered client recalls a hit none of whose observers is itself. The agent sees that the memory came from another agent or channel, and through how many steps. With no registered caller it is always `false`. The caller is the active client named by `dreamd mcp --client <name|id>` (or `DREAMD_CLIENT`): `search_nodes` recalls as that client in process, and sends it to the daemon as `client=` on `GET /api/v1/recall`. A direct HTTP caller passes `client=<name|id>` itself. A name or id that is not an active client of the project (unknown or revoked) reads as no caller. `client=` is not proved like an append's MAC; it only marks hits for the caller that sent it, and never filters. `dreamd blame` has no caller, so its rows read `false`.
+
+`dreamd doctor --trust` lists the lessons whose live sources all come from one observer ([below](#dreamd-doctor---trust)), so a team can see where one agent repeating itself looks like broad support.
+
+**Note for the 2.0 recall tiers.** The four tiers (VERBATIM, CITED, REPORTED, INFERRED) are a 2.0 plan and do not exist in the code. Once they ship, a relayed hit with no source of the caller's own is capped at REPORTED. Until then `relayed` and `depth` carry that meaning.
 
 The join is the minimum over ranks, so it is idempotent, commutative and associative, and monotone: adding a source can only lower a label, never raise it. dreamd keeps the last computed view per project in memory and recomputes it when the log, ledger, label file, removal records or `LESSONS.md` change. With defaults, recall returns the same hits in the same order as before; only the `trust` object is added. A label never fails a recall: if its inputs cannot be read, the hits are returned without `trust` and a warning is logged.
 
@@ -416,6 +429,8 @@ trust: covered_lines=12 uncovered_lines=0 lines_for_gone_events=0
 trust: counter_rollback=0 harness_mismatch=0 registered_clients=0
 trust: labels unknown=0 legacy=9 local_unverified=3 registered_client=0 daemon=0
 trust: channels migration=9 unix_socket=3
+trust: single_observer_lessons=1
+trust: single_observer lesson=lsn_evt_01M3YEGYTBD28RKHZKAEDN1BVD observer=local sources=3
 ```
 
 Otherwise it prints one line per fault and a count, and `doctor` exits 1:
@@ -435,6 +450,7 @@ trust: 1 fault(s)  [WARNING: live events have no label line and read unknown; if
 | `trust: counter_rollback client=<id> labels_line=<n>` | Line `<n>` records an accepted counter for that client at or below an earlier accepted one. The writer accepts only rising counters, so this means a hand edit. Fault. |
 | `trust: counter_rollback=<n> harness_mismatch=<n> registered_clients=<n>` | Registered client checks ([Registered clients](#registered-clients)): rollbacks (each a fault, listed above), label lines whose registered name differs from the claimed harness (not a fault), and active clients. |
 | `trust: labels …`, `trust: channels …` | Live events per label (every label listed, an event with no line as `unknown`) and per channel of the line that set its label (`none` for no line). Not a fault. |
+| `trust: single_observer_lessons=<n>`, `trust: single_observer lesson=<id> observer=<o> sources=<n>` | Lessons in `LESSONS.md` with at least one live source whose live sources all come from one observer ([Shared memory](#shared-memory-observers-depth-and-relayed), DMD-254, not yet released): where one agent repeating itself can look like broad support. The first 20 are listed, then a count. Report only, never a fault. |
 
 What a clean check shows and does not show is in [Label evidence](#label-evidence): the key holder stored these labels and nobody changed them, not that the key holder was honest. A label says which channel a memory came through, never that it is true. `doctor --trust` refuses nothing and changes no label.
 

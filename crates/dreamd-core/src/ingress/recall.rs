@@ -9,20 +9,28 @@ pub struct RecallIngress;
 
 impl RecallIngress {
     /// Set each hit's `trust` from `index` (DMD-251). Labels only: the hits,
-    /// their order and every other field stay as they are.
+    /// their order and every other field stay as they are. `caller` is the
+    /// id of the active registered client recalling, if any; it sets each
+    /// hit's `relayed` (DMD-254).
     pub fn with_trust(
         mut resp: RecallResponse,
         index: &crate::trust::TrustIndex,
+        caller: Option<&str>,
     ) -> RecallResponse {
         for hit in &mut resp.results {
-            hit.trust = Some(index.trust_of(&hit.id));
+            hit.trust = Some(index.trust_for(&hit.id, caller));
         }
         resp
     }
 
-    /// [`Self::to_json`] with each hit's `trust` from `index`.
-    pub fn to_json_trusted(results: Vec<RecallResult>, index: &crate::trust::TrustIndex) -> String {
-        let resp = Self::with_trust(Self::map_results(results), index);
+    /// [`Self::to_json`] with each hit's `trust` from `index`, as `caller`
+    /// sees it.
+    pub fn to_json_trusted(
+        results: Vec<RecallResult>,
+        index: &crate::trust::TrustIndex,
+        caller: Option<&str>,
+    ) -> String {
+        let resp = Self::with_trust(Self::map_results(results), index, caller);
         serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"results":[]}"#.to_string())
     }
 
@@ -31,12 +39,13 @@ impl RecallIngress {
         results: Vec<RecallResult>,
         now_sec: i64,
         index: &crate::trust::TrustIndex,
+        caller: Option<&str>,
     ) -> String {
         let citations = results
             .iter()
             .map(|r| Self::map_citation(r, now_sec))
             .collect();
-        let mut resp = Self::with_trust(Self::map_results(results), index);
+        let mut resp = Self::with_trust(Self::map_results(results), index, caller);
         resp.citations = Some(citations);
         serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"results":[]}"#.to_string())
     }

@@ -630,6 +630,104 @@ async fn learn_checks_a_registered_client_mac() {
     assert_eq!(lines[0].harness_mismatch, Some(false));
 }
 
+/// DMD-254: recall hits carry `observers`, `depth` and `relayed`. The
+/// observer is the client whose MAC checked, else `local`, never the claimed
+/// harness; `client=` sets `relayed` for an active registered client only.
+#[tokio::test]
+async fn recall_reports_observers_depth_and_relayed() {
+    use crate::clients::{self, ClientSigner};
+    use crate::memory_store::{build_learn_request, AppendRequest};
+    use http_body_util::BodyExt as _;
+    let (dir, root_str, router) = real_router_with_dir();
+    let agent_root = AgentRoot::new(dir.path());
+    std::fs::create_dir_all(agent_root.agent_dir()).unwrap();
+    let claude = clients::register(&agent_root, "claude-code", 0).unwrap();
+    clients::register(&agent_root, "cursor", 0).unwrap();
+    let signer = ClientSigner::new(agent_root.clone(), "claude-code");
+
+    let append = |content: &str| AppendRequest {
+        content: content.into(),
+        source_harness: "cursor".into(),
+        skill_action: "rust::cargo::test".into(),
+        pain: Some(4.0),
+        importance: None,
+        client_dedup_key: None,
+        pinned: false,
+        trust_cap: None,
+        content_origin: None,
+        client_auth: None,
+    };
+    let mut signed = append("zephyrquill signed by claude");
+    signed.client_auth = signer.sign(&signed.body_sha256());
+    let unsigned = append("zephyrquill sent unsigned");
+    let mut ids = Vec::new();
+    for req in [signed, unsigned] {
+        let wire = build_learn_request(&req, &root_str).unwrap();
+        let body = wire.into_body().collect().await.unwrap().to_bytes();
+        let post = with_peer_uid(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/learn")
+                .agent_root(&root_str)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_vec()))
+                .unwrap(),
+        );
+        let resp = router.clone().into_service().oneshot(post).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        ids.push(body_json(resp).await["id"].as_str().unwrap().to_owned());
+    }
+
+    // hit id -> (observers, depth, relayed)
+    let facts = |json: &serde_json::Value| -> std::collections::BTreeMap<String, (serde_json::Value, u64, bool)> {
+        json["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|hit| {
+                let t = &hit["trust"];
+                (
+                    hit["id"].as_str().unwrap().to_owned(),
+                    (
+                        t["observers"].clone(),
+                        t["depth"].as_u64().expect("depth"),
+                        t["relayed"].as_bool().expect("relayed"),
+                    ),
+                )
+            })
+            .collect()
+    };
+
+    let (status, json) = recall_of(&router, &root_str, "zephyrquill").await;
+    assert_eq!(status, StatusCode::OK);
+    let got = facts(&json);
+    assert_eq!(got.len(), 2, "{json}");
+    assert_eq!(
+        got[&ids[0]],
+        (serde_json::json!([claude.client_id]), 0, false),
+        "no caller: never relayed; the claimed harness is not the observer: {json}"
+    );
+    assert_eq!(
+        got[&ids[1]],
+        (serde_json::json!(["local"]), 0, false),
+        "{json}"
+    );
+
+    for (client, own, other) in [
+        ("claude-code", false, true),
+        (claude.client_id.as_str(), false, true),
+        ("cursor", true, true),
+        ("nobody", false, false),
+    ] {
+        let (status, json) =
+            recall_of(&router, &root_str, &format!("zephyrquill&client={client}")).await;
+        assert_eq!(status, StatusCode::OK);
+        let got = facts(&json);
+        assert_eq!(got[&ids[0]].2, own, "client={client}: {json}");
+        assert_eq!(got[&ids[1]].2, other, "client={client}: {json}");
+    }
+}
+
 #[tokio::test]
 async fn learn_invalid_skill_action_returns_400() {
     let (_dir, root_str, router) = mock_router_with_dir();

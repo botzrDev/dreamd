@@ -49,8 +49,10 @@
 //! that are not label lines (`corrupt_label`), live events with no label line
 //! (`unlabelled_event`), lessons on a cycle of lesson inputs (`edge_cycle`)
 //! and client counters that went down (`counter_rollback`), and fails the run
-//! on any. It reports the `harness_mismatch` count and the live events per
-//! label and per channel. It only reads.
+//! on any. It reports the `harness_mismatch` count, the live events per
+//! label and per channel, and the lessons whose live sources all come from
+//! one observer (`single_observer`, DMD-254; report only, not a fault). It
+//! only reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -1417,6 +1419,23 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
         writeln!(out, "trust: channels none")?;
     } else {
         writeln!(out, "trust: channels {}", by_channel.join(" "))?;
+    }
+    // DMD-254: lessons resting on one observer. Report only, never a fault.
+    let single = &report.single_observer_lessons;
+    writeln!(out, "trust: single_observer_lessons={}", single.len())?;
+    for s in single.iter().take(TRUST_IDS_SHOWN) {
+        writeln!(
+            out,
+            "trust: single_observer lesson={} observer={} sources={}",
+            s.lesson, s.observer, s.sources
+        )?;
+    }
+    if single.len() > TRUST_IDS_SHOWN {
+        writeln!(
+            out,
+            "trust: single_observer (+{} more)",
+            single.len() - TRUST_IDS_SHOWN
+        )?;
     }
     Ok(faults == 0)
 }
