@@ -32,8 +32,13 @@ export` check and copy the label lines (DMD-252, `trust/check.rs`). A registered
 (`dreamd client register`, `clients.rs`) signs appends from `dreamd mcp --client` with a
 per-client HMAC, and a valid, fresh one reads `registered_client` (DMD-253). Each `trust`
 object also lists its `observers`, `depth` and `relayed` (DMD-254), and `doctor --trust`
-reports lessons resting on one observer; report only. No taint or
+reports lessons resting on one observer; report only. An opt-in review (`trust.review = "on"`,
+off by default, DMD-129, `review.rs`) holds a lesson below `trust.review_min` in `.agent/held/`
+instead of promoting it, and records each decision in `provenance/review.jsonl`; it is the
+only thing that changes what is promoted, and it never refuses a write. No taint or
 tier exists, `source_harness` is caller-asserted and never raises a label, and no write or recall is refused for a label.
+`review.rs`'s `Held` is not `dream_cycle::LessonHold` (DRM-115, "lesson kept" for a hand-edited
+`LESSONS.md`); keep the two apart.
 Do not document a trust label, taint, or "the Memory" as if it shipped. Do not claim
 momo `MemoryRegion` objects. Do not describe a larger product, kernel, or sibling
 repository that dreamd belongs to in this repository's docs, README, or llms files

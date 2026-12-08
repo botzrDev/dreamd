@@ -1,8 +1,8 @@
 //! The audit bundle (DMD-144): one folder an auditor can check offline.
 //!
-//! [`export`] copies a store's four provenance files (`ledger.jsonl`,
-//! `roots.jsonl`, `removals.jsonl`, `labels.jsonl`), any forget receipts the
-//! owner names,
+//! [`export`] copies a store's five provenance files (`ledger.jsonl`,
+//! `roots.jsonl`, `removals.jsonl`, `labels.jsonl`, `review.jsonl`), any
+//! forget receipts the owner names,
 //! and a `README.txt` into a new folder, and writes `MANIFEST.json` last:
 //! the size, line count and SHA-256 of every other file, signed with the
 //! provenance key. [`check`] verifies the manifest and every file it lists.
@@ -13,14 +13,16 @@
 //! `skill_action` cluster keys from the ledger, never an event's text, a
 //! lesson body, or any file under `episodic/` or `semantic/`. The label
 //! lines (DMD-252) add each event's label evidence: its channel, label, the
-//! harness the caller claimed, and the peer pid where one was seen.
+//! harness the caller claimed, and the peer pid where one was seen. The
+//! review decisions (DMD-129) add lesson ids, body hashes, labels and the
+//! threshold in force, never a lesson body.
 //!
 //! The export reads only. It takes no writer lock and stores no new root, so
-//! it runs while a daemon is live. The four files only grow, so it reads
-//! them in the order `labels.jsonl`, `removals.jsonl`, `roots.jsonl`,
-//! `ledger.jsonl`, cuts each at its last complete line, and then drops any
-//! stored root at the end of `roots.jsonl` that covers more of
-//! `labels.jsonl` or `removals.jsonl` than was read (an append or a forget
+//! it runs while a daemon is live. The five files only grow, so it reads
+//! them in the order `review.jsonl`, `labels.jsonl`, `removals.jsonl`,
+//! `roots.jsonl`, `ledger.jsonl`, cuts each at its last complete line, and
+//! then drops any stored root at the end of `roots.jsonl` that covers more
+//! of `review.jsonl`, `labels.jsonl` or `removals.jsonl` than was read (an append or a forget
 //! that landed between the reads). Every root it keeps covers bytes
 //! the copy holds, and every removal record it keeps has the root its forget
 //! stored before the record. The format is in `docs/provenance.md`, "Audit
@@ -38,6 +40,7 @@ use crate::provenance::{
     self, sha256_hex, ProvenanceFiles, RemovalLine, StoredRootLine, LEDGER_FILE_NAME,
     REMOVALS_FILE_NAME, ROOTS_FILE_NAME,
 };
+use crate::review::REVIEW_FILE_NAME;
 use crate::signing::{key_id, ProvenanceKey, Signature};
 
 /// `schema_version` of `MANIFEST.json`.
@@ -153,6 +156,8 @@ pub struct ExportSummary {
     pub removals: u64,
     /// Label lines copied (DMD-252).
     pub labels: u64,
+    /// Review decisions copied (DMD-129).
+    pub review: u64,
     pub receipts: u64,
     /// Stored roots left out because they were stored while the export read
     /// the files (see the module docs).
@@ -165,6 +170,7 @@ struct Snapshot {
     roots: Vec<u8>,
     removals: Vec<u8>,
     labels: Vec<u8>,
+    review: Vec<u8>,
     roots_dropped: u64,
 }
 
@@ -183,6 +189,8 @@ fn snapshot(files: &ProvenanceFiles) -> Result<Snapshot, ExportError> {
     // Order matters: each file is read after every file whose lines can
     // name its bytes (a stored root covers the ledger, the removals and the
     // label lines; a removal record names a root stored before it).
+    let review =
+        complete_lines(provenance::read_or_empty(&files.review).map_err(io_at(&files.review))?);
     let labels =
         complete_lines(provenance::read_or_empty(&files.labels).map_err(io_at(&files.labels))?);
     let removals =
@@ -202,6 +210,7 @@ fn snapshot(files: &ProvenanceFiles) -> Result<Snapshot, ExportError> {
             if let Ok(line) = serde_json::from_slice::<StoredRootLine>(raw) {
                 cut = line.removals_bytes.unwrap_or(0) > removals.len() as u64
                     || line.labels_bytes.unwrap_or(0) > labels.len() as u64
+                    || line.review_bytes.unwrap_or(0) > review.len() as u64
                     || line.ledger_bytes > ledger.len() as u64;
             }
         }
@@ -218,6 +227,7 @@ fn snapshot(files: &ProvenanceFiles) -> Result<Snapshot, ExportError> {
         roots,
         removals,
         labels,
+        review,
         roots_dropped: dropped,
     })
 }
@@ -231,10 +241,11 @@ fn readme(manifest_created_at: &str, version: &str) -> String {
          This folder is a copy of one dreamd store's provenance record: the\n\
          ledger of what each memory was built from, the stored roots that\n\
          commit to it, the removal record of every forget, the trust label\n\
-         evidence of each event, and any forget receipts the owner added. It\n\
-         holds ids, hashes, signatures and label evidence (the channel each\n\
-         event came through and the harness name the caller claimed), not\n\
-         memory content. MANIFEST.json lists every other file with its size\n\
+         evidence of each event, the lesson review decisions, and any forget\n\
+         receipts the owner added. It holds ids, hashes, signatures and\n\
+         label evidence (the channel each event came through and the\n\
+         harness name the caller claimed), not memory content.\n\
+         MANIFEST.json lists every other file with its size\n\
          and SHA-256 and is signed with the owner's provenance key.\n\
          \n\
          To check it, with no network:\n\
@@ -328,6 +339,7 @@ pub fn export(
             readme(&created_at, version).into_bytes(),
         ),
         (REMOVALS_FILE_NAME.to_owned(), snap.removals.clone()),
+        (REVIEW_FILE_NAME.to_owned(), snap.review.clone()),
         (ROOTS_FILE_NAME.to_owned(), snap.roots.clone()),
     ];
     for (name, bytes) in &receipt_files {
@@ -414,6 +426,7 @@ pub fn export(
         stored_roots: stored.len() as u64,
         removals,
         labels: count_lines(&snap.labels),
+        review: count_lines(&snap.review),
         receipts: receipt_files.len() as u64,
         roots_dropped: snap.roots_dropped,
         manifest,

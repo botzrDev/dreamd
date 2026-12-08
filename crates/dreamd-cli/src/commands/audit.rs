@@ -87,7 +87,7 @@ pub fn export(
     writeln!(
         out,
         "audit: bundle={} files={} ledger_lines={} stored_roots={} removals={} receipts={} \
-         labels={} newest_root={} uncovered_ledger_lines={} {signed}",
+         labels={} review={} newest_root={} uncovered_ledger_lines={} {signed}",
         out_dir.display(),
         m.files.len(),
         summary.ledger_lines,
@@ -95,6 +95,7 @@ pub fn export(
         summary.removals,
         summary.receipts,
         summary.labels,
+        summary.review,
         m.newest_root.as_deref().unwrap_or("none"),
         m.uncovered_ledger_lines,
     )?;

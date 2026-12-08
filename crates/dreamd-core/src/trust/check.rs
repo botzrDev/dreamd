@@ -14,12 +14,18 @@
 //! - `counter_rollback`: a line whose client MAC checked `ok` carries a
 //!   counter at or below an earlier `ok` line of the same client (DMD-253).
 //!   The writer accepts only rising counters, so this means a hand edit.
+//! - `review_shorter`, `review_changed`: a stored root covers bytes of
+//!   `review.jsonl` that are gone or no longer hash the same (DMD-129).
+//! - `corrupt_review`: a line of `review.jsonl` that does not parse.
 //!
 //! Report only: the `harness_mismatch` count (lines whose registered client
 //! name differs from the claimed harness), the live events per label and
 //! per channel, and the lessons whose live sources all come from one
 //! observer (DMD-254): where one agent repeating itself can look like broad
-//! support. A single-observer lesson is not a fault.
+//! support. A single-observer lesson is not a fault. And the opt-in lesson
+//! review (DMD-129): whether it is on, its threshold, the lessons held now,
+//! the released, rejected and withdrawn counts, and how many lessons the
+//! last cycle promoted and held. A held lesson is not a fault.
 //!
 //! A clean check shows that the label lines the stored roots cover are the
 //! ones the holder of the provenance key stored, unchanged since. It does
@@ -71,6 +77,9 @@ pub struct TrustCheck {
     /// sources all share one observer (DMD-254): `(lesson id, observer,
     /// sources)`, in lesson id order. Report only, never a fault.
     pub single_observer_lessons: Vec<SingleObserver>,
+    /// What `review.jsonl` adds up to (DMD-129). Report only, except its
+    /// corrupt lines.
+    pub review: crate::review::ReviewState,
 }
 
 /// One lesson whose live sources all come from one observer (DMD-254).
@@ -93,6 +102,7 @@ impl TrustCheck {
             + self.unlabelled.len()
             + self.edge_cycles.len()
             + usize::try_from(self.counter_rollbacks).unwrap_or(usize::MAX)
+            + self.review.corrupt_lines.len()
     }
 }
 
@@ -107,7 +117,10 @@ pub fn check(agent_root: &AgentRoot, now_sec: i64) -> Result<TrustCheck, TrustEr
         .filter(|f| {
             matches!(
                 f.reason,
-                RootMismatch::LabelsShorter | RootMismatch::LabelsChanged
+                RootMismatch::LabelsShorter
+                    | RootMismatch::LabelsChanged
+                    | RootMismatch::ReviewShorter
+                    | RootMismatch::ReviewChanged
             )
         })
         .collect();
@@ -196,6 +209,7 @@ pub fn check(agent_root: &AgentRoot, now_sec: i64) -> Result<TrustCheck, TrustEr
         by_channel,
         lines_for_gone_events,
         single_observer_lessons,
+        review: crate::review::read_state(agent_root)?,
         labels: report,
     })
 }

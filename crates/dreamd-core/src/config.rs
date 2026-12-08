@@ -61,6 +61,80 @@ pub struct Config {
     /// ([`Config::lesson_cluster_limit`]). With the LLM on, each lesson is its
     /// own model call, and `cost_cap_usd` caps the cycle's total.
     pub lesson_clusters: usize,
+    /// The `[trust]` table: the opt-in review of lessons (DMD-129).
+    pub trust: TrustConfig,
+}
+
+/// The `[trust]` table (DMD-129). Off by default: with `review = "off"`
+/// every lesson is promoted as before and nothing is held.
+///
+/// Note for 2.0: the review is the first consumer of the one-gate design
+/// (DMD-36). Once that gate exists, the hold should route through it. There
+/// is no gate code yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TrustConfig {
+    /// `"off"` (the default) or `"on"`. With it on, a dream cycle holds a
+    /// lesson whose trust label is below [`TrustConfig::review_min`] for
+    /// review instead of writing it to `LESSONS.md`.
+    pub review: ReviewMode,
+    /// The lowest label a lesson needs to be promoted while the review is
+    /// on. Default `legacy`, so switching the review on holds only `unknown`
+    /// lessons. A label name this version does not know is a config error.
+    pub review_min: ReviewMin,
+}
+
+impl TrustConfig {
+    /// Whether the review is on.
+    #[must_use]
+    pub fn review_on(&self) -> bool {
+        self.review == ReviewMode::On
+    }
+}
+
+/// `trust.review`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewMode {
+    /// Every lesson is promoted as before. Nothing is held.
+    #[default]
+    Off,
+    /// A lesson below `trust.review_min` is held for review.
+    On,
+}
+
+/// `trust.review_min`: a trust label name, checked when the config loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewMin(pub crate::labels::Label);
+
+impl Default for ReviewMin {
+    fn default() -> Self {
+        Self(crate::labels::Label::Legacy)
+    }
+}
+
+impl Serialize for ReviewMin {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ReviewMin {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        crate::labels::Label::from_name(&name)
+            .map(Self)
+            .ok_or_else(|| {
+                let known: Vec<&str> = crate::labels::Label::ALL
+                    .iter()
+                    .map(|l| l.as_str())
+                    .collect();
+                serde::de::Error::custom(format!(
+                    "trust.review_min: unknown label \"{name}\"; use one of {}",
+                    known.join(", ")
+                ))
+            })
+    }
 }
 
 /// The most lesson clusters one dream cycle serves (DMD-145).
@@ -98,6 +172,7 @@ impl Default for Config {
             endpoint: String::new(),
             cost_cap_usd: 0.10,
             lesson_clusters: 1,
+            trust: TrustConfig::default(),
         }
     }
 }
@@ -141,6 +216,11 @@ pub const CONFIG_TEMPLATE: &str = "\
 # model = \"claude-haiku-4-5\"    # model id
 # endpoint = \"\"                 # base URL override; empty uses the provider default
 # cost_cap_usd = 0.10           # hard per-cycle spend cap, enforced before the model call
+
+# --- Opt-in review of lessons (DMD-129); off by default ---
+# [trust]
+# review = \"off\"                # \"off\" | \"on\"; on holds a lesson below review_min for review
+# review_min = \"legacy\"         # lowest trust label promoted while the review is on
 ";
 
 /// User-config path on this platform (Linux/macOS XDG, Windows Roaming).
@@ -330,6 +410,53 @@ mod tests {
         fs::write(&project_path, &customized).unwrap();
         let cfg = load_config_from(None, &project_path).expect("uncommented parses");
         assert_eq!(cfg.endpoint, "https://llm.internal/v1");
+    }
+
+    #[test]
+    fn trust_review_defaults_off_and_reads_its_threshold() {
+        let tmp = tempdir().unwrap();
+        let project_path = tmp.path().join("config.toml");
+        let cfg = load_config_from(None, &project_path).unwrap();
+        assert!(!cfg.trust.review_on());
+        assert_eq!(cfg.trust.review_min.0, crate::labels::Label::Legacy);
+
+        fs::write(
+            &project_path,
+            "[trust]\nreview = \"on\"\nreview_min = \"registered_client\"\n",
+        )
+        .unwrap();
+        let cfg = load_config_from(None, &project_path).unwrap();
+        assert!(cfg.trust.review_on());
+        assert_eq!(
+            cfg.trust.review_min.0,
+            crate::labels::Label::RegisteredClient
+        );
+    }
+
+    #[test]
+    fn an_unknown_review_label_is_a_config_error_that_names_it() {
+        let tmp = tempdir().unwrap();
+        let project_path = tmp.path().join("config.toml");
+        fs::write(&project_path, "[trust]\nreview_min = \"trusted\"\n").unwrap();
+        let err = load_config_from(None, &project_path).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("unknown label \"trusted\""), "{text}");
+        assert!(text.contains("local_unverified"), "{text}");
+
+        fs::write(&project_path, "[trust]\nreview = \"maybe\"\n").unwrap();
+        assert!(load_config_from(None, &project_path).is_err());
+    }
+
+    #[test]
+    fn the_template_trust_lines_uncomment_cleanly() {
+        let customized = CONFIG_TEMPLATE
+            .replace("# [trust]", "[trust]")
+            .replace("# review = \"off\"  ", "review = \"on\"   ");
+        let tmp = tempdir().unwrap();
+        let project_path = tmp.path().join("config.toml");
+        fs::write(&project_path, &customized).unwrap();
+        let cfg = load_config_from(None, &project_path).expect("parses");
+        assert!(cfg.trust.review_on(), "{customized}");
     }
 
     #[test]

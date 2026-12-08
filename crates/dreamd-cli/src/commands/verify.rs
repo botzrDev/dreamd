@@ -8,7 +8,7 @@
 //! each line must parse with the rank of its label. Each FILE is a
 //! `provenance-proof/1.0` file from `dreamd proof` or a forget receipt from
 //! `dreamd forget --proof`. `--store` checks `ledger.jsonl`, `roots.jsonl`,
-//! `removals.jsonl` and `labels.jsonl` against each other, as `dreamd doctor --provenance`
+//! `removals.jsonl`, `labels.jsonl` and `review.jsonl` (DMD-129) against each other, as `dreamd doctor --provenance`
 //! does, and ties each FILE to them: a proof's stored root must be a line of
 //! `roots.jsonl`, and a receipt must match a removal record. `--key` names
 //! the public keys to trust; a signature by any other key is a fault.
@@ -254,6 +254,13 @@ fn check_store(run: &mut Run<'_, impl Write>, dir: &Path) -> Result<Store, Verif
     let removals = provenance::verify_removals_in(&files).map_err(store_io)?;
     let labels = labels::verify_labels_in(&files.labels)
         .map_err(|e| VerifyError::Io(io::Error::other(e.to_string())))?;
+    // DMD-129: the review decisions, unsigned like label lines and covered
+    // by the stored roots the same way.
+    let review = match std::fs::read(&files.review) {
+        Ok(b) => dreamd_core::review::ReviewState::from_bytes(&b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(e.into()),
+    };
     let history = match std::fs::read(&files.roots) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -263,12 +270,13 @@ fn check_store(run: &mut Run<'_, impl Write>, dir: &Path) -> Result<Store, Verif
 
     writeln!(
         run.out,
-        "verify: store={} stored_roots={} signed_roots={} removals={} labels={}",
+        "verify: store={} stored_roots={} signed_roots={} removals={} labels={} review={}",
         dir.display(),
         roots.stored,
         roots.signed,
         removals.records.len(),
-        labels.entries.len()
+        labels.entries.len(),
+        review.lines - review.corrupt_lines.len() as u64
     )?;
     for line in &roots.corrupt_lines {
         run.fault(
@@ -296,6 +304,9 @@ fn check_store(run: &mut Run<'_, impl Write>, dir: &Path) -> Result<Store, Verif
     }
     for line in &labels.corrupt_lines {
         run.fault("store", "corrupt_label", &format!(" labels_line={line}"))?;
+    }
+    for line in &review.corrupt_lines {
+        run.fault("store", "corrupt_review", &format!(" review_line={line}"))?;
     }
     for (line, entry) in &stored {
         if let Some(sig) = &entry.signature {

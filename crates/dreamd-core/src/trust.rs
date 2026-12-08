@@ -390,9 +390,44 @@ impl TrustIndex {
         }
     }
 
+    /// The trust of lesson `id` as a dream cycle is about to write it, from
+    /// `sources`: the `lesson_input` edges the cycle plans for it, which
+    /// already name its citations (DMD-129). The same join as
+    /// [`Self::trust_of`], over those sources in place of the ones on disk.
+    /// Not memoized: the answer is for one cycle's plan.
+    #[must_use]
+    pub fn trust_of_candidate(&self, id: &str, sources: &[String]) -> Trust {
+        let mut path = Vec::new();
+        let joined = self.join_sources(id, sources.iter(), Some(sources), &mut path);
+        self.trust(joined)
+    }
+
     /// The join over lesson `id`. `path` is the chain of lessons being
     /// joined; meeting one of them again is a cycle, which reads `unknown`.
     fn join_lesson(&self, id: &str, path: &mut Vec<String>) -> Joined {
+        let inputs = self.latest_inputs.get(id);
+        let cited = self.section_citations.get(id);
+        let counted = inputs
+            .into_iter()
+            .flatten()
+            .chain(cited.into_iter().flatten());
+        // A forgotten source caps the label until the next cycle. With
+        // `lesson_input` edges, the latest cycle's inputs are what the body
+        // was written from; a lesson written before them falls back to every
+        // citation the ledger records for it.
+        let written_from = inputs.or_else(|| self.ledger_citations.get(id));
+        self.join_sources(id, counted, written_from.map(Vec::as_slice), path)
+    }
+
+    /// The join over lesson `id` from the `counted` sources, capped by any
+    /// forgotten source in `written_from`.
+    fn join_sources<'s>(
+        &self,
+        id: &str,
+        counted: impl Iterator<Item = &'s String>,
+        written_from: Option<&[String]>,
+        path: &mut Vec<String>,
+    ) -> Joined {
         let mut joined = Joined::empty();
         if path.iter().any(|p| p == id) {
             joined.lower(Label::Unknown, id);
@@ -400,13 +435,6 @@ impl TrustIndex {
             return joined;
         }
         path.push(id.to_owned());
-
-        let inputs = self.latest_inputs.get(id);
-        let cited = self.section_citations.get(id);
-        let counted = inputs
-            .into_iter()
-            .flatten()
-            .chain(cited.into_iter().flatten());
         // DMD-254: 1 plus the deepest source. An event source is depth 0; a
         // lesson met again on this chain (a cycle) returns depth 0 and adds
         // nothing more.
@@ -429,11 +457,6 @@ impl TrustIndex {
             }
         }
 
-        // A forgotten source caps the label until the next cycle. With
-        // `lesson_input` edges, the latest cycle's inputs are what the body
-        // was written from; a lesson written before them falls back to every
-        // citation the ledger records for it.
-        let written_from = inputs.or_else(|| self.ledger_citations.get(id));
         for source in written_from.into_iter().flatten() {
             if self.live.contains(source.as_str()) {
                 continue;

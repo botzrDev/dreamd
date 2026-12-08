@@ -24,6 +24,8 @@ On the npm path the shim does not put `dreamd` on `PATH`. Use `npx -y dreamd-mcp
 | `salience-drift` | Salience histogram and 7-day drift | [observability.md](./observability.md) |
 | `report` | Repeat failures per cluster, 28 days before and after its lesson, against promoted clusters that got none. Changes nothing in the store; `--json`, `--share` | [report.md](./report.md) |
 | `holdout` | Start a holdout pilot or show its status: a seeded half of new lesson clusters have their lesson held back for a set time; `start --days --seed`, `status` | [report.md](./report.md#holdout-pilots) |
+| `review` | The opt-in lesson review (not yet released, DMD-129): `review list` prints the lessons a dream cycle held for review in `.agent/held/` because their trust label was below `trust.review_min`. Off by default; switch it on with `trust.review = "on"`. Changes nothing in the store | [provenance.md](./provenance.md#lesson-review), [configuration.md](./configuration.md#trust) |
+| `doctor --trust` | Check the trust label lines and the review decisions, and report label counts and the lessons held for review (not yet released) | [provenance.md](./provenance.md#dreamd-doctor---trust) |
 | `proof` | Write a membership proof for one event under the newest signed stored root. Changes nothing in the store | [provenance.md](./provenance.md#dreamd-proof-event_id) |
 | `verify` | Check proofs, forget receipts and a copied store's provenance files offline; `--store`, `--key` | [provenance.md](./provenance.md#dreamd-verify) |
 | `memory` | Branch, checkout, diff, bisect. Deprecated; removed in 2.0 | [branching-guide.md](./branching-guide.md) |
@@ -36,7 +38,7 @@ On the npm path the shim does not put `dreamd` on `PATH`. Use `npx -y dreamd-mcp
 | `update` | Stop processes, keep this version's cached binary and the one an installed service runs, remove the others, and print the commands that move the service to this version | same README, [install.md](./install.md#restart-is-a-bounce-not-a-reinstall) |
 | `version` | Version, commit, build date, target, schema, vectors | [below](#version) |
 
-`dream --dry` prints the `LESSONS.md` it would write and writes nothing. `dream --no-llm` forces the deterministic lesson and still goes through a live daemon. `dream --no-commit` skips the git commit and also skips the daemon, so do not run it while `dreamd watch` is serving that project ([troubleshooting.md](./troubleshooting.md)). `dream --auto` prints a deprecation notice (it is removed in 2.0) and still exits 2.
+`dream --dry` prints the `LESSONS.md` it would write and writes nothing. With the opt-in lesson review on, the preview does not apply the hold: it shows every lesson the cycle selects, including any it would hold for review. `dream --no-llm` forces the deterministic lesson and still goes through a live daemon. `dream --no-commit` skips the git commit and also skips the daemon, so do not run it while `dreamd watch` is serving that project ([troubleshooting.md](./troubleshooting.md)). `dream --auto` prints a deprecation notice (it is removed in 2.0) and still exits 2.
 
 ## status
 

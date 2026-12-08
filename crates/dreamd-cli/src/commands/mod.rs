@@ -25,6 +25,7 @@ pub mod proof;
 pub mod recall;
 pub mod report;
 pub mod reset;
+pub mod review;
 pub mod salience;
 pub mod score;
 pub mod service;

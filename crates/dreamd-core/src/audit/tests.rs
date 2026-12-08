@@ -48,6 +48,14 @@ impl Fixture {
             );
             labels.append(&line).unwrap();
         }
+        // DMD-129: one review decision, covered by both roots.
+        fs::write(
+            self.store.join(REVIEW_FILE_NAME),
+            "{\"schema_version\":\"review/1.0\",\"at\":\"2026-11-30T00:00:00Z\",\
+             \"decision\":\"held\",\"lesson_id\":\"lsn_x\",\"body_sha256\":\"00\",\
+             \"label\":\"unknown\",\"rank\":0}\n",
+        )
+        .unwrap();
         self.ledger
             .append(&[
                 (Kind::IndexDoc, a.clone(), a.clone()),
@@ -95,6 +103,7 @@ fn an_exported_bundle_checks_clean_and_matches_the_store() {
     assert_eq!(summary.stored_roots, 2);
     assert_eq!(summary.removals, 1);
     assert_eq!(summary.labels, 2);
+    assert_eq!(summary.review, 1);
     assert_eq!(summary.roots_dropped, 0);
     let m = &summary.manifest;
     assert_eq!(m.schema_version, BUNDLE_SCHEMA_VERSION);
@@ -110,6 +119,7 @@ fn an_exported_bundle_checks_clean_and_matches_the_store() {
             "labels.jsonl",
             "ledger.jsonl",
             "removals.jsonl",
+            "review.jsonl",
             "roots.jsonl"
         ]
     );
@@ -119,6 +129,7 @@ fn an_exported_bundle_checks_clean_and_matches_the_store() {
         ROOTS_FILE_NAME,
         REMOVALS_FILE_NAME,
         LABELS_FILE_NAME,
+        REVIEW_FILE_NAME,
     ] {
         assert_eq!(
             fs::read(bundle.join(name)).unwrap(),
@@ -184,6 +195,32 @@ fn deleting_the_label_lines_from_a_bundle_is_caught_twice() {
         .map(|f| f.reason)
         .collect();
     assert_eq!(reasons, [provenance::RootMismatch::LabelsShorter; 2]);
+}
+
+#[test]
+fn an_edited_review_decision_in_a_bundle_is_caught() {
+    // DMD-129: the manifest lists review.jsonl, and the signed roots cover it.
+    let fx = Fixture::new().with_history();
+    let out = tempfile::tempdir().unwrap();
+    let bundle = out.path().join("b");
+    fx.export_to(&bundle);
+    let text = fs::read_to_string(bundle.join(REVIEW_FILE_NAME)).unwrap();
+    fs::write(
+        bundle.join(REVIEW_FILE_NAME),
+        text.replace("\"held\"", "\"gone\""),
+    )
+    .unwrap();
+    assert_eq!(
+        reasons(&check(&bundle).unwrap()),
+        [("file_changed", REVIEW_FILE_NAME.to_owned())]
+    );
+    let reasons: Vec<_> = provenance::verify_roots_in(&ProvenanceFiles::in_dir(&bundle))
+        .unwrap()
+        .faults
+        .into_iter()
+        .map(|f| f.reason)
+        .collect();
+    assert_eq!(reasons, [provenance::RootMismatch::ReviewChanged; 2]);
 }
 
 #[test]

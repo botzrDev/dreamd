@@ -51,6 +51,7 @@ pub mod redaction;
 pub mod registry;
 pub mod report;
 pub mod retention;
+pub mod review;
 pub mod salience;
 pub mod signing;
 pub mod trust;

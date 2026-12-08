@@ -349,13 +349,16 @@ fn an_audit_bundle_verifies_offline_and_holds_no_memory_content() {
         receipt.to_str().unwrap(),
     ]);
     assert!(
-        summary.starts_with(&format!("audit: bundle={b} files=6 ")),
+        summary.starts_with(&format!("audit: bundle={b} files=7 ")),
         "{summary}"
     );
     assert!(summary.contains(" removals=1 receipts=1 "), "{summary}");
     // DMD-252: the label lines travel with the bundle (none here: the log
     // was imported by hand and never migrated).
-    assert!(summary.contains(" receipts=1 labels=0 "), "{summary}");
+    assert!(
+        summary.contains(" receipts=1 labels=0 review=0 "),
+        "{summary}"
+    );
     assert!(summary.contains(" signed=true key="), "{summary}");
     assert!(
         summary.contains(&format!("audit: check it with: dreamd verify --bundle {b}")),
@@ -431,7 +434,7 @@ fn verify_store_checks_the_label_lines_with_no_key_and_no_project() {
     let dir = copy.path().to_str().unwrap();
     let (code, out) = verify(&env, &["--store", dir]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.contains(" labels=3\n"), "{out}");
+    assert!(out.contains(" labels=3 review=0\n"), "{out}");
 
     // Raise one covered label by hand: the stored roots no longer match.
     let labels = copy.path().join("labels.jsonl");
