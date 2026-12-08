@@ -287,6 +287,10 @@ pub fn cascade(
                     .map(|ev| ev.skill_action.clone());
                 crate::holdout::stage_forget(stage, id.as_str(), skill_action.as_deref(), now_sec)
                     .map_err(ForgetError::Lessons)?;
+                // DMD-129: a lesson held for review that used this event is
+                // withdrawn.
+                crate::review::stage_withdraw(stage, id.as_str(), now_sec)
+                    .map_err(ForgetError::Lessons)?;
                 // DMD-127: a lesson this forget unlinks gets an `ended` line.
                 crate::report::stage_history(stage, &plan, now_sec, CycleKind::Forget)
                     .map_err(WalError::Io)?;

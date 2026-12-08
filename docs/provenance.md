@@ -11,16 +11,17 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | Edge records (`lesson_citation`, `index_doc`, `recurrence`) | Written (`dreamd-core::provenance`). `index_doc` edges are appended after every indexer commit: for a live batch, and for every log id a coverage pass covers (at open and on resync). One appender per process and project writes the file. It opens the file with `O_APPEND`, and a torn final line is cut when the project writer lock is taken. `lesson_citation` and `recurrence` edges come from the plan of a dream cycle that writes or keeps a `LESSONS.md`, or of a `dreamd forget`. The plan's redo WAL carries them, and its commit appends them after the renames, so a rolled-forward cycle appends the same edges. A `(kind, from, to)` triple already in the file is not appended twice: the appender reads the file's triples once, at its first append, and keeps them. The file does not exist until the first edge. |
 | `embedding` edge kind | Reserved. Nothing writes it, and the checker counts such a line as corrupt. |
 | Merkle root | Recomputed on demand by `dreamd doctor --provenance` and `dreamd forget --proof`. |
-| Stored roots (`provenance-root/1.2`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines, and dreamd 1.4.5 to 1.5 wrote `provenance-root/1.1` lines with no label keys; both are still read. |
+| Stored roots (`provenance-root/1.3`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines, and dreamd 1.4.5 to 1.5 wrote `provenance-root/1.1` lines with no label keys, and main before DMD-129 wrote `provenance-root/1.2` lines with no review keys; all are still read. |
 | Label evidence (`label/1.0`) | Written, not yet released. One line per event in `labels.jsonl`, recorded when the event is written; see [Label evidence](#label-evidence). Checked by `dreamd doctor --trust` and `dreamd verify`, and copied by `dreamd audit export` (DMD-252, not yet released). |
 | `lesson_input` edges | Written, not yet released (DMD-251). One per input a dream cycle used for a lesson it wrote, tagged with the cycle's `cycle_id`; see [Edge records](#edge-records). Covered by the stored root's bytes, not Merkle leaves. |
 | Trust labels at recall | Computed, not yet released (DMD-251). Every recall hit and `blame` row carries a `trust` object, computed on read and never stored; see [Trust labels at recall](#trust-labels-at-recall). |
 | Observers, depth and relayed | Computed, not yet released (DMD-254). Every `trust` object lists its observers, depth from an observation and whether a registered caller's hit was relayed; `doctor --trust` lists lessons resting on one observer. Report only; see [Shared memory](#shared-memory-observers-depth-and-relayed). |
+| Lesson review decisions (`review/1.0`) | Written, not yet released (DMD-129). Only while a project switches the opt-in review on: a dream cycle holds a lesson below `trust.review_min` in `.agent/held/` instead of promoting it, and each decision appends a line to `review.jsonl`, covered by the stored roots. Checked by `dreamd doctor --trust` and `dreamd verify`, and copied by `dreamd audit export`. Releasing and rejecting a held lesson, and the `withheld` count on recall, are not built yet. See [Lesson review](#lesson-review). |
 | Removal records (`removal/1.1`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. dreamd 1.4.5 to 1.5 wrote `removal/1.0` lines with no label keys; they are still read. |
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
 | Proof object (`provenance-proof/1.0`) | Written by `dreamd proof`: the event's audit path to a stored root, and a copy of that signed root line. See [Proof object](#proof-object). |
 | Verification procedure | Implemented in `dreamd verify`, offline. It checks proofs, forget receipts, and a copied store's ledger, stored roots and removal records against each other. See [Verification](#verification). A standalone verifier crate and a WASM build are not shipped. |
-| Audit bundle (`audit-bundle/1.0`) | Written by `dreamd audit export`: copies of the provenance files (`labels.jsonl` too, not yet released), any forget receipts named, a README for the auditor, and a signed manifest of every file's hash. Checked by `dreamd verify --bundle`. See [Audit bundle](#audit-bundle). |
+| Audit bundle (`audit-bundle/1.0`) | Written by `dreamd audit export`: copies of the provenance files (`labels.jsonl` and `review.jsonl` too, not yet released), any forget receipts named, a README for the auditor, and a signed manifest of every file's hash. Checked by `dreamd verify --bundle`. See [Audit bundle](#audit-bundle). |
 | Forget receipt (`forget-receipt/1.2`) | Written by `dreamd forget --proof` and signed with the provenance key. It is a different file from the Proof object, described under [Commands](#commands) below. dreamd 1.4 and earlier wrote `forget-receipt/1.0`, and the 1.4.5 target wrote an unsigned `forget-receipt/1.1`; 1.2 keeps both sets of keys. |
 | Ledger repair | Not implemented. No command rewrites or truncates complete ledger lines. |
 
@@ -96,16 +97,17 @@ The implemented checker (`provenance::verify`) takes its leaves from well-formed
 `roots.jsonl` is the root history: append-only lines, one per stored root. A writer MUST NOT rewrite or reorder existing lines. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
 
 ```json
-{"schema_version":"provenance-root/1.2","at":"2026-11-28T16:50:00Z","ledger_lines":5,"ledger_bytes":612,"ledger_sha256":"<64 lowercase hex>","root":"<64 lowercase hex>","removals_lines":1,"removals_bytes":402,"removals_sha256":"<64 lowercase hex>","labels_lines":7,"labels_bytes":1630,"labels_sha256":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
+{"schema_version":"provenance-root/1.3","at":"2026-11-28T16:50:00Z","ledger_lines":5,"ledger_bytes":612,"ledger_sha256":"<64 lowercase hex>","root":"<64 lowercase hex>","removals_lines":1,"removals_bytes":402,"removals_sha256":"<64 lowercase hex>","labels_lines":7,"labels_bytes":1630,"labels_sha256":"<64 lowercase hex>","review_lines":2,"review_bytes":690,"review_sha256":"<64 lowercase hex>","signature":{"alg":"ed25519","public_key":"<64 lowercase hex>","sig":"<128 lowercase hex>"}}
 ```
 
-- `schema_version` is `provenance-root/1.2`. A writer MUST NOT write `provenance-root/1.1` (the 1.2 keys without the three `labels_` keys, written by dreamd 1.4.5 to 1.5) or `provenance-root/1.0` (the same with no `signature`, written before DMD-38). A reader accepts all three. A 1.1 line with a `labels_` key, a 1.0 line with a `signature`, `removals_` or `labels_` key, or a line of any version with any other key, is corrupt. A dreamd that writes 1.1 lines reads a 1.2 line as corrupt.
+- `schema_version` is `provenance-root/1.3`. A writer MUST NOT write `provenance-root/1.2` (the 1.3 keys without the three `review_` keys, written on main before DMD-129), `provenance-root/1.1` (without the `labels_` keys either, written by dreamd 1.4.5 to 1.5) or `provenance-root/1.0` (the same with no `signature`, written before DMD-38). A reader accepts all four. A 1.2 line with a `review_` key, a 1.1 line with a `labels_` or `review_` key, a 1.0 line with a `signature`, `removals_`, `labels_` or `review_` key, or a line of any version with any other key, is corrupt. A dreamd that writes 1.1 or 1.2 lines reads a 1.3 line as corrupt.
 - `at` is when the root was stored, RFC 3339 UTC to the second. A commit uses the cycle's clock; a recovery roll-forward uses the wall clock.
 - `ledger_bytes` and `ledger_lines` say how much of `ledger.jsonl` the line covers: its first `ledger_bytes` bytes, which end at a `\n` and hold `ledger_lines` complete lines. A torn final ledger line is never covered.
 - `ledger_sha256` is the SHA-256 of those bytes.
 - `root` is the Merkle root of those bytes, computed as above.
 - `removals_lines`, `removals_bytes` and `removals_sha256` cover `removals.jsonl` the same way: its first `removals_bytes` bytes, ending at a `\n`, holding `removals_lines` complete lines, and their SHA-256. A missing file is covered as 0 bytes. The three keys are written together; a 1.1 line stored before removal records has none of them and covers nothing there. A 1.0 line never has them.
 - `labels_lines`, `labels_bytes` and `labels_sha256` cover `labels.jsonl` ([Label evidence](#label-evidence)) the same way. Written together on every 1.2 line; a missing file is covered as 0 bytes. `doctor --provenance`, `doctor --trust` and `dreamd verify` check them (DMD-252, not yet released).
+- `review_lines`, `review_bytes` and `review_sha256` cover `review.jsonl` ([Lesson review](#lesson-review)) the same way. Written together on every 1.3 line, whether or not the review is on; a missing file is covered as 0 bytes (DMD-129, not yet released).
 - `signature` is the provenance key's signature over the line without it ([Signatures](#signatures)). It is absent when the writer could not read or create the key: the line is stored anyway, a warning is logged, and the cycle or forget still commits.
 
 **When a root is stored.** Every commit of a dream cycle or `dreamd forget` (and a roll-forward of one after a crash) appends a line after it appends its ledger edges, whether or not it added any. Nothing is stored while the ledger is missing or empty, or when the last stored line already covers the same bytes, so a retried roll-forward stores one line. `index_doc` edges appended after the last stored root are covered by the next one.
@@ -127,6 +129,8 @@ Every signed line's signature is checked too, in file order:
 | `removals_changed` | The covered bytes of `removals.jsonl` no longer hash to `removals_sha256`: a removal record was edited, removed or inserted. |
 | `labels_shorter` | `labels.jsonl` is shorter than the bytes the line covers: a label line was deleted, or the file was cut or removed. |
 | `labels_changed` | The covered bytes of `labels.jsonl` no longer hash to `labels_sha256`: a label line was edited, removed or inserted. |
+| `review_shorter` | `review.jsonl` is shorter than the bytes the line covers: a review decision was deleted, or the file was cut or removed. |
+| `review_changed` | The covered bytes of `review.jsonl` no longer hash to `review_sha256`: a review decision was edited, removed or inserted. |
 | `unsigned_after_signed` | A line without a `signature` comes after a signed one: a root was stored while the key could not be read, or a line was added by hand. Unsigned lines before the first signed line (written by an older dreamd) are not faults. |
 
 A line of `roots.jsonl` that does not parse, or has another `schema_version`, is reported as `corrupt_stored_root`. An unterminated final line is a torn write: `doctor` skips it, and the next writer to take the project lock cuts it. A store with no `roots.jsonl` (no dream cycle or forget has committed since the upgrade to a dreamd that stores roots) has nothing to compare and is not a fault.
@@ -236,6 +240,36 @@ What a valid MAC shows: the append came from a process that could read that clie
 
 The join is the minimum over ranks, so it is idempotent, commutative and associative, and monotone: adding a source can only lower a label, never raise it. dreamd keeps the last computed view per project in memory and recomputes it when the log, ledger, label file, removal records or `LESSONS.md` change. With defaults, recall returns the same hits in the same order as before; only the `trust` object is added. A label never fails a recall: if its inputs cannot be read, the hits are returned without `trust` and a warning is logged.
 
+## Lesson review
+
+**Not yet released (DMD-129, part 1 of 3).** A team can switch on an opt-in review per project, so a lesson whose trust label is below a threshold is held for review instead of promoted into `LESSONS.md`. It is off by default: with `trust.review = "off"`, every lesson is promoted as before, no file below is written, and the cycle's output is byte for byte what it was. Labels and the review never refuse a write; only the promotion of a lesson is held. Settings: `trust.review` and `trust.review_min` in [docs/configuration.md](configuration.md#trust).
+
+Each lesson a dream cycle writes is a candidate, keyed by its lesson id (`lsn_` + exemplar id) and the SHA-256 of its body (the cluster key and each lesson's id and text; not its time, prompt version or citations). Its label is the join of [Trust labels at recall](#trust-labels-at-recall) over the sources this cycle used for it (its `lesson_input` edges). Then:
+
+| From | Event | To |
+|---|---|---|
+| Candidate | Label at or above `trust.review_min` | Promoted into `LESSONS.md` |
+| Candidate | Label below it | Held for review |
+| Held | Next cycle, same body, a different label | Stays held; `label_changed` |
+| Held | Next cycle, a new body | Stays held: `superseded` for the old body, `held` for the new |
+| Held | A source is forgotten (`dreamd forget`) | `withdrawn`; the held file is removed |
+
+A rising label never releases a held lesson by itself, and neither does a new body. Only a person will: `dreamd review release` and `reject`, with a signed endorsement for the exact body hash, come in the next part of DMD-129. The default threshold is `legacy`, so switching the review on in an existing store holds only `unknown` lessons.
+
+**Held lessons** live in `.agent/held/<lesson id>.md`, one file each, in the `LESSONS.md` section format. The folder is outside `.agent/.dreamd/`, so git tracks it and a review can happen in a pull request; dreamd's own cycle commit (which commits `LESSONS.md` and the log) does not add it, so commit it yourself. A held lesson is not indexed and not served. Its events are pinned and its ledger edges are written as for a promoted lesson, so it is traced and a forget reaches it. `dreamd review list` prints the lessons held now.
+
+**Decisions** append to `.agent/.dreamd/provenance/review.jsonl`, one compact JSON line each, staged with the dream cycle or forget that made them, so they commit with it or not at all, under the writer lock:
+
+```json
+{"schema_version":"review/1.0","at":"2026-12-08T13:00:00Z","decision":"held","lesson_id":"lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0","body_sha256":"<64 lowercase hex>","cluster_key":"rust::clippy","label":"unknown","rank":0,"review_min":"legacy","min_rank":10,"cycle_id":"cyc_01JEXAMPLE0000000000000000"}
+{"schema_version":"review/1.0","at":"2026-12-08T13:00:00Z","decision":"cycle","review_min":"legacy","min_rank":10,"cycle_id":"cyc_01JEXAMPLE0000000000000000","promoted":0,"held":1}
+```
+
+- `decision` is `held`, `promoted` (written when a lesson's body or label differs from its last `promoted` line), `label_changed`, `superseded`, `withdrawn` (with `source`, the forgotten event) or `cycle` (one per cycle with candidates: how many it promoted and held). `label` and `rank` are the lesson's label at the decision; `review_min` and `min_rank` the threshold in force.
+- Lines hold ids, hashes and labels, never a lesson body. They are not signed: each stored root covers a prefix of the file, as it covers `labels.jsonl` ([Stored roots](#stored-roots)), so a covered line that is edited or deleted is `review_changed` or `review_shorter`. A line that does not parse is `corrupt_review`. A reader skips an unknown key or decision.
+
+Note for 2.0: the review is the first consumer of the one-gate design (DMD-36). Once that gate exists, the hold should route through it. There is no gate code yet.
+
 ## Signatures
 
 **The key.** One Ed25519 key per user, in the daemon home: `~/.agent/provenance_key.json`. It is never under a project's `.agent/`, so it is never in git, in a branch object or in a copy of the store. It is not the bearer token in `~/.agent/auth.json`. The first signature creates it, if `~/.agent/` exists (`dreamd init` creates that folder; signing never does, and without it records are written unsigned with a warning): 32 random bytes from the operating system, written to a temporary file readable by its owner only (mode `0600` on Unix), synced, then linked into place, so two processes that race keep the one that landed first. The file is one line of compact JSON:
@@ -296,12 +330,13 @@ An audit bundle is one folder an auditor can check on their own machine with no 
   roots.jsonl        a copy of provenance/roots.jsonl
   removals.jsonl     a copy of provenance/removals.jsonl (0 bytes when there are none)
   labels.jsonl       a copy of provenance/labels.jsonl (not yet released; a bundle from 1.4.6 to 1.5 has none)
+  review.jsonl       a copy of provenance/review.jsonl (not yet released; 0 bytes when the review never ran)
   receipts/          only when --receipt is passed: the forget receipts, by file name
 ```
 
-**What it holds.** Event ids, lesson ids, `skill_action` cluster keys (the ledger's `to` values), hashes and signatures, and each event's label evidence ([Label evidence](#label-evidence): its label, the channel, the harness name the caller claimed and the peer pid where one was seen). Never an event's text, a lesson's body, or any file under `episodic/` or `semantic/`. A forget receipt holds no content either. `undos.jsonl` and the live memory files are not copied, so the edge checks of `doctor --provenance` that need them (orphans, missing edges) are not part of a bundle check.
+**What it holds.** Event ids, lesson ids, `skill_action` cluster keys (the ledger's `to` values), hashes and signatures, and each event's label evidence ([Label evidence](#label-evidence): its label, the channel, the harness name the caller claimed and the peer pid where one was seen), and the lesson review decisions (lesson ids, body hashes, labels and thresholds). Never an event's text, a lesson's body, or any file under `episodic/` or `semantic/`. A forget receipt holds no content either. `undos.jsonl` and the live memory files are not copied, so the edge checks of `doctor --provenance` that need them (orphans, missing edges) are not part of a bundle check.
 
-**How the copy is taken.** The export reads only: it takes no writer lock, stores no new root and needs no daemon, so it runs while `dreamd watch` is live. The files only grow, so it reads them in the order `labels.jsonl`, `removals.jsonl`, `roots.jsonl`, `ledger.jsonl`, and cuts each at its last `\n`. A stored root covers bytes of the ledger, the removals and the label lines, so every root read before the ledger covers bytes the copy holds. A write or a forget that lands between the reads can store a root that covers a label line or removal record appended after its file was read; the export drops such roots from the end of the copy (covered lengths only grow, so they are always the last lines) and says how many with `roots_left_out=`. Every removal record kept still has its forget's commit root, which was stored before the record. Ledger lines after the newest kept root are copied and counted in `uncovered_ledger_lines`; the next dream cycle or forget covers them in the store.
+**How the copy is taken.** The export reads only: it takes no writer lock, stores no new root and needs no daemon, so it runs while `dreamd watch` is live. The files only grow, so it reads them in the order `review.jsonl`, `labels.jsonl`, `removals.jsonl`, `roots.jsonl`, `ledger.jsonl`, and cuts each at its last `\n`. A stored root covers bytes of the ledger, the removals, the label lines and the review decisions, so every root read before the ledger covers bytes the copy holds. A write or a forget that lands between the reads can store a root that covers a label line or removal record appended after its file was read; the export drops such roots from the end of the copy (covered lengths only grow, so they are always the last lines) and says how many with `roots_left_out=`. Every removal record kept still has its forget's commit root, which was stored before the record. Ledger lines after the newest kept root are copied and counted in `uncovered_ledger_lines`; the next dream cycle or forget covers them in the store.
 
 **The manifest.** `MANIFEST.json` is one line of compact UTF-8 JSON and a `\n`, with keys in this order (hex cut short):
 
@@ -347,7 +382,7 @@ A forget receipt: its signature, as `signing::check_object` does ([Signatures](#
 
 A bundle (`--bundle`): the checks of [Audit bundle](#audit-bundle), then the store and receipt checks below on its copies.
 
-A store (`--store`): the stored-root and removal-record checks of `dreamd doctor --provenance` ([Stored roots](#stored-roots), [Removal records](#removal-records)) and the label line checks ([Label evidence](#label-evidence)), on the copied files. The edge checks against the live memory files (orphans, missing edges) need the project and are `doctor`'s alone. With a store, a proof's `stored_root` must equal a line of its `roots.jsonl` (`root_not_in_store`), and a receipt's SHA-256 must be the `receipt_sha256` of a removal record for the same event (`no_removal_record`, `record_event_mismatch`).
+A store (`--store`): the stored-root and removal-record checks of `dreamd doctor --provenance` ([Stored roots](#stored-roots), [Removal records](#removal-records)) the label line checks ([Label evidence](#label-evidence)) and the review decisions ([Lesson review](#lesson-review): `corrupt_review review_line=<n>`), on the copied files. Its `verify: store=` line ends with `labels=<n> review=<n>`. The edge checks against the live memory files (orphans, missing edges) need the project and are `doctor`'s alone. With a store, a proof's `stored_root` must equal a line of its `roots.jsonl` (`root_not_in_store`), and a receipt's SHA-256 must be the `receipt_sha256` of a removal record for the same event (`no_removal_record`, `record_event_mismatch`).
 
 With `--key`, every signature checked (proofs, receipts, stored roots, removal records) must be by one of the given public keys: `untrusted_key` otherwise.
 
@@ -421,7 +456,7 @@ Orphans are expected, and permanent, after anything that removes an event from t
 
 ### `dreamd doctor --trust`
 
-**Not yet released (DMD-252).** Runs the usual `dreamd doctor` checks and adds the trust label check. It reads the log, the ledger, the stored roots, `labels.jsonl` and `LESSONS.md`, and writes nothing. On a clean store:
+**Not yet released (DMD-252).** Runs the usual `dreamd doctor` checks and adds the trust label check. It reads the log, the ledger, the stored roots, `labels.jsonl`, `review.jsonl` and `LESSONS.md`, and writes nothing. On a clean store:
 
 ```text
 trust: ok labels_lines=12 live_events=12
@@ -431,6 +466,9 @@ trust: labels unknown=0 legacy=9 local_unverified=3 registered_client=0 daemon=0
 trust: channels migration=9 unix_socket=3
 trust: single_observer_lessons=1
 trust: single_observer lesson=lsn_evt_01M3YEGYTBD28RKHZKAEDN1BVD observer=local sources=3
+trust: review=on review_min=legacy held=1 released=0 rejected=0 withdrawn=0
+trust: review last_cycle promoted=2 held=1 at=2026-12-08T13:00:00Z
+trust: held lesson=lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0 label=unknown review_min=legacy since=2026-12-08T13:00:00Z
 ```
 
 Otherwise it prints one line per fault and a count, and `doctor` exits 1:
@@ -450,6 +488,8 @@ trust: 1 fault(s)  [WARNING: live events have no label line and read unknown; if
 | `trust: counter_rollback client=<id> labels_line=<n>` | Line `<n>` records an accepted counter for that client at or below an earlier accepted one. The writer accepts only rising counters, so this means a hand edit. Fault. |
 | `trust: counter_rollback=<n> harness_mismatch=<n> registered_clients=<n>` | Registered client checks ([Registered clients](#registered-clients)): rollbacks (each a fault, listed above), label lines whose registered name differs from the claimed harness (not a fault), and active clients. |
 | `trust: labels …`, `trust: channels …` | Live events per label (every label listed, an event with no line as `unknown`) and per channel of the line that set its label (`none` for no line). Not a fault. |
+| `trust: review_shorter roots_line=<n> …`, `trust: review_changed roots_line=<n> …`, `trust: corrupt_review review_line=<n>` | A covered review decision was deleted or edited, or a line of `review.jsonl` does not parse ([Lesson review](#lesson-review), DMD-129, not yet released). Fault. |
+| `trust: review=<on\|off> review_min=<label> held=<n> released=<n> rejected=<n> withdrawn=<n>`, `trust: review last_cycle promoted=<n> held=<n> at=…` (or `last_cycle=none`), `trust: held lesson=<id> label=<l> review_min=<l> since=…` | The opt-in lesson review: whether it is on and its threshold, the lessons held now (the first 20 listed), decisions so far, and what the last cycle with candidates promoted and held. `released` and `rejected` stay 0 until `dreamd review release` and `reject` ship. Report only, never a fault. |
 | `trust: single_observer_lessons=<n>`, `trust: single_observer lesson=<id> observer=<o> sources=<n>` | Lessons in `LESSONS.md` with at least one live source whose live sources all come from one observer ([Shared memory](#shared-memory-observers-depth-and-relayed), DMD-254, not yet released): where one agent repeating itself can look like broad support. The first 20 are listed, then a count. Report only, never a fault. |
 
 What a clean check shows and does not show is in [Label evidence](#label-evidence): the key holder stored these labels and nobody changed them, not that the key holder was honest. A label says which channel a memory came through, never that it is true. `doctor --trust` refuses nothing and changes no label.
@@ -663,7 +703,7 @@ proof=proof.json event=evt_01ARZ3NDEKTSV4RRFFQ69G5FA1 root=d63a03c1… at=2026-1
 
 ```text
 $ dreamd audit export --out bundle --receipt receipt.json
-audit: bundle=bundle files=6 ledger_lines=5 stored_roots=3 removals=1 receipts=1 labels=12 newest_root=d63a03c1… uncovered_ledger_lines=0 signed=true key=02d7563d0d4d2dce
+audit: bundle=bundle files=7 ledger_lines=5 stored_roots=3 removals=1 receipts=1 labels=12 review=0 newest_root=d63a03c1… uncovered_ledger_lines=0 signed=true key=02d7563d0d4d2dce
 audit: check it with: dreamd verify --bundle bundle
 ```
 

@@ -67,7 +67,7 @@ function validateRedirect(location, currentUrl) {
 const DREAMD_SUBCOMMANDS = new Set([
   'init', 'setup', 'watch', 'doctor', 'dream', 'reset', 'service', 'uninstall', 'update',
   'version', 'mcp', 'blame', 'salience-drift', 'memory', 'forget', 'client',
-  'vectors', 'archive', 'audit', 'labels', 'migrate', 'holdout', 'proof', 'recall', 'report', 'score', 'status', 'undo-cycle',
+  'vectors', 'archive', 'audit', 'labels', 'migrate', 'holdout', 'proof', 'recall', 'report', 'review', 'score', 'status', 'undo-cycle',
   'verify',
 ]);
 

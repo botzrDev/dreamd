@@ -65,6 +65,10 @@
 //! `provenance/labels.jsonl` the same way it covers the removal records, and
 //! [`verify_roots`] reports `labels_shorter` or `labels_changed` when a
 //! covered label line was deleted or edited.
+//!
+//! Review decisions (DMD-129): each 1.3 stored root covers a prefix of
+//! `provenance/review.jsonl` the same way, and [`verify_roots`] reports
+//! `review_shorter` or `review_changed`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -88,10 +92,14 @@ use crate::writer_lock::{StoreGuard, StoreReplaced};
 pub const PROVENANCE_SCHEMA_VERSION: &str = "provenance/1.0";
 
 /// The `schema_version` of a stored root line in [`ROOTS_FILE_NAME`] that
-/// this writer appends: the 1.1 keys plus `labels_lines`, `labels_bytes` and
-/// `labels_sha256` over `labels.jsonl` (DMD-250), then an optional
+/// this writer appends: the 1.2 keys plus `review_lines`, `review_bytes` and
+/// `review_sha256` over `review.jsonl` (DMD-129), then an optional
 /// `signature`.
-pub const ROOT_SCHEMA_VERSION: &str = "provenance-root/1.2";
+pub const ROOT_SCHEMA_VERSION: &str = "provenance-root/1.3";
+
+/// The stored root line written before DMD-129: the 1.1 keys plus the label
+/// keys over `labels.jsonl` (DMD-250). Still read and checked; never written.
+pub const ROOT_SCHEMA_VERSION_1_2: &str = "provenance-root/1.2";
 
 /// The stored root line dreamd 1.4.5 to 1.5 appended: the 1.0 keys, the
 /// optional removal keys, then an optional `signature` (DMD-38). Still read
@@ -546,6 +554,13 @@ impl Ledger {
             .with_file_name(crate::labels::LABELS_FILE_NAME)
     }
 
+    /// The review decisions beside the ledger (DMD-129).
+    pub fn review_path(&self) -> PathBuf {
+        self.inner
+            .path
+            .with_file_name(crate::review::REVIEW_FILE_NAME)
+    }
+
     /// Store the ledger's current root (DMD-125): append one line to
     /// `roots.jsonl` with the ledger's byte length, line count, SHA-256 of
     /// those bytes and the Merkle root over them. `now_sec` stamps `at`.
@@ -588,6 +603,12 @@ impl Ledger {
             .iter()
             .rposition(|b| *b == b'\n')
             .map_or(0, |i| i + 1)];
+        // DMD-129: the review decisions, the same way.
+        let review = read_or_empty(&self.review_path())?;
+        let review = &review[..review
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1)];
         let line = StoredRootLine {
             schema_version: ROOT_SCHEMA_VERSION.to_owned(),
             at: rfc3339(now_sec),
@@ -601,6 +622,9 @@ impl Ledger {
             labels_lines: Some(labels.iter().filter(|b| **b == b'\n').count() as u64),
             labels_bytes: Some(labels.len() as u64),
             labels_sha256: Some(to_hex(&Sha256::digest(labels))),
+            review_lines: Some(review.iter().filter(|b| **b == b'\n').count() as u64),
+            review_bytes: Some(review.len() as u64),
+            review_sha256: Some(to_hex(&Sha256::digest(review))),
             signature: None,
         };
 
@@ -622,6 +646,8 @@ impl Ledger {
                     || (l.removals_sha256.is_none() && removals.is_empty()))
                 && (l.labels_sha256 == line.labels_sha256
                     || (l.labels_sha256.is_none() && labels.is_empty()))
+                && (l.review_sha256 == line.review_sha256
+                    || (l.review_sha256.is_none() && review.is_empty()))
         }) {
             return Ok(());
         }
@@ -1068,6 +1094,16 @@ pub struct StoredRootLine {
     /// SHA-256 of those bytes, 64 lowercase hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels_sha256: Option<String>,
+    /// Complete lines of `review.jsonl` covered (DMD-129). Present on a 1.3
+    /// line only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_lines: Option<u64>,
+    /// Bytes of `review.jsonl` covered, from the start of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_bytes: Option<u64>,
+    /// SHA-256 of those bytes, 64 lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_sha256: Option<String>,
     /// The provenance key's signature over [`Self::signed_bytes`] (DMD-38).
     /// Absent on a 1.0 line, and on a 1.1 or 1.2 line stored without the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1177,6 +1213,12 @@ pub enum RootMismatch {
     /// The covered bytes of `labels.jsonl` no longer hash to
     /// `labels_sha256`: a label line was edited, removed or inserted.
     LabelsChanged,
+    /// `review.jsonl` is shorter than the bytes the stored root covers: a
+    /// review decision was deleted, or the file was cut or removed (DMD-129).
+    ReviewShorter,
+    /// The covered bytes of `review.jsonl` no longer hash to
+    /// `review_sha256`: a review decision was edited, removed or inserted.
+    ReviewChanged,
 }
 
 impl RootMismatch {
@@ -1191,6 +1233,8 @@ impl RootMismatch {
             Self::RemovalsChanged => "removals_changed",
             Self::LabelsShorter => "labels_shorter",
             Self::LabelsChanged => "labels_changed",
+            Self::ReviewShorter => "review_shorter",
+            Self::ReviewChanged => "review_changed",
         }
     }
 }
@@ -1240,6 +1284,8 @@ pub struct ProvenanceFiles {
     /// `labels.jsonl` (DMD-250). A copy without it (an audit bundle from
     /// before DMD-252) reads as an empty file.
     pub labels: PathBuf,
+    /// `review.jsonl` (DMD-129). A copy without it reads as an empty file.
+    pub review: PathBuf,
 }
 
 impl ProvenanceFiles {
@@ -1251,11 +1297,12 @@ impl ProvenanceFiles {
             roots: agent_root.provenance_roots(),
             removals: agent_root.provenance_removals(),
             labels: agent_root.provenance_labels(),
+            review: agent_root.provenance_review(),
         }
     }
 
-    /// `ledger.jsonl`, `roots.jsonl`, `removals.jsonl` and `labels.jsonl`
-    /// in `dir`.
+    /// `ledger.jsonl`, `roots.jsonl`, `removals.jsonl`, `labels.jsonl` and
+    /// `review.jsonl` in `dir`.
     #[must_use]
     pub fn in_dir(dir: &Path) -> Self {
         Self {
@@ -1263,6 +1310,7 @@ impl ProvenanceFiles {
             roots: dir.join(ROOTS_FILE_NAME),
             removals: dir.join(REMOVALS_FILE_NAME),
             labels: dir.join(crate::labels::LABELS_FILE_NAME),
+            review: dir.join(crate::review::REVIEW_FILE_NAME),
         }
     }
 }
@@ -1276,13 +1324,18 @@ pub(crate) fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Is `line` a stored root this version reads: a 1.2 line, a 1.1 line with
-/// no label keys, or a 1.0 line with neither a signature nor removal or
-/// label keys?
+/// Is `line` a stored root this version reads: a 1.3 line, a 1.2 line with
+/// no review keys, a 1.1 line with no label or review keys, or a 1.0 line
+/// with neither a signature nor removal, label or review keys?
 pub(crate) fn is_readable_root(line: &StoredRootLine) -> bool {
-    let no_labels =
-        line.labels_lines.is_none() && line.labels_bytes.is_none() && line.labels_sha256.is_none();
+    let no_review =
+        line.review_lines.is_none() && line.review_bytes.is_none() && line.review_sha256.is_none();
+    let no_labels = no_review
+        && line.labels_lines.is_none()
+        && line.labels_bytes.is_none()
+        && line.labels_sha256.is_none();
     line.schema_version == ROOT_SCHEMA_VERSION
+        || (line.schema_version == ROOT_SCHEMA_VERSION_1_2 && no_review)
         || (line.schema_version == ROOT_SCHEMA_VERSION_1_1 && no_labels)
         || (line.schema_version == ROOT_SCHEMA_VERSION_1_0
             && no_labels
@@ -1371,6 +1424,7 @@ pub fn verify_roots_in(files: &ProvenanceFiles) -> Result<RootsReport, Provenanc
     // covers: a prefix of each file, by length and SHA-256.
     let removals = read_or_empty(&files.removals)?;
     let labels = read_or_empty(&files.labels)?;
+    let review = read_or_empty(&files.review)?;
     for (line, entry) in &stored {
         let covered = [
             (
@@ -1386,6 +1440,13 @@ pub fn verify_roots_in(files: &ProvenanceFiles) -> Result<RootsReport, Provenanc
                 &labels,
                 RootMismatch::LabelsShorter,
                 RootMismatch::LabelsChanged,
+            ),
+            (
+                entry.review_bytes,
+                &entry.review_sha256,
+                &review,
+                RootMismatch::ReviewShorter,
+                RootMismatch::ReviewChanged,
             ),
         ];
         for (bytes, sha, file, shorter, changed) in covered {
@@ -2107,13 +2168,15 @@ mod tests {
         let (_dir, root, _ledger) = store_with_one_root();
         let ledger_bytes = fs::read(root.provenance_ledger()).unwrap();
         let expected = format!(
-            "{{\"schema_version\":\"provenance-root/1.2\",\"at\":\"2025-07-03T00:00:00Z\",\
+            "{{\"schema_version\":\"provenance-root/1.3\",\"at\":\"2025-07-03T00:00:00Z\",\
              \"ledger_lines\":2,\"ledger_bytes\":{},\"ledger_sha256\":\"{}\",\"root\":\"{}\",\
              \"removals_lines\":0,\"removals_bytes\":0,\"removals_sha256\":\"{}\",\
-             \"labels_lines\":0,\"labels_bytes\":0,\"labels_sha256\":\"{}\"}}\n",
+             \"labels_lines\":0,\"labels_bytes\":0,\"labels_sha256\":\"{}\",\
+             \"review_lines\":0,\"review_bytes\":0,\"review_sha256\":\"{}\"}}\n",
             ledger_bytes.len(),
             hex(&sha256(&ledger_bytes)),
             verify(&root).unwrap().root,
+            hex(&sha256(b"")),
             hex(&sha256(b"")),
             hex(&sha256(b"")),
         );
@@ -2302,10 +2365,10 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_root_line_is_1_2_with_a_signature_last() {
+    fn a_signed_root_line_is_1_3_with_a_signature_last() {
         let (dir, root, _ledger) = signed_store();
         let text = fs::read_to_string(root.provenance_roots()).unwrap();
-        assert!(text.starts_with("{\"schema_version\":\"provenance-root/1.2\""));
+        assert!(text.starts_with("{\"schema_version\":\"provenance-root/1.3\""));
         let sig_at = text
             .find(",\"signature\":{\"alg\":\"ed25519\",\"public_key\":\"")
             .unwrap();
@@ -2380,6 +2443,9 @@ mod tests {
         old.labels_lines = None;
         old.labels_bytes = None;
         old.labels_sha256 = None;
+        old.review_lines = None;
+        old.review_bytes = None;
+        old.review_sha256 = None;
         fs::write(
             root.provenance_roots(),
             serde_json::to_string(&old).unwrap() + "\n",
@@ -2558,7 +2624,7 @@ mod tests {
     // ---- label lines under the stored root (DMD-250) ----
 
     #[test]
-    fn a_1_2_root_covers_the_label_lines() {
+    fn a_1_3_root_covers_the_label_lines() {
         let (_dir, root, ledger) = signed_store();
         let before = stored_lines(&root).len();
         let line = crate::labels::AppendEvidence::in_process().line(EVT_A, "t".into(), "h");
@@ -2570,7 +2636,7 @@ mod tests {
         let lines = stored_lines(&root);
         assert_eq!(lines.len(), before + 1, "a new label line is a new root");
         let last = lines.last().unwrap();
-        assert_eq!(last.schema_version, "provenance-root/1.2");
+        assert_eq!(last.schema_version, "provenance-root/1.3");
         assert_eq!(last.labels_lines, Some(1));
         assert_eq!(last.labels_bytes, Some(text.len() as u64));
         assert_eq!(
@@ -2662,6 +2728,9 @@ mod tests {
         let (_dir, root, _ledger) = store_with_one_root();
         let mut old = stored_lines(&root).remove(0);
         old.schema_version = ROOT_SCHEMA_VERSION_1_1.into();
+        old.review_lines = None;
+        old.review_bytes = None;
+        old.review_sha256 = None;
         let with_labels = serde_json::to_string(&old).unwrap();
         old.labels_lines = None;
         old.labels_bytes = None;
@@ -2671,5 +2740,55 @@ mod tests {
         let report = verify_roots(&root).unwrap();
         assert_eq!(report.stored, 1);
         assert_eq!(report.corrupt_lines, vec![2]);
+    }
+
+    #[test]
+    fn a_1_2_line_still_reads_and_a_1_2_line_with_review_keys_is_corrupt() {
+        // DMD-129: a root stored before review.jsonl existed stays readable.
+        let (_dir, root, _ledger) = store_with_one_root();
+        let mut old = stored_lines(&root).remove(0);
+        old.schema_version = ROOT_SCHEMA_VERSION_1_2.into();
+        let with_review = serde_json::to_string(&old).unwrap();
+        old.review_lines = None;
+        old.review_bytes = None;
+        old.review_sha256 = None;
+        let plain = serde_json::to_string(&old).unwrap();
+        fs::write(root.provenance_roots(), format!("{plain}\n{with_review}\n")).unwrap();
+        let report = verify_roots(&root).unwrap();
+        assert_eq!(report.stored, 1);
+        assert_eq!(report.corrupt_lines, vec![2]);
+        assert!(report.faults.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_1_3_root_covers_the_review_lines_and_catches_an_edit() {
+        let (_dir, root, ledger) = signed_store();
+        let line = "{\"schema_version\":\"review/1.0\",\"at\":\"t\",\"decision\":\"held\"}\n";
+        fs::write(root.provenance_review(), line).unwrap();
+        ledger.record_root(1_751_500_900).unwrap();
+        let last = stored_lines(&root).pop().unwrap();
+        assert_eq!(last.review_lines, Some(1));
+        assert_eq!(last.review_bytes, Some(line.len() as u64));
+        assert!(verify_roots(&root).unwrap().is_ok());
+
+        // Appending is fine; editing or cutting a covered line is not.
+        fs::write(root.provenance_review(), format!("{line}{line}")).unwrap();
+        assert!(verify_roots(&root).unwrap().is_ok());
+        fs::write(root.provenance_review(), line.replace("held", "gone")).unwrap();
+        let reasons: Vec<_> = verify_roots(&root)
+            .unwrap()
+            .faults
+            .into_iter()
+            .map(|f| f.reason)
+            .collect();
+        assert_eq!(reasons, [RootMismatch::ReviewChanged]);
+        fs::write(root.provenance_review(), b"").unwrap();
+        let reasons: Vec<_> = verify_roots(&root)
+            .unwrap()
+            .faults
+            .into_iter()
+            .map(|f| f.reason)
+            .collect();
+        assert_eq!(reasons, [RootMismatch::ReviewShorter]);
     }
 }

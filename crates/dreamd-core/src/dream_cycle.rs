@@ -612,6 +612,10 @@ pub fn commit(
             // DMD-146: during a holdout pilot, held lessons leave LESSONS.md
             // for the held file, in this same stage.
             crate::holdout::stage_route(stage, &mut plan, raw, now_sec).map_err(WalError::Io)?;
+            // DMD-129: with the opt-in review on, a lesson below the
+            // threshold is held for review in `.agent/held/`, in this same
+            // stage. Off by default: then this changes nothing.
+            crate::review::stage_review(stage, &mut plan, now_sec).map_err(WalError::Io)?;
             // DMD-127: the lesson history line commits with `LESSONS.md`.
             crate::report::stage_history(stage, &plan, now_sec, CycleKind::Dream)
                 .map_err(WalError::Io)?;

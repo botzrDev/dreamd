@@ -1238,10 +1238,22 @@ fn check_provenance(agent_root: &AgentRoot, out: &mut impl Write) -> io::Result<
                 )
             })
             .count();
+        let review_faults = roots
+            .faults
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.reason,
+                    RootMismatch::ReviewShorter | RootMismatch::ReviewChanged
+                )
+            })
+            .count();
         let warning = if removal_faults > 0 {
             "a removal record was edited, deleted or does not match the stored roots"
         } else if label_faults > 0 {
             "a trust label line was edited or deleted after a stored root covered it"
+        } else if review_faults > 0 {
+            "a lesson review decision was edited or deleted after a stored root covered it"
         } else if signature_faults > 0 {
             "a stored root's signature is missing or does not verify; it may have been edited"
         } else if root_faults > 0 {
@@ -1347,14 +1359,23 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
         )?;
     } else {
         for fault in &report.root_faults {
+            let (file, lines) = match fault.reason {
+                RootMismatch::ReviewShorter | RootMismatch::ReviewChanged => {
+                    ("review_lines", fault.stored.review_lines)
+                }
+                _ => ("labels_lines", fault.stored.labels_lines),
+            };
             writeln!(
                 out,
-                "trust: {} roots_line={} at={} labels_lines={}",
+                "trust: {} roots_line={} at={} {file}={}",
                 fault.reason.as_str(),
                 fault.line,
                 fault.stored.at,
-                fault.stored.labels_lines.unwrap_or(0)
+                lines.unwrap_or(0)
             )?;
+        }
+        for line in &report.review.corrupt_lines {
+            writeln!(out, "trust: corrupt_review review_line={line}")?;
         }
         for line in &report.labels.corrupt_lines {
             writeln!(out, "trust: corrupt_label labels_line={line}")?;
@@ -1378,8 +1399,17 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
                 "trust: counter_rollback client={client} labels_line={line}"
             )?;
         }
-        let warning = if !report.root_faults.is_empty() {
+        let warning = if report.root_faults.iter().any(|f| {
+            matches!(
+                f.reason,
+                RootMismatch::ReviewShorter | RootMismatch::ReviewChanged
+            )
+        }) {
+            "a review decision was edited or deleted after a stored root covered it"
+        } else if !report.root_faults.is_empty() {
             "a label line was edited or deleted after a stored root covered it"
+        } else if !report.review.corrupt_lines.is_empty() {
+            "a line of review.jsonl does not parse"
         } else if !report.labels.corrupt_lines.is_empty() {
             "a label line does not parse or its rank does not match its label"
         } else if !report.unlabelled.is_empty() {
@@ -1435,6 +1465,50 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
             out,
             "trust: single_observer (+{} more)",
             single.len() - TRUST_IDS_SHOWN
+        )?;
+    }
+    // DMD-129: the opt-in lesson review. Report only, never a fault.
+    let trust_config = dreamd_core::config::load_config(agent_root.project_root())
+        .map(|c| c.trust)
+        .unwrap_or_default();
+    let review = &report.review;
+    writeln!(
+        out,
+        "trust: review={} review_min={} held={} released={} rejected={} withdrawn={}",
+        if trust_config.review_on() {
+            "on"
+        } else {
+            "off"
+        },
+        trust_config.review_min.0.as_str(),
+        review.open.len(),
+        review.count("released"),
+        review.count("rejected"),
+        review.count("withdrawn"),
+    )?;
+    match &review.last_cycle {
+        Some(c) => writeln!(
+            out,
+            "trust: review last_cycle promoted={} held={} at={}",
+            c.promoted, c.held, c.at
+        )?,
+        None => writeln!(out, "trust: review last_cycle=none")?,
+    }
+    for held in review.open.values().take(TRUST_IDS_SHOWN) {
+        writeln!(
+            out,
+            "trust: held lesson={} label={} review_min={} since={}",
+            held.lesson_id,
+            held.label.as_str(),
+            held.review_min.as_str(),
+            held.at
+        )?;
+    }
+    if review.open.len() > TRUST_IDS_SHOWN {
+        writeln!(
+            out,
+            "trust: held (+{} more)",
+            review.open.len() - TRUST_IDS_SHOWN
         )?;
     }
     Ok(faults == 0)

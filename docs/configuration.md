@@ -57,6 +57,11 @@ This is the exact template written by `dreamd init` (`CONFIG_TEMPLATE`):
 # model = "claude-haiku-4-5"    # model id
 # endpoint = ""                 # base URL override; empty uses the provider default
 # cost_cap_usd = 0.10           # hard per-cycle spend cap, enforced before the model call
+
+# --- Opt-in review of lessons (DMD-129); off by default ---
+# [trust]
+# review = "off"                # "off" | "on"; on holds a lesson below review_min for review
+# review_min = "legacy"         # lowest trust label promoted while the review is on
 ```
 
 A fully commented project config parses successfully and yields built-in defaults.
@@ -75,6 +80,28 @@ A fully commented project config parses successfully and yields built-in default
 | `model` | string | `"claude-haiku-4-5"` | user, project | LLM model id used to compose `LESSONS.md` bodies. Read by the dream cycle (AILAB-204) |
 | `endpoint` | string | `""` | user, project | Base URL override for the LLM provider. Empty (default) uses the provider's own endpoint. The key sent is still the vendor's own. Read by the dream cycle (AILAB-204) |
 | `cost_cap_usd` | float | `0.10` | user, project | Per-cycle USD spend cap, summed over every lesson the cycle composes, **enforced** by the dream cycle (AILAB-196). The composition prompt is priced before the model call; over the cap the call is skipped and the deterministic exemplar body is written instead. The estimate is approximate — see [llm-cost-accuracy.md](./llm-cost-accuracy.md) |
+
+| `trust.review` | string | `"off"` | project (user works too) | `"off"` or `"on"`. With `"on"`, a dream cycle holds a lesson whose trust label is below `trust.review_min` for review in `.agent/held/` instead of promoting it into `LESSONS.md`. See [`trust`](#trust). Not yet released (DMD-129) |
+| `trust.review_min` | string | `"legacy"` | project (user works too) | The lowest trust label a lesson needs to be promoted while the review is on: `unknown`, `legacy`, `local_unverified`, `registered_client` or `daemon`. Any other name is a config error. Not yet released (DMD-129) |
+
+### `trust`
+
+**Not yet released (DMD-129).** The `[trust]` table switches on the opt-in review of lessons for one project. Set it in the project's `.agent/.dreamd/config.toml`; a user-level file works too, but then it applies to every project.
+
+```toml
+[trust]
+review = "on"
+review_min = "legacy"
+```
+
+- Off by default. With `review = "off"` (or no `[trust]` table), every lesson is promoted as before, and nothing is held or recorded.
+- With `review = "on"`, each lesson a dream cycle writes is checked against `review_min` using its trust label (the lowest label among the events it came from; see [docs/provenance.md](provenance.md#trust-labels-at-recall)). At or above it, the lesson is promoted as today. Below it, the lesson is **held for review**: written to `.agent/held/<lesson id>.md`, not to `LESSONS.md`, and the decision is recorded in `.agent/.dreamd/provenance/review.jsonl`. A rising label never releases a held lesson by itself. See [Lesson review](provenance.md#lesson-review).
+- The default threshold `legacy` holds only `unknown` lessons, so switching the review on in a store written before labels does not hold every lesson. Raise it to `local_unverified` or `registered_client` once your harnesses register clients.
+- An unknown label name is a config error that names the bad value and lists the valid ones; `dreamd dream`, `dreamd watch` and `dreamd doctor` report it.
+- Labels and the review never refuse a write. A label says which channel a memory came through, not that it is true.
+- `dreamd review list` shows the lessons held now, and `dreamd doctor --trust` counts them. Releasing and rejecting a held lesson are not built yet.
+
+This is the first consumer of the one-gate design planned for 2.0 (DMD-36); once that gate exists, the hold routes through it.
 
 ### `redaction`
 

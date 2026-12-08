@@ -263,6 +263,19 @@ impl AgentRoot {
             .join(crate::provenance::REMOVALS_FILE_NAME)
     }
 
+    /// `<project>/.agent/.dreamd/provenance/review.jsonl`: append-only
+    /// decisions of the opt-in lesson review (DMD-129).
+    pub fn provenance_review(&self) -> PathBuf {
+        self.provenance_dir().join(crate::review::REVIEW_FILE_NAME)
+    }
+
+    /// `<project>/.agent/held/`: lessons held for review (DMD-129), one
+    /// Markdown file each. Not under `.dreamd/`, so git tracks it and a
+    /// review can happen in a pull request.
+    pub fn held_dir(&self) -> PathBuf {
+        self.agent_dir().join("held")
+    }
+
     /// `<project>/.agent/.dreamd/snapshots/<date>.jsonl`
     /// `date` is caller-supplied as `"YYYY-MM-DD"` — no wall-clock calls here.
     pub fn snapshot_file(&self, date: &str) -> PathBuf {

@@ -163,7 +163,7 @@ fn a_dream_cycle_stores_the_root_and_doctor_agrees() {
     let roots = std::fs::read_to_string(roots_path(&env)).expect("the cycle stores a root");
     assert_eq!(roots.lines().count(), 1, "one stored root: {roots}");
     let stored: serde_json::Value = serde_json::from_str(roots.trim_end()).expect("JSON");
-    assert_eq!(stored["schema_version"], "provenance-root/1.2");
+    assert_eq!(stored["schema_version"], "provenance-root/1.3");
     // DMD-38: signed by the key the cycle created in the test's home.
     let key: serde_json::Value = serde_json::from_slice(
         &std::fs::read(env.home.path().join(".agent/provenance_key.json")).expect("key"),
@@ -529,4 +529,119 @@ fn doctor_trust_reports_lessons_resting_on_one_observer() {
         "{out}"
     );
     assert!(!out.contains("fault"), "{out}");
+}
+
+#[test]
+fn the_review_holds_an_unknown_lesson_and_doctor_and_review_list_count_it() {
+    // DMD-129. The log was imported by hand, so its events read `unknown`
+    // until `dreamd labels migrate`. With the review on and the default
+    // threshold `legacy`, the cycle holds the lesson for review.
+    let env = Env::new();
+    std::fs::write(
+        env.project().join("Cargo.toml"),
+        "[package]\nname = \"review\"\nversion = \"0.0.0\"\n",
+    )
+    .expect("project marker");
+    env.ok(&["init", "--quiet"]);
+    let out = env.ok(&["review", "list"]);
+    assert!(
+        out.starts_with("review: off review_min=legacy held=0\n"),
+        "{out}"
+    );
+
+    let config = env.agent().join(".dreamd/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[trust]\nreview = \"on\"\n");
+    std::fs::write(&config, text).unwrap();
+    let log = [
+        line(
+            "evt_01ARZ3NDEKTSV4RRFFQ69G5FA0",
+            1.0,
+            "rust::clippy",
+            6.0,
+            "clippy A: deny warnings in CI",
+        ),
+        line(
+            "evt_01ARZ3NDEKTSV4RRFFQ69G5FA1",
+            2.0,
+            "rust::clippy",
+            6.0,
+            "clippy B: fix needless_borrow before merging",
+        ),
+        line(
+            "evt_01ARZ3NDEKTSV4RRFFQ69G5FA2",
+            3.0,
+            "rust::clippy",
+            6.0,
+            "clippy C: run clippy with all targets",
+        ),
+    ]
+    .concat();
+    std::fs::write(env.agent().join("episodic/AGENT_LEARNINGS.jsonl"), log).expect("write the log");
+    env.ok(&["dream", "--no-llm", "--no-commit"]);
+
+    assert!(!env.agent().join("semantic/LESSONS.md").exists());
+    let held = env
+        .agent()
+        .join("held/lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0.md");
+    assert!(held.exists());
+
+    let out = env.ok(&["review", "list"]);
+    assert!(
+        out.starts_with("review: on review_min=legacy held=1\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "held lesson=lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0 label=unknown held_at=unknown \
+             review_min=legacy"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("file=.agent/held/lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0.md\n"),
+        "{out}"
+    );
+
+    // doctor --trust: the unlabelled events are the only faults; the hold
+    // is reported, never a fault.
+    env.ok(&["labels", "migrate"]);
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(
+            "trust: review=on review_min=legacy held=1 released=0 rejected=0 withdrawn=0\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("trust: review last_cycle promoted=0 held=1 at="),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "trust: held lesson=lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0 label=unknown review_min=legacy"
+        ),
+        "{out}"
+    );
+
+    // The next cycle sees the lesson at `legacy` now: it stays held.
+    env.ok(&["dream", "--no-llm", "--no-commit"]);
+    let (_, out) = doctor_trust(&env);
+    assert!(out.contains("held=1 released=0"), "{out}");
+    assert!(
+        out.contains("trust: held lesson=lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0 label=legacy"),
+        "{out}"
+    );
+    assert!(!env.agent().join("semantic/LESSONS.md").exists());
+
+    // A covered review line edited by hand is a fault.
+    let review = env.agent().join(".dreamd/provenance/review.jsonl");
+    let text = std::fs::read_to_string(&review).unwrap();
+    std::fs::write(&review, text.replacen("\"held\"", "\"gone\"", 1)).unwrap();
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("trust: review_changed roots_line="), "{out}");
+    let (_, out) = doctor_provenance(&env);
+    assert!(out.contains("reason=review_changed"), "{out}");
 }

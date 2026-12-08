@@ -331,6 +331,14 @@ pub enum Command {
     /// it came through, never what the caller claims. A label says which
     /// channel a memory came through, not that it is true.
     Labels(LabelsArgs),
+    /// The opt-in lesson review (DMD-129): `dreamd review list`.
+    ///
+    /// With `trust.review = "on"` in the project's config, a dream cycle
+    /// holds a lesson whose trust label is below `trust.review_min` for
+    /// review, in `.agent/held/`, instead of writing it to LESSONS.md. Off by
+    /// default. `list` prints the lessons held now. A label says which
+    /// channel a memory came through, not that it is true.
+    Review(ReviewArgs),
     /// Registered clients (DMD-253): `dreamd client register|revoke|list`.
     ///
     /// A registered client signs each append with its own key, so a memory
@@ -663,6 +671,20 @@ pub enum HoldoutCommand {
     },
     /// Print the pilot's dates, its seed commitment and how many clusters each arm holds.
     Status,
+}
+
+/// Args for `dreamd review` (DMD-129).
+#[derive(Args)]
+pub struct ReviewArgs {
+    #[command(subcommand)]
+    pub command: ReviewCommand,
+}
+
+/// `dreamd review` verbs.
+#[derive(Subcommand)]
+pub enum ReviewCommand {
+    /// Print the lessons held for review now, with the label each was held at and the threshold.
+    List,
 }
 
 /// Args for `dreamd salience-drift` (BZR-195).
@@ -1684,6 +1706,24 @@ fn run_holdout(args: HoldoutArgs) -> ExitCode {
     }
 }
 
+fn run_review(args: ReviewArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = std::io::stdout();
+    let result = match args.command {
+        ReviewCommand::List => commands::review::list(&cwd, &mut out),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("dreamd: error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_proof(args: ProofArgs) -> ExitCode {
     let cwd = match current_dir_or_exit() {
         Ok(p) => p,
@@ -2484,6 +2524,7 @@ pub fn run() -> ExitCode {
         Command::Migrate(args) => run_migrate(args),
         Command::Proof(args) => run_proof(args),
         Command::Labels(args) => run_labels(args),
+        Command::Review(args) => run_review(args),
         Command::Client(args) => run_client(args),
         Command::Recall(args) => run_recall(args),
         Command::Score(args) => run_score(args),

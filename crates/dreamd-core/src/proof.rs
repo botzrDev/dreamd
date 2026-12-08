@@ -433,6 +433,9 @@ mod tests {
             labels_lines: Some(0),
             labels_bytes: Some(0),
             labels_sha256: Some(sha256_hex(b"")),
+            review_lines: Some(0),
+            review_bytes: Some(0),
+            review_sha256: Some(sha256_hex(b"")),
             signature: None,
         };
         if let Some(key) = key {
