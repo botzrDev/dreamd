@@ -93,6 +93,8 @@ pub enum CycleKind {
     Forget,
     /// `dreamd undo-cycle` (DMD-159).
     Undo,
+    /// `dreamd review release` and `reject` (DMD-129).
+    Review,
 }
 
 impl CycleKind {
@@ -101,6 +103,7 @@ impl CycleKind {
             Self::Dream => "dream",
             Self::Forget => "forget",
             Self::Undo => "undo",
+            Self::Review => "review",
         }
     }
 }

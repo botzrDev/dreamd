@@ -685,6 +685,22 @@ pub struct ReviewArgs {
 pub enum ReviewCommand {
     /// Print the lessons held for review now, with the label each was held at and the threshold.
     List,
+    /// Promote a held lesson, with an endorsement signed by the provenance key for its exact body.
+    Release {
+        /// The held lesson's id (`lsn_...`), as `dreamd review list` prints it.
+        id: String,
+        /// Why it is released. Recorded in provenance/review.jsonl.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Reject a held lesson. Final for its exact body: later cycles do not promote or hold it again.
+    Reject {
+        /// The held lesson's id (`lsn_...`), as `dreamd review list` prints it.
+        id: String,
+        /// Why it is rejected. Recorded in provenance/review.jsonl.
+        #[arg(long)]
+        reason: String,
+    },
 }
 
 /// Args for `dreamd salience-drift` (BZR-195).
@@ -1711,9 +1727,38 @@ fn run_review(args: ReviewArgs) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let mut out = std::io::stdout();
+    #[cfg(unix)]
+    let socket = dreamd_core::client::resolve_daemon_socket();
+    #[cfg(not(unix))]
+    let socket: Option<PathBuf> =
+        home_dir().map(|h| dreamd_core::layout::DaemonHome::new(h.join(".agent")).server_json());
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    // Unlocked handles, as `run_undo_cycle`: the index refresh logs to stderr.
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
     let result = match args.command {
         ReviewCommand::List => commands::review::list(&cwd, &mut out),
+        ReviewCommand::Release { id, reason } => commands::review::release(
+            &cwd,
+            socket.as_deref(),
+            &id,
+            &reason,
+            now_sec,
+            &mut out,
+            &mut err,
+        ),
+        ReviewCommand::Reject { id, reason } => commands::review::reject(
+            &cwd,
+            socket.as_deref(),
+            &id,
+            &reason,
+            now_sec,
+            &mut out,
+            &mut err,
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

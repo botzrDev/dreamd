@@ -23,9 +23,19 @@
 //! | Held | Next cycle, same body, a different label | Stays held; `label_changed` |
 //! | Held | Next cycle, a new body | Stays held: `superseded`, then `held` for the new body |
 //! | Held | A source is forgotten | `withdrawn`; the held file is removed |
+//! | Held | A person releases it ([`release`]) | Promoted, with a signed endorsement for that body |
+//! | Held | A person rejects it ([`reject`]) | Rejected, final for that body |
+//! | Candidate | Same lesson and body as a valid endorsement | Promoted, whatever its label |
+//! | Candidate | Same lesson and body as a rejection | Not promoted and not held again |
 //!
 //! A rising label never releases a held lesson by itself, and neither does a
-//! new body: only a person does (`dreamd review release`, a later ticket).
+//! new body: only a person does, with `dreamd review release`. The
+//! endorsement is the `released` line itself, signed with the provenance key
+//! (DMD-38). It records a person's decision for that exact body and does
+//! not change the lesson's label. Any edit to the body gives a new body hash,
+//! which the endorsement does not cover, so the next cycle holds it again.
+//! A `released` line whose signature does not verify endorses nothing; doctor
+//! counts it as `unsigned_release`.
 //!
 //! Held lessons live in `.agent/held/<lesson id>.md`, one file each, in the
 //! `LESSONS.md` section format, outside `.dreamd/` so git tracks them and a
@@ -45,7 +55,7 @@
 //! "lesson kept" when `LESSONS.md` was edited outside a cycle. The review's
 //! types are [`Held`] and [`ReviewLine`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 
@@ -84,6 +94,12 @@ pub enum Decision {
     Withdrawn,
     /// One dream cycle's summary: how many candidates it promoted and held.
     Cycle,
+    /// A person released the held lesson (`dreamd review release`). The
+    /// line is signed: it is the endorsement for that body.
+    Released,
+    /// A person rejected the held lesson (`dreamd review reject`). Final for
+    /// that body.
+    Rejected,
 }
 
 impl Decision {
@@ -96,6 +112,8 @@ impl Decision {
             Self::Superseded => "superseded",
             Self::Withdrawn => "withdrawn",
             Self::Cycle => "cycle",
+            Self::Released => "released",
+            Self::Rejected => "rejected",
         }
     }
 }
@@ -140,6 +158,14 @@ pub struct ReviewLine {
     /// `cycle`: candidates held (new holds and holds that stayed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<u64>,
+    /// `released` and `rejected`: why, in the person's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `released` (required) and `rejected` (when the key loaded): the
+    /// provenance key's signature over the line without this key. Always
+    /// the last key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<crate::signing::Signature>,
 }
 
 impl ReviewLine {
@@ -239,6 +265,13 @@ pub struct ReviewState {
     pub open: BTreeMap<String, Held>,
     /// The last `promoted` line per lesson: (body, label).
     promoted: BTreeMap<String, (String, Label)>,
+    /// (lesson id, body) of every `released` line whose signature verifies.
+    pub endorsed: BTreeSet<(String, String)>,
+    /// (lesson id, body) of every `rejected` line.
+    pub rejected: BTreeSet<(String, String)>,
+    /// 1-based numbers of `released` lines with no signature, or one that
+    /// does not verify. Such a line ends the hold but endorses nothing.
+    pub unsigned_releases: Vec<u64>,
     /// Lines per decision name, every name seen.
     pub counts: BTreeMap<String, u64>,
     pub last_cycle: Option<CycleSummary>,
@@ -261,7 +294,23 @@ impl ReviewState {
             }
             state.lines += 1;
             match serde_json::from_slice::<ReviewLine>(raw) {
-                Ok(line) if line.schema_version.starts_with("review/1.") => state.apply(&line),
+                Ok(line) if line.schema_version.starts_with("review/1.") => {
+                    if line.decision == Decision::Released.as_str() {
+                        let valid = matches!(
+                            crate::signing::check_object(raw),
+                            crate::signing::Check::Valid { .. }
+                        );
+                        if valid {
+                            state.endorsed.insert((
+                                line.lesson_id.clone().unwrap_or_default(),
+                                line.body_sha256.clone().unwrap_or_default(),
+                            ));
+                        } else {
+                            state.unsigned_releases.push(idx as u64 + 1);
+                        }
+                    }
+                    state.apply(&line);
+                }
                 _ => state.corrupt_lines.push(idx as u64 + 1),
             }
         }
@@ -297,6 +346,12 @@ impl ReviewState {
             "promoted" => {
                 self.promoted.insert(id, (body, line.label()));
             }
+            "rejected" => {
+                if self.open.get(&id).is_some_and(|h| h.body_sha256 == body) {
+                    self.open.remove(&id);
+                }
+                self.rejected.insert((id, body));
+            }
             "cycle" => {
                 self.last_cycle = Some(CycleSummary {
                     at: line.at.clone(),
@@ -306,8 +361,7 @@ impl ReviewState {
                 });
             }
             // Every other decision on a lesson ends its hold for that body:
-            // superseded and withdrawn here; released and rejected once
-            // `dreamd review release` and `reject` ship.
+            // superseded, withdrawn and released.
             _ => {
                 if self.open.get(&id).is_some_and(|h| h.body_sha256 == body) {
                     self.open.remove(&id);
@@ -351,6 +405,8 @@ pub struct Routing {
     pub lines: Vec<ReviewLine>,
     pub promoted: u64,
     pub held: u64,
+    /// Candidates left out because a person rejected that body.
+    pub rejected: u64,
 }
 
 /// Decide each candidate (see the module's state table). Pure.
@@ -391,7 +447,19 @@ pub fn route(
                 out.write.push((c.lesson_id.clone(), c.section.clone()));
                 out.held += 1;
             }
-            None if c.label >= min => {
+            None if state
+                .rejected
+                .contains(&(c.lesson_id.clone(), c.body_sha256.clone())) =>
+            {
+                // Rejected is final for that body: not promoted, not held
+                // again, and no new line.
+                out.rejected += 1;
+            }
+            None if c.label >= min
+                || state
+                    .endorsed
+                    .contains(&(c.lesson_id.clone(), c.body_sha256.clone())) =>
+            {
                 let seen = state.promoted.get(&c.lesson_id);
                 if seen != Some(&(c.body_sha256.clone(), c.label)) {
                     out.lines.push(line(Decision::Promoted, c));
@@ -507,7 +575,7 @@ pub(crate) fn stage_review(
     if !routing.lines.is_empty() {
         stage.put(&review_path, &appended(prior, &routing.lines)?)?;
     }
-    if routing.held == 0 {
+    if routing.held == 0 && routing.rejected == 0 {
         return Ok(());
     }
     plan.lessons = if !routing.served.sections.is_empty() {
@@ -580,6 +648,292 @@ pub(crate) fn stage_withdraw(stage: &mut Stage, id: &str, now_sec: i64) -> io::R
         stage.put(&review_path, &appended(prior, &lines)?)?;
     }
     Ok(withdrawn)
+}
+
+/// Why [`release`] or [`reject`] wrote nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum ReviewError {
+    /// No open hold has this lesson id.
+    #[error("no lesson held for review has id {0}; `dreamd review list` shows the held lessons")]
+    NotHeld(String),
+    /// `--reason` was empty.
+    #[error("a reason is required")]
+    NoReason,
+    /// The held file is gone.
+    #[error("held file {0} is missing; restore it with git, or wait for the next dream cycle")]
+    HeldFileMissing(PathBuf),
+    /// The held file's body is not the body that was held. A decision
+    /// covers only the exact body that was held.
+    #[error(
+        "held file {path} was edited since it was held (body sha256 {found}, held {held}); \
+         a decision covers only the body that was held. Restore the file with git, or wait \
+         for the next dream cycle to hold the new body"
+    )]
+    HeldFileChanged {
+        path: PathBuf,
+        held: String,
+        found: String,
+    },
+    /// `semantic/LESSONS.md` does not parse, so the release cannot add to it.
+    #[error("semantic/LESSONS.md does not parse ({0}); nothing written")]
+    Lessons(io::Error),
+    /// A dream cycle or forget is in progress.
+    #[error("a dream cycle or forget is in progress; try again when it finishes")]
+    InProgress,
+    #[error(transparent)]
+    Wal(#[from] crate::wal::WalError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// What [`release`] or [`reject`] recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decided {
+    pub lesson_id: String,
+    pub body_sha256: String,
+    pub cluster_key: String,
+    /// The lesson's label now. A decision never changes it.
+    pub label: Label,
+    /// The key id of the signature on the line, when it is signed.
+    pub key_id: Option<String>,
+}
+
+/// `lsn_<id>`, whether or not `id` already has the prefix.
+#[must_use]
+pub fn normalize_lesson_id(id: &str) -> String {
+    if id.starts_with("lsn_") {
+        id.to_owned()
+    } else {
+        format!("lsn_{id}")
+    }
+}
+
+/// The open hold `id` names and its held file, checked against the body
+/// that was held.
+fn open_hold(
+    stage: &Stage,
+    state: &ReviewState,
+    id: &str,
+) -> Result<(Held, LessonsFile), ReviewError> {
+    let root = stage.agent_root();
+    let held = state
+        .open
+        .get(id)
+        .cloned()
+        .ok_or_else(|| ReviewError::NotHeld(id.to_owned()))?;
+    let path = held_path(root, id);
+    let bytes = stage
+        .read(&path)?
+        .ok_or_else(|| ReviewError::HeldFileMissing(path.clone()))?;
+    let section = String::from_utf8(bytes)
+        .ok()
+        .and_then(|t| lessons::parse_lessons_file(&t).ok());
+    let found = section.as_ref().map(body_sha256).unwrap_or_default();
+    match section {
+        Some(section) if found == held.body_sha256 => Ok((held, section)),
+        _ => Err(ReviewError::HeldFileChanged {
+            path,
+            held: held.body_sha256,
+            found: if found.is_empty() {
+                "unreadable".to_owned()
+            } else {
+                found
+            },
+        }),
+    }
+}
+
+/// The lesson's label now: the DMD-251 join over the inputs of the latest
+/// cycle that wrote it.
+fn label_now(root: &AgentRoot, id: &str, now_sec: i64) -> Label {
+    let ledger = provenance::read_or_empty(&root.provenance_ledger()).unwrap_or_default();
+    let sources = provenance::lesson_sources(&ledger)
+        .latest_inputs
+        .remove(id)
+        .unwrap_or_default();
+    match crate::trust::TrustIndex::load(root, now_sec) {
+        Ok(index) => index.trust_of_candidate(id, &sources).label(),
+        Err(_) => Label::Unknown,
+    }
+}
+
+/// One decision line, signed when `key` is given.
+fn decision_line(
+    decision: Decision,
+    held: &Held,
+    label: Label,
+    min: Label,
+    reason: &str,
+    at: &str,
+    key: Option<&crate::signing::ProvenanceKey>,
+) -> io::Result<Vec<u8>> {
+    let mut line = ReviewLine::new(decision, at)
+        .lesson(&held.lesson_id, &held.body_sha256, &held.cluster_key)
+        .labelled(label, min);
+    line.reason = Some(reason.to_owned());
+    let mut bytes = serde_json::to_vec(&line).map_err(io::Error::other)?;
+    if let Some(key) = key {
+        bytes = crate::signing::sign_object(key, &bytes);
+    }
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// `prior` (complete lines only) with `line` appended.
+fn appended_raw(mut prior: Vec<u8>, line: &[u8]) -> Vec<u8> {
+    if !prior.is_empty() && !prior.ends_with(b"\n") {
+        let keep = prior.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        prior.truncate(keep);
+    }
+    prior.extend_from_slice(line);
+    prior
+}
+
+/// Release held lesson `id` (`dreamd review release`): in one stage, add its
+/// section to `semantic/LESSONS.md` (replacing a section for the same lesson
+/// or cluster), remove its held file, append a lesson history `started`
+/// line, and append a `released` line signed with `key`. The signed line is
+/// the endorsement for that exact body: later cycles promote the same body
+/// whatever its label, and hold any other body again. The label is not
+/// changed.
+///
+/// The caller holds the project writer lock (`ledger` is its appender), has
+/// checked that no daemon is live, and refreshes the index and the git
+/// baseline after. Works whether or not the review is on now.
+pub fn release(
+    root: &AgentRoot,
+    ledger: &provenance::Ledger,
+    key: &crate::signing::ProvenanceKey,
+    id: &str,
+    reason: &str,
+    now_sec: i64,
+) -> Result<Decided, ReviewError> {
+    decide(
+        root,
+        ledger,
+        Some(key),
+        Decision::Released,
+        id,
+        reason,
+        now_sec,
+    )
+}
+
+/// Reject held lesson `id` (`dreamd review reject`): in one stage, remove
+/// its held file and append a `rejected` line, signed when `key` is given.
+/// Final for that body: later cycles neither promote nor hold it again. A
+/// new body for the lesson is a new candidate. Leaves `LESSONS.md` as it is.
+pub fn reject(
+    root: &AgentRoot,
+    ledger: &provenance::Ledger,
+    key: Option<&crate::signing::ProvenanceKey>,
+    id: &str,
+    reason: &str,
+    now_sec: i64,
+) -> Result<Decided, ReviewError> {
+    decide(root, ledger, key, Decision::Rejected, id, reason, now_sec)
+}
+
+fn decide(
+    root: &AgentRoot,
+    ledger: &provenance::Ledger,
+    key: Option<&crate::signing::ProvenanceKey>,
+    decision: Decision,
+    id: &str,
+    reason: &str,
+    now_sec: i64,
+) -> Result<Decided, ReviewError> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(ReviewError::NoReason);
+    }
+    let id = normalize_lesson_id(id);
+    // Checked before any stage opens, so a missing hold writes nothing.
+    let state = read_state(root)?;
+    if !state.open.contains_key(&id) {
+        return Err(ReviewError::NotHeld(id));
+    }
+    if crate::wal::read_last_cycle_status(root)? == "in_progress" {
+        return Err(ReviewError::InProgress);
+    }
+    let min = trust_config(root).review_min.0;
+    let label = label_now(root, &id, now_sec);
+    let at = labels::rfc3339(now_sec);
+    crate::wal::stage_and_commit(
+        root,
+        crate::wal::CycleKind::Review,
+        now_sec,
+        ledger,
+        |stage| -> Result<Decided, ReviewError> {
+            let review_path = root.provenance_review();
+            let prior = stage.read(&review_path)?.unwrap_or_default();
+            let state = ReviewState::from_bytes(&prior);
+            let (held, section) = open_hold(stage, &state, &id)?;
+
+            if decision == Decision::Released {
+                let lessons_md = root.lessons_md();
+                let mut doc = match stage.read(&lessons_md)? {
+                    Some(bytes) => {
+                        let text = String::from_utf8(bytes).map_err(|e| {
+                            ReviewError::Lessons(io::Error::new(io::ErrorKind::InvalidData, e))
+                        })?;
+                        lessons::parse_lessons_doc(&text).map_err(ReviewError::Lessons)?
+                    }
+                    None => LessonsDoc::default(),
+                };
+                let prior_keys: BTreeSet<String> =
+                    doc.sections.iter().map(|s| s.cluster_key.clone()).collect();
+                let at_index = doc.sections.iter().position(|s| {
+                    s.cluster_key == section.cluster_key || lesson_id(s).as_deref() == Some(&*id)
+                });
+                doc.sections.retain(|s| {
+                    s.cluster_key != section.cluster_key && lesson_id(s).as_deref() != Some(&*id)
+                });
+                let place = at_index
+                    .unwrap_or(doc.sections.len())
+                    .min(doc.sections.len());
+                doc.sections.insert(place, section.clone());
+                stage.put(&lessons_md, lessons::render_lessons_doc(&doc).as_bytes())?;
+
+                let next_keys: BTreeSet<String> =
+                    doc.sections.iter().map(|s| s.cluster_key.clone()).collect();
+                let when = chrono::DateTime::from_timestamp(now_sec, 0)
+                    .unwrap_or(chrono::DateTime::UNIX_EPOCH);
+                let history = crate::report::history_lines(
+                    &prior_keys,
+                    &next_keys,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    when,
+                );
+                if !history.is_empty() {
+                    let path = crate::report::history_path(root);
+                    let mut bytes = stage.read(&path)?.unwrap_or_default();
+                    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                        bytes.push(b'\n');
+                    }
+                    for line in &history {
+                        bytes.extend_from_slice(
+                            &serde_json::to_vec(line).map_err(io::Error::other)?,
+                        );
+                        bytes.push(b'\n');
+                    }
+                    stage.put(&path, &bytes)?;
+                }
+            }
+
+            stage.unlink(&held_path(root, &id))?;
+            let line = decision_line(decision, &held, label, min, reason, &at, key)?;
+            stage.put(&review_path, &appended_raw(prior, &line))?;
+            Ok(Decided {
+                lesson_id: held.lesson_id.clone(),
+                body_sha256: held.body_sha256.clone(),
+                cluster_key: held.cluster_key.clone(),
+                label,
+                key_id: key.map(|k| crate::signing::key_id(k.public_key_hex())),
+            })
+        },
+    )
 }
 
 #[cfg(test)]

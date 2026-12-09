@@ -1377,6 +1377,9 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
         for line in &report.review.corrupt_lines {
             writeln!(out, "trust: corrupt_review review_line={line}")?;
         }
+        for line in &report.review.unsigned_releases {
+            writeln!(out, "trust: unsigned_release review_line={line}")?;
+        }
         for line in &report.labels.corrupt_lines {
             writeln!(out, "trust: corrupt_label labels_line={line}")?;
         }
@@ -1410,6 +1413,8 @@ fn check_trust(agent_root: &AgentRoot, now_sec: i64, out: &mut impl Write) -> io
             "a label line was edited or deleted after a stored root covered it"
         } else if !report.review.corrupt_lines.is_empty() {
             "a line of review.jsonl does not parse"
+        } else if !report.review.unsigned_releases.is_empty() {
+            "a release in review.jsonl has no valid signature, so it endorses nothing"
         } else if !report.labels.corrupt_lines.is_empty() {
             "a label line does not parse or its rank does not match its label"
         } else if !report.unlabelled.is_empty() {

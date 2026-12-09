@@ -34,7 +34,9 @@ per-client HMAC, and a valid, fresh one reads `registered_client` (DMD-253). Eac
 object also lists its `observers`, `depth` and `relayed` (DMD-254), and `doctor --trust`
 reports lessons resting on one observer; report only. An opt-in review (`trust.review = "on"`,
 off by default, DMD-129, `review.rs`) holds a lesson below `trust.review_min` in `.agent/held/`
-instead of promoting it, and records each decision in `provenance/review.jsonl`; it is the
+instead of promoting it, and records each decision in `provenance/review.jsonl`; only a person
+releases one (`dreamd review release`, a `released` line signed with the provenance key that
+endorses that exact body) or rejects it (`dreamd review reject`). It is the
 only thing that changes what is promoted, and it never refuses a write. No taint or
 tier exists, `source_harness` is caller-asserted and never raises a label, and no write or recall is refused for a label.
 `review.rs`'s `Held` is not `dream_cycle::LessonHold` (DRM-115, "lesson kept" for a hand-edited

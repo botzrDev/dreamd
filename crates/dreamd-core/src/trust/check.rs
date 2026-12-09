@@ -103,6 +103,7 @@ impl TrustCheck {
             + self.edge_cycles.len()
             + usize::try_from(self.counter_rollbacks).unwrap_or(usize::MAX)
             + self.review.corrupt_lines.len()
+            + self.review.unsigned_releases.len()
     }
 }
 
