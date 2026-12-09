@@ -384,6 +384,50 @@ pub fn read_state(root: &AgentRoot) -> io::Result<ReviewState> {
     )?))
 }
 
+/// The `withheld` object on a recall response: how many lessons are held
+/// for review now and so are not served. Held lessons are never indexed, so
+/// the count is every open hold in the project, not only those that match
+/// the query. Field order is the key order on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Withheld {
+    pub count: u64,
+    /// Always [`WITHHELD_REASON`] here. DMD-130's `min_trust` filter reuses
+    /// the shape with its own reason.
+    pub reason: String,
+}
+
+/// `withheld.reason` for lessons held for review.
+pub const WITHHELD_REASON: &str = "held_for_review";
+
+/// The `withheld` object for a recall over `root`'s project: `Some` while
+/// the review is on (count 0 included) or while any lesson is held; `None`
+/// otherwise, so a project that never switched the review on gets the same
+/// recall body as before. Never fails a recall: an unreadable
+/// `review.jsonl` counts 0 with a warning.
+#[must_use]
+pub fn withheld(root: &AgentRoot) -> Option<Withheld> {
+    let on = crate::config::load_config(root.project_root())
+        .map(|c| c.trust.review_on())
+        .unwrap_or(false);
+    if !on && !root.held_dir().is_dir() {
+        return None;
+    }
+    let count = match read_state(root) {
+        Ok(state) => state.open.len() as u64,
+        Err(e) => {
+            tracing::warn!(error = %e, "recall: review.jsonl could not be read; withheld counts 0");
+            0
+        }
+    };
+    if !on && count == 0 {
+        return None;
+    }
+    Some(Withheld {
+        count,
+        reason: WITHHELD_REASON.to_owned(),
+    })
+}
+
 /// One candidate as [`route`] sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {

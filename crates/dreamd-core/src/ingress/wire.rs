@@ -121,6 +121,11 @@ pub struct RecallResponse {
     /// only on `GET /api/v1/recall?explain=1`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<CitationJson>>,
+    /// Lessons left out of this recall because they are held for review
+    /// (DMD-129). Present while the project's review is on, or while any
+    /// lesson is held; absent otherwise, so default recall is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<crate::review::Withheld>,
 }
 
 /// One salience-ranked hit on the wire.

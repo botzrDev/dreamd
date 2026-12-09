@@ -322,6 +322,18 @@ pub fn run(
             .map_err(RecallError::Search)?;
 
     write!(out, "{}", render_report(&results, now_sec, explain))?;
+    // DMD-129: held lessons are never served; say how many, on stderr so the
+    // table stays as it was.
+    if let Some(w) = dreamd_core::review::withheld(&root) {
+        if w.count > 0 {
+            writeln!(
+                err,
+                "dreamd: withheld={} reason={}: lessons held for review are not served; \
+                 `dreamd review list` shows them",
+                w.count, w.reason
+            )?;
+        }
+    }
     Ok(())
 }
 

@@ -4918,3 +4918,49 @@ async fn a_replaced_store_reopens_once_another_writer_lets_go() {
     assert_eq!(log_lines(&canonical_a), before + 1);
     recall_until_found(&router, &canonical_a, "omega95").await;
 }
+
+/// DMD-129: recall carries `withheld: {count, reason}` while the review is
+/// on or a lesson is held, and no `withheld` key otherwise.
+#[tokio::test]
+async fn recall_reports_lessons_withheld_for_review() {
+    let (dir, root_str, router) = real_router_with_dir();
+    let agent_root = AgentRoot::new(dir.path());
+    std::fs::create_dir_all(agent_root.dreamd_dir()).unwrap();
+
+    let (status, json) = recall_of(&router, &root_str, "anything").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json.get("withheld").is_none(),
+        "unchanged by default: {json}"
+    );
+
+    let config = agent_root.dreamd_dir().join("config.toml");
+    std::fs::write(&config, "[trust]\nreview = \"on\"\n").unwrap();
+    let (_, json) = recall_of(&router, &root_str, "anything").await;
+    assert_eq!(
+        json["withheld"],
+        serde_json::json!({"count": 0, "reason": "held_for_review"}),
+        "{json}"
+    );
+
+    // One open hold.
+    let review = agent_root.provenance_review();
+    std::fs::create_dir_all(review.parent().unwrap()).unwrap();
+    std::fs::write(
+        &review,
+        "{\"schema_version\":\"review/1.0\",\"at\":\"2026-12-09T00:00:00Z\",\"decision\":\"held\",\
+         \"lesson_id\":\"lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0\",\"body_sha256\":\"00\",\
+         \"cluster_key\":\"rust::eh\",\"label\":\"unknown\",\"rank\":0}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(agent_root.held_dir()).unwrap();
+    let (_, json) = recall_of(&router, &root_str, "anything").await;
+    assert_eq!(json["withheld"]["count"], 1, "{json}");
+
+    // The review switched off: the held lesson is still not served, so it is
+    // still counted.
+    std::fs::write(&config, "[trust]\nreview = \"off\"\n").unwrap();
+    let (_, json) = recall_of(&router, &root_str, "anything").await;
+    assert_eq!(json["withheld"]["count"], 1, "{json}");
+    assert_eq!(json["withheld"]["reason"], "held_for_review", "{json}");
+}

@@ -802,6 +802,15 @@ fn review_reject_drops_the_held_lesson_for_good_and_release_needs_a_held_id() {
         describe(&out)
     );
 
+    // DMD-129 part 3: recall says how many lessons are held, on stderr.
+    let out = env.run(&["recall", "clippy"]);
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("dreamd: withheld=1 reason=held_for_review"),
+        "{}",
+        describe(&out)
+    );
+
     let out = env.ok(&["review", "reject", HELD_ID, "--reason", "wrong advice"]);
     assert!(
         out.starts_with(&format!("rejected lesson={HELD_ID} body_sha256=")),

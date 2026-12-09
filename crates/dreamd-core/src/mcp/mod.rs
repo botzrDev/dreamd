@@ -1649,7 +1649,34 @@ mod tests {
                 hit["trust"]["relayed"], relayed,
                 "client={client:?}: {parsed}"
             );
+            assert!(parsed.get("withheld").is_none(), "review off: {parsed}");
         }
+
+        // DMD-129: with the review on, search_nodes says how many lessons
+        // are held for review.
+        std::fs::write(
+            root.dreamd_dir().join("config.toml"),
+            "[trust]\nreview = \"on\"\n",
+        )
+        .unwrap();
+        let result = server(None)
+            .search_nodes(Parameters(SearchNodesParams {
+                query: "wombat".to_string(),
+                k: Some(5),
+            }))
+            .await
+            .expect("search_nodes ok");
+        let text = result
+            .content
+            .iter()
+            .find_map(|c| c.as_text().map(|t| t.text.clone()))
+            .expect("text content present");
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        assert_eq!(
+            parsed["withheld"],
+            serde_json::json!({"count": 0, "reason": "held_for_review"}),
+            "{parsed}"
+        );
         runtime.shutdown().await;
     }
 

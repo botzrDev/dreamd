@@ -227,14 +227,16 @@ pub(crate) fn recall_to_json_trusted(
 ) -> tantivy::Result<String> {
     let (_, schema_fields) = crate::index::build_schema();
     let results = crate::recall(reader, &schema_fields, query, k as usize, now_sec)?;
+    // DMD-129: how many lessons are held for review, never served.
+    let withheld = crate::review::withheld(root);
     Ok(match crate::trust::cached(root, now_sec) {
         Ok(index) => {
             let caller = crate::trust::registered_caller(root, caller);
-            RecallIngress::to_json_trusted(results, &index, caller.as_deref())
+            RecallIngress::to_json_full(results, None, Some(&*index), caller.as_deref(), withheld)
         }
         Err(e) => {
             tracing::warn!(error = %e, "recall: trust labels could not be computed");
-            RecallIngress::to_json(results)
+            RecallIngress::to_json_full(results, None, None, None, withheld)
         }
     })
 }

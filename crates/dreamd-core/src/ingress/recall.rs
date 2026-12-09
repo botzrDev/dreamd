@@ -55,7 +55,33 @@ impl RecallIngress {
         RecallResponse {
             results: results.into_iter().map(Self::map_one).collect(),
             citations: None,
+            withheld: None,
         }
+    }
+
+    /// The recall body with every optional part: `citations` when
+    /// `explain_at` is the recall's clock reading, each hit's `trust` from
+    /// `index` as `caller` sees it, and the `withheld` count (DMD-129).
+    pub fn to_json_full(
+        results: Vec<RecallResult>,
+        explain_at: Option<i64>,
+        index: Option<&crate::trust::TrustIndex>,
+        caller: Option<&str>,
+        withheld: Option<crate::review::Withheld>,
+    ) -> String {
+        let citations = explain_at.map(|now_sec| {
+            results
+                .iter()
+                .map(|r| Self::map_citation(r, now_sec))
+                .collect()
+        });
+        let mut resp = Self::map_results(results);
+        if let Some(index) = index {
+            resp = Self::with_trust(resp, index, caller);
+        }
+        resp.citations = citations;
+        resp.withheld = withheld;
+        serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"results":[]}"#.to_string())
     }
 
     /// Serialize recall results to the canonical JSON string (HTTP + MCP local).

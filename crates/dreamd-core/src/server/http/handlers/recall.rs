@@ -57,14 +57,15 @@ fn recall_to_json_excluding(
         .as_ref()
         .and_then(|_| crate::trust::registered_caller(root, client));
     let caller = caller.as_deref();
-    Ok(match (explain, trust) {
-        (true, Some(index)) => {
-            RecallIngress::to_json_with_citations_trusted(results, now_sec, &index, caller)
-        }
-        (true, None) => RecallIngress::to_json_with_citations(results, now_sec),
-        (false, Some(index)) => RecallIngress::to_json_trusted(results, &index, caller),
-        (false, None) => RecallIngress::to_json(results),
-    })
+    // DMD-129: how many lessons are held for review, never served.
+    let withheld = crate::review::withheld(root);
+    Ok(RecallIngress::to_json_full(
+        results,
+        explain.then_some(now_sec),
+        trust.as_deref(),
+        caller,
+        withheld,
+    ))
 }
 
 /// `GET /api/v1/recall` — BM25 × salience search over the project index.
