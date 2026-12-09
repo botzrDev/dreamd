@@ -638,3 +638,28 @@ async fn a_release_writes_nothing_for_an_unknown_id_or_an_edited_held_file() {
     assert_eq!(tree(&root), before);
     assert!(!root.lessons_md().exists());
 }
+
+#[tokio::test]
+async fn withheld_counts_open_holds_only_while_the_review_is_on_or_a_lesson_is_held() {
+    let (_d, root) = store();
+    assert_eq!(withheld(&root), None, "never switched on");
+    config(&root, "[trust]\nreview = \"on\"\n");
+    assert_eq!(
+        withheld(&root),
+        Some(Withheld {
+            count: 0,
+            reason: WITHHELD_REASON.into()
+        })
+    );
+    cycle(&root, NOW_SEC).await;
+    assert_eq!(withheld(&root).map(|w| w.count), Some(1));
+    config(&root, "[trust]\nreview = \"off\"\n");
+    assert_eq!(
+        withheld(&root).map(|w| w.count),
+        Some(1),
+        "still not served"
+    );
+    let lid = held_files(&root)[0].trim_end_matches(".md").to_owned();
+    reject_now(&root, &lid, NOW_SEC + 60).unwrap();
+    assert_eq!(withheld(&root), None, "off and nothing held");
+}
