@@ -645,3 +645,181 @@ fn the_review_holds_an_unknown_lesson_and_doctor_and_review_list_count_it() {
     let (_, out) = doctor_provenance(&env);
     assert!(out.contains("reason=review_changed"), "{out}");
 }
+
+/// A store with the review on and one lesson held for review.
+fn held_env(git: bool) -> Env {
+    let env = Env::new();
+    if git {
+        git2::Repository::init(env.project()).expect("git init");
+    }
+    std::fs::write(
+        env.project().join("Cargo.toml"),
+        "[package]\nname = \"review\"\nversion = \"0.0.0\"\n",
+    )
+    .expect("project marker");
+    env.ok(&["init", "--quiet"]);
+    let config = env.agent().join(".dreamd/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[trust]\nreview = \"on\"\n");
+    std::fs::write(&config, text).unwrap();
+    let log = [
+        line(
+            "evt_01ARZ3NDEKTSV4RRFFQ69G5FA0",
+            1.0,
+            "rust::clippy",
+            6.0,
+            "clippy A: deny warnings in CI",
+        ),
+        line(
+            "evt_01ARZ3NDEKTSV4RRFFQ69G5FA1",
+            2.0,
+            "rust::clippy",
+            6.0,
+            "clippy B: fix needless_borrow",
+        ),
+        line(
+            "evt_01ARZ3NDEKTSV4RRFFQ69G5FA2",
+            3.0,
+            "rust::clippy",
+            6.0,
+            "clippy C: all targets",
+        ),
+    ]
+    .concat();
+    std::fs::write(env.agent().join("episodic/AGENT_LEARNINGS.jsonl"), log).expect("write the log");
+    let args: &[&str] = if git {
+        &["dream", "--no-llm"]
+    } else {
+        &["dream", "--no-llm", "--no-commit"]
+    };
+    env.ok(args);
+    assert!(env
+        .agent()
+        .join("held/lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0.md")
+        .exists());
+    env
+}
+
+const HELD_ID: &str = "lsn_evt_01ARZ3NDEKTSV4RRFFQ69G5FA0";
+
+#[test]
+fn review_release_promotes_the_lesson_signs_it_and_the_next_cycle_keeps_it() {
+    // DMD-129 part 2, in a git repo: the release commits LESSONS.md and
+    // moves the baseline, so the next cycle does not read the release as a
+    // hand edit (DRM-115 "lesson kept").
+    let env = held_env(true);
+    let held = std::fs::read(env.agent().join(format!("held/{HELD_ID}.md"))).unwrap();
+
+    let out = env.run(&["review", "release", HELD_ID]);
+    assert_ne!(out.status.code(), Some(0), "--reason is required");
+
+    let out = env.ok(&[
+        "review",
+        "release",
+        HELD_ID,
+        "--reason",
+        "read it; it is right",
+    ]);
+    assert!(
+        out.starts_with(&format!("released lesson={HELD_ID} body_sha256=")),
+        "{out}"
+    );
+    assert!(out.contains(" label=unknown key="), "{out}");
+    assert!(out.contains("\ncommit: "), "{out}");
+    assert!(!out.contains("commit: none"), "{out}");
+    let lessons = env.agent().join("semantic/LESSONS.md");
+    assert_eq!(std::fs::read(&lessons).unwrap(), held);
+    assert!(!env.agent().join(format!("held/{HELD_ID}.md")).exists());
+
+    // The baseline holds the released bytes.
+    use sha2::Digest;
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(env.agent().join(".dreamd/state.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        state["autobiography_baseline"]["lessons_sha256"].as_str(),
+        Some(format!("{:x}", sha2::Sha256::digest(&held)).as_str()),
+        "{state}"
+    );
+
+    let out = env.ok(&["review", "list"]);
+    assert!(
+        out.starts_with("review: on review_min=legacy held=0\n"),
+        "{out}"
+    );
+
+    // The next cycle promotes the endorsed body and keeps no hand edit.
+    let out = env.run(&["dream", "--no-llm"]);
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+    let all = describe(&out);
+    assert!(!all.contains("lesson kept"), "{all}");
+    assert!(lessons.exists());
+    assert!(!env.agent().join(format!("held/{HELD_ID}.md")).exists());
+
+    env.ok(&["labels", "migrate"]);
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(
+            "trust: review=on review_min=legacy held=0 released=1 rejected=0 withdrawn=0\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("trust: review last_cycle promoted=1 held=0 at="),
+        "{out}"
+    );
+
+    // Stripping the signature from the release is a fault and endorses
+    // nothing. (The stored root catches the edit too.)
+    let review = env.agent().join(".dreamd/provenance/review.jsonl");
+    let text = std::fs::read_to_string(&review).unwrap();
+    let edited: String = text
+        .lines()
+        .map(|l| match l.find(",\"signature\":") {
+            Some(at) if l.contains("\"released\"") => format!("{}}}\n", &l[..at]),
+            _ => format!("{l}\n"),
+        })
+        .collect();
+    std::fs::write(&review, edited).unwrap();
+    let (code, out) = doctor_trust(&env);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("trust: unsigned_release review_line="),
+        "{out}"
+    );
+}
+
+#[test]
+fn review_reject_drops_the_held_lesson_for_good_and_release_needs_a_held_id() {
+    let env = held_env(false);
+    let out = env.run(&["review", "release", "lsn_evt_nope", "--reason", "x"]);
+    assert_eq!(out.status.code(), Some(1), "{}", describe(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("no lesson held for review has id lsn_evt_nope"),
+        "{}",
+        describe(&out)
+    );
+
+    let out = env.ok(&["review", "reject", HELD_ID, "--reason", "wrong advice"]);
+    assert!(
+        out.starts_with(&format!("rejected lesson={HELD_ID} body_sha256=")),
+        "{out}"
+    );
+    assert!(!env.agent().join(format!("held/{HELD_ID}.md")).exists());
+
+    env.ok(&["dream", "--no-llm", "--no-commit"]);
+    assert!(!env.agent().join("semantic/LESSONS.md").exists());
+    assert!(!env.agent().join(format!("held/{HELD_ID}.md")).exists());
+    let out = env.ok(&["review", "list"]);
+    assert!(
+        out.starts_with("review: on review_min=legacy held=0\n"),
+        "{out}"
+    );
+    let (_, out) = doctor_trust(&env);
+    assert!(
+        out.contains("held=0 released=0 rejected=1 withdrawn=0"),
+        "{out}"
+    );
+}

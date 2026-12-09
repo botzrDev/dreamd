@@ -82,6 +82,8 @@ pub enum WriterKind {
     Undo,
     /// `dreamd labels migrate` (DMD-250).
     Labels,
+    /// `dreamd review release` and `reject` (DMD-129).
+    Review,
 }
 
 impl WriterKind {
@@ -99,6 +101,7 @@ impl WriterKind {
             Self::Repair => "repair",
             Self::Undo => "undo",
             Self::Labels => "labels",
+            Self::Review => "review",
         }
     }
 }

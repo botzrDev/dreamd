@@ -393,3 +393,248 @@ async fn with_the_review_on_a_legacy_lesson_is_promoted_and_recorded() {
     assert!(!root.lessons_md().exists(), "retired from LESSONS.md");
     assert_eq!(held_files(&root).len(), 1);
 }
+
+// ---- Release and reject (DMD-129 part 2) ---------------------------------
+
+fn test_key() -> crate::signing::ProvenanceKey {
+    crate::signing::ProvenanceKey::from_seed([7u8; 32])
+}
+
+fn held_of(c: &Candidate) -> Held {
+    Held {
+        lesson_id: c.lesson_id.clone(),
+        body_sha256: c.body_sha256.clone(),
+        cluster_key: c.section.cluster_key.clone(),
+        at: AT.into(),
+        held_label: c.label,
+        label: c.label,
+        review_min: Label::Legacy,
+    }
+}
+
+/// The file after the held lines for `c`, then one decision line.
+fn with_decision(
+    c: &Candidate,
+    decision: Decision,
+    key: Option<&crate::signing::ProvenanceKey>,
+) -> Vec<u8> {
+    let first = route(
+        &ReviewState::default(),
+        std::slice::from_ref(c),
+        Label::Legacy,
+        AT,
+        None,
+    );
+    let prior = appended(Vec::new(), &first.lines).unwrap();
+    let line = decision_line(
+        decision,
+        &held_of(c),
+        c.label,
+        Label::Legacy,
+        "checked by hand",
+        AT,
+        key,
+    )
+    .unwrap();
+    appended_raw(prior, &line)
+}
+
+#[test]
+fn a_release_endorses_that_exact_body_and_a_new_body_is_held_again() {
+    let c = candidate("evt_a", "a", Label::Unknown);
+    let key = test_key();
+    let bytes = with_decision(&c, Decision::Released, Some(&key));
+    let state = ReviewState::from_bytes(&bytes);
+    assert!(state.open.is_empty(), "the release ends the hold");
+    assert!(state.unsigned_releases.is_empty());
+    assert!(state
+        .endorsed
+        .contains(&(c.lesson_id.clone(), c.body_sha256.clone())));
+    assert_eq!(state.count("released"), 1);
+
+    // The released line carries the reason and verifies.
+    let last = bytes.split(|b| *b == b'\n').rev().nth(1).unwrap();
+    assert!(matches!(
+        crate::signing::check_object(last),
+        crate::signing::Check::Valid { .. }
+    ));
+    let line: ReviewLine = serde_json::from_slice(last).unwrap();
+    assert_eq!(line.reason.as_deref(), Some("checked by hand"));
+    assert_eq!(
+        line.label.as_deref(),
+        Some("unknown"),
+        "the label is not changed"
+    );
+
+    // The same body below the threshold is promoted on the next cycle.
+    let next = route(&state, std::slice::from_ref(&c), Label::Legacy, AT, None);
+    assert_eq!(next.promoted, 1);
+    assert_eq!(next.held, 0);
+    assert_eq!(next.served.sections.len(), 1);
+
+    // Any edit to the body voids the endorsement: held again.
+    let edited = candidate("evt_a", "a, edited", Label::Unknown);
+    let next = route(&state, &[edited], Label::Legacy, AT, None);
+    assert_eq!((next.promoted, next.held), (0, 1));
+    assert_eq!(decisions(&next.lines), ["held", "cycle"]);
+}
+
+#[test]
+fn an_unsigned_or_edited_release_endorses_nothing() {
+    let c = candidate("evt_a", "a", Label::Unknown);
+    let unsigned = with_decision(&c, Decision::Released, None);
+    let state = ReviewState::from_bytes(&unsigned);
+    assert!(state.endorsed.is_empty());
+    assert_eq!(state.unsigned_releases, vec![3]);
+    let next = route(&state, std::slice::from_ref(&c), Label::Legacy, AT, None);
+    assert_eq!((next.promoted, next.held), (0, 1), "held again");
+
+    let signed = with_decision(&c, Decision::Released, Some(&test_key()));
+    let text = String::from_utf8(signed)
+        .unwrap()
+        .replace("checked by hand", "checked by me");
+    let state = ReviewState::from_bytes(text.as_bytes());
+    assert!(state.endorsed.is_empty());
+    assert_eq!(state.unsigned_releases, vec![3]);
+}
+
+#[test]
+fn a_rejection_is_final_for_that_body_and_a_new_body_is_a_new_candidate() {
+    let c = candidate("evt_a", "a", Label::Unknown);
+    let state = ReviewState::from_bytes(&with_decision(&c, Decision::Rejected, None));
+    assert!(state.open.is_empty());
+    assert_eq!(state.count("rejected"), 1);
+
+    let next = route(&state, std::slice::from_ref(&c), Label::Legacy, AT, None);
+    assert_eq!((next.promoted, next.held, next.rejected), (0, 0, 1));
+    assert!(next.served.sections.is_empty());
+    assert!(next.write.is_empty(), "not held again");
+    assert_eq!(decisions(&next.lines), ["cycle"]);
+
+    // Even at a label above the threshold, that body stays out.
+    let high = candidate("evt_a", "a", Label::Daemon);
+    let next = route(&state, &[high], Label::Legacy, AT, None);
+    assert_eq!(next.rejected, 1);
+
+    let edited = candidate("evt_a", "b", Label::Unknown);
+    let next = route(&state, &[edited], Label::Legacy, AT, None);
+    assert_eq!(next.held, 1);
+}
+
+fn release_now(root: &AgentRoot, id: &str, now_sec: i64) -> Result<Decided, ReviewError> {
+    let lock =
+        crate::writer_lock::WriterLock::acquire(root, crate::writer_lock::WriterKind::Review)
+            .unwrap();
+    release(
+        root,
+        lock.ledger(),
+        &test_key(),
+        id,
+        "read it, it is right",
+        now_sec,
+    )
+}
+
+fn reject_now(root: &AgentRoot, id: &str, now_sec: i64) -> Result<Decided, ReviewError> {
+    let lock =
+        crate::writer_lock::WriterLock::acquire(root, crate::writer_lock::WriterKind::Review)
+            .unwrap();
+    reject(
+        root,
+        lock.ledger(),
+        Some(&test_key()),
+        id,
+        "wrong advice",
+        now_sec,
+    )
+}
+
+async fn held_store() -> (tempfile::TempDir, AgentRoot, String) {
+    let (dir, root) = store();
+    config(&root, "[trust]\nreview = \"on\"\n");
+    cycle(&root, NOW_SEC).await;
+    let held = held_files(&root);
+    assert_eq!(held.len(), 1);
+    let lid = held[0].trim_end_matches(".md").to_owned();
+    (dir, root, lid)
+}
+
+#[tokio::test]
+async fn a_released_lesson_is_promoted_and_stays_promoted_on_the_next_cycle() {
+    let (_d, root, lid) = held_store().await;
+    let held_bytes = fs::read(held_path(&root, &lid)).unwrap();
+
+    // The id works without its prefix too.
+    let decided = release_now(&root, lid.trim_start_matches("lsn_"), NOW_SEC + 60).unwrap();
+    assert_eq!(decided.lesson_id, lid);
+    assert_eq!(decided.label, Label::Unknown);
+    assert!(decided.key_id.is_some());
+
+    assert_eq!(
+        fs::read(root.lessons_md()).unwrap(),
+        held_bytes,
+        "the held section, as held"
+    );
+    assert!(held_files(&root).is_empty());
+    let state = read_state(&root).unwrap();
+    assert!(state.open.is_empty());
+    assert_eq!(state.endorsed.len(), 1);
+    assert!(state.unsigned_releases.is_empty());
+    assert!(provenance::verify_roots(&root).unwrap().is_ok());
+    let history = fs::read_to_string(crate::report::history_path(&root)).unwrap();
+    assert!(
+        history.lines().last().unwrap().contains("\"started\""),
+        "{history}"
+    );
+
+    // The next cycle writes the same body: promoted, not held again.
+    cycle(&root, NOW_SEC + 120).await;
+    assert!(root.lessons_md().exists());
+    assert!(held_files(&root).is_empty());
+    let state = read_state(&root).unwrap();
+    assert_eq!(state.count("held"), 1);
+    let last = state.last_cycle.unwrap();
+    assert_eq!((last.promoted, last.held), (1, 0));
+}
+
+#[tokio::test]
+async fn a_rejected_lesson_is_neither_promoted_nor_held_again() {
+    let (_d, root, lid) = held_store().await;
+    let decided = reject_now(&root, &lid, NOW_SEC + 60).unwrap();
+    assert_eq!(decided.lesson_id, lid);
+    assert!(held_files(&root).is_empty());
+    assert!(!root.lessons_md().exists());
+
+    cycle(&root, NOW_SEC + 120).await;
+    assert!(!root.lessons_md().exists());
+    assert!(held_files(&root).is_empty());
+    let state = read_state(&root).unwrap();
+    assert_eq!(state.count("held"), 1);
+    assert_eq!(state.count("rejected"), 1);
+    assert!(provenance::verify_roots(&root).unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn a_release_writes_nothing_for_an_unknown_id_or_an_edited_held_file() {
+    let (_d, root, lid) = held_store().await;
+    let before = tree(&root);
+    assert!(matches!(
+        release_now(&root, "lsn_evt_nope", NOW_SEC + 60),
+        Err(ReviewError::NotHeld(_))
+    ));
+    assert_eq!(tree(&root), before);
+
+    let path = held_path(&root, &lid);
+    let edited = fs::read_to_string(&path).unwrap().replace(
+        "\n<!-- /dreamd:lesson -->",
+        " (edited)\n<!-- /dreamd:lesson -->",
+    );
+    fs::write(&path, &edited).unwrap();
+    let before = tree(&root);
+    assert!(matches!(
+        release_now(&root, &lid, NOW_SEC + 60),
+        Err(ReviewError::HeldFileChanged { .. })
+    ));
+    assert_eq!(tree(&root), before);
+    assert!(!root.lessons_md().exists());
+}
