@@ -529,6 +529,12 @@ impl MemoryMcpServer {
         // DMD-253: the client proof comes from this process only, never from
         // the tool call. Signed last, over the body as it will be sent.
         req.client_auth = None;
+        // Signed appends of this client go out one at a time, in the order
+        // they were signed, so none reads `replayed` when tool calls overlap.
+        let _turn = match &self.client {
+            Some(signer) => Some(signer.in_order().await),
+            None => None,
+        };
         if let Some(signer) = &self.client {
             req.client_auth = signer.sign(&req.body_sha256());
         }
@@ -1824,6 +1830,59 @@ mod tests {
                 ("local_unverified", None),
             ]
         );
+        drop(supervisor);
+        drop(lock);
+    }
+
+    /// Signed appends sent in parallel, as a harness sends parallel tool
+    /// calls, all read `registered_client`: none is written after a later
+    /// counter and read as `replayed`. Before the fix, one of three parallel
+    /// appends over `dreamd mcp --client` read `local_unverified`.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn parallel_signed_appends_all_read_registered_client() {
+        use crate::server::{Supervisor, COORDINATOR_CHANNEL_CAPACITY};
+        use rmcp::handler::server::wrapper::Parameters;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = setup_agent_root(dir.path());
+        crate::clients::register(&root, "claude-code", 0).unwrap();
+        let lock = writer_lock(&root);
+        let supervisor = Supervisor::start(&root, &lock, COORDINATOR_CHANNEL_CAPACITY, None)
+            .expect("start supervisor");
+        let signer = Arc::new(crate::clients::ClientSigner::new(
+            root.clone(),
+            "claude-code",
+        ));
+        let server = MemoryMcpServer::with_coordinator(root.clone(), supervisor.sender())
+            .with_client_signer(Some(signer));
+        let mut tasks = Vec::new();
+        for i in 0..12 {
+            let server = server.clone();
+            tasks.push(tokio::spawn(async move {
+                server
+                    .append_node(Parameters(AppendNodeParams {
+                        content: format!("parallel signed append {i}"),
+                        source_harness: "claude-code".to_string(),
+                        skill_action: "rust::test".to_string(),
+                        pain: None,
+                        importance: None,
+                        client_dedup_key: None,
+                        trust_cap: None,
+                        content_origin: None,
+                    }))
+                    .await
+                    .unwrap();
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let lines = crate::labels::read_label_lines(&root.provenance_labels()).unwrap();
+        assert_eq!(lines.len(), 12);
+        for line in &lines {
+            assert_eq!(line.label, "registered_client", "{line:?}");
+        }
         drop(supervisor);
         drop(lock);
     }

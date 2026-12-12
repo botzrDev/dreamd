@@ -9,7 +9,9 @@
 # then has to: read that store (doctor, recall, doctor --provenance), wire the
 # harness per user with `setup` while leaving the project files and every
 # other byte of ~/.claude.json alone, append and dream on top, and forget an
-# event the old binary wrote, with a receipt that `verify` accepts.
+# event the old binary wrote, with a receipt that `verify` accepts. From
+# 1.6.0 the old events must read `legacy`, `doctor --trust` must pass, and
+# the daemon must mint and require the project token for the old store.
 #
 # Usage:
 #
@@ -159,6 +161,39 @@ grep '"id":99' "$WORK/new-mcp.out" | grep -q "$EVT_OLD_KEEP" \
 "$NEW" dream > "$WORK/new-dream.out"
 "$NEW" doctor --provenance > "$WORK/new-prov2.out" || { cat "$WORK/new-prov2.out" >&2; fail "doctor --provenance failed after the new cycle"; }
 ok "new appends and a new cycle on the old store"
+
+# ── 4b. Trust labels and the project token on the old store (1.6.0) ─────────
+# The first open by the new writer gives each event the old binary wrote one
+# `legacy` label line; the new appends read local_unverified. A store from
+# before 1.6.0 has no project token: the daemon mints it on the first request,
+# refuses that one, and answers the next that carries it.
+if "$NEW" doctor --help 2>/dev/null | grep -q -- '--trust'; then
+  step "new: legacy labels, doctor --trust, project token"
+  LABELS=.agent/.dreamd/provenance/labels.jsonl
+  [ -f "$LABELS" ] || fail "the new binary wrote no labels.jsonl"
+  grep "\"event_id\":\"$EVT_OLD_KEEP\"" "$LABELS" | grep -q '"label":"legacy"' \
+    || { cat "$LABELS" >&2; fail "the old event $EVT_OLD_KEEP has no legacy label line"; }
+  grep -q '"label":"local_unverified"' "$LABELS" || fail "no new append reads local_unverified"
+  "$NEW" doctor --trust > "$WORK/new-trust.out" || { cat "$WORK/new-trust.out" >&2; fail "doctor --trust failed on the upgraded store"; }
+
+  SOCK="$HOME/.agent/dreamd.sock"
+  "$NEW" watch > "$WORK/watch.log" 2>&1 &
+  WATCH_PID=$!
+  trap 'kill "$WATCH_PID" 2>/dev/null || true; cleanup' EXIT
+  for _ in $(seq 1 50); do [ -S "$SOCK" ] && break; sleep 0.2; done
+  [ -S "$SOCK" ] || { cat "$WORK/watch.log" >&2; fail "the new dreamd watch did not bind its socket"; }
+  code="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" -H "X-Agent-Root: $PROJ" "http://localhost/api/v1/recall?q=rollback&k=3")"
+  [ "$code" = 403 ] || fail "a recall with no project token got $code, not 403"
+  [ -f .agent/.dreamd/project_token ] || fail "the daemon minted no project token for the old store"
+  TOKEN="$(cat .agent/.dreamd/project_token)"
+  curl -s --unix-socket "$SOCK" -H "X-Agent-Root: $PROJ" -H "X-Dreamd-Project-Token: $TOKEN" \
+    "http://localhost/api/v1/recall?q=rollback+migration&k=5" > "$WORK/http-recall.json"
+  grep -q '"trust":{"label":"legacy"' "$WORK/http-recall.json" || { cat "$WORK/http-recall.json" >&2; fail "HTTP recall shows no legacy label on an old event"; }
+  kill "$WATCH_PID"; wait "$WATCH_PID" 2>/dev/null || true
+  trap cleanup EXIT
+  git status --porcelain | grep -q 'project_token\|labels.jsonl' && fail "the token or labels.jsonl is not gitignored"
+  ok "old events read legacy, doctor --trust passes, the token is minted and required"
+fi
 
 # ── 5. Forget an event the old binary wrote ─────────────────────────────────
 step "new: forget an old event with a receipt, then verify"

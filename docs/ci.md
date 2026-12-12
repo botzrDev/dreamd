@@ -33,7 +33,7 @@ Every Rust job installs the same pinned toolchain, `dtolnay/rust-toolchain` on i
 | [DCO sign-off](#dco-sign-off) | **Yes** (PRs only) | Every commit must have `Signed-off-by` trailer |
 | [MCP shim](#mcp-shim) | **Yes** | `node --test` in `packages/dreamd-mcp` |
 | [Install funnel](#install-funnel) | **Yes** | `scripts/alpha/install-funnel-suite.sh` (setup / doctor / update / conflicts) |
-| [Upgrade and forget](#upgrade-and-forget-end-to-end) | Once required in the branch rules | `scripts/upgrade/upgrade-smoke.sh` and `scripts/forget/forget-e2e.sh` |
+| [Upgrade and forget](#upgrade-and-forget-end-to-end) | Once required in the branch rules | `scripts/upgrade/upgrade-smoke.sh`, `scripts/forget/forget-e2e.sh` and `scripts/trust/trust-e2e.sh` |
 | [Binary size report (vectors feature)](#binary-size-reporting) | No | Informational stripped size of a `--features vectors` build; no limit |
 | [Binary size (macOS)](#binary-size-reporting) | No | Informational size report |
 | [Binary size (Windows)](#binary-size-reporting) | No | Informational, unstripped; `continue-on-error` |
@@ -266,11 +266,14 @@ cargo build --release -p dreamd
 # The release in UPGRADE_FROM (ci.yml), downloaded and checked against checksums.txt
 bash scripts/upgrade/upgrade-smoke.sh "$RUNNER_TEMP/old/dreamd" target/release/dreamd
 bash scripts/forget/forget-e2e.sh target/release/dreamd
+bash scripts/trust/trust-e2e.sh target/release/dreamd
 ```
 
-`upgrade-smoke.sh`: the old release runs `setup` (project files), records events over MCP stdio, dreams and commits. The new binary then reads that store (`doctor`, `recall`, `doctor --provenance`), runs `setup` at the user scope and must leave the project files and every other byte of `~/.claude.json` as they were, appends and dreams on top, and forgets an old event with a receipt `verify` accepts. Move `UPGRADE_FROM` to each new release.
+`upgrade-smoke.sh`: the old release runs `setup` (project files), records events over MCP stdio, dreams and commits. The new binary then reads that store (`doctor`, `recall`, `doctor --provenance`), runs `setup` at the user scope and must leave the project files and every other byte of `~/.claude.json` as they were, appends and dreams on top, and forgets an old event with a receipt `verify` accepts. From 1.6.0 it also checks that the old events read `legacy`, that `doctor --trust` passes, and that the daemon mints the project token for the old store, refuses a request without it (`403`) and answers one with it. Move `UPGRADE_FROM` to each new release.
 
 `forget-e2e.sh`: events, two dream cycles (one through `dreamd watch`), a memory branch, then `forget` of a lesson's exemplar. It checks the receipt, that no file under `.agent/` outside the ledger and no recall result holds the id, then runs the printed `git filter-repo` command and checks that no commit, commit message or object left after a prune holds the id, while the other events stay in history.
+
+`trust-e2e.sh`: one registered client, signed appends sent as parallel MCP tool calls and unsigned ones from a plain `dreamd mcp`, in three clusters. It checks the label of every append (none `replayed`), the `trust` object's observers and `relayed`, the opt-in review (one lesson promoted, two held, `withheld` on recall, a signed release that commits, a final reject, and a later cycle that keeps both), `min_trust` on the CLI, over MCP and over HTTP, `doctor --trust`, an audit bundle that `verify --bundle` accepts, and the project token through `dreamd watch`.
 
 The [air-gapped workflow](../.github/workflows/airgap.yml) also runs on every pull request that changes `crates/`, `Cargo.toml` or `Cargo.lock`.
 
