@@ -23,25 +23,28 @@ of truth — plain JSONL and Markdown you can cat, grep, git diff, and hand-edit
 **The one job dreamd is hired for:** memory continuity across tools. Not a second brain,
 not an ambient capture product, not a Python framework SDK.
 
-**Trust labels are direction, not shipped.** The provenance ledger records which event
-fed which index document and lesson. On main, unreleased, each event's label evidence is
-recorded at write in `provenance/labels.jsonl` (DMD-250, `labels.rs`), and each recall
-hit and `blame` row carries a `trust` object computed at recall and never stored
-(DMD-251, `trust.rs`). `dreamd doctor --trust`, `dreamd verify` and `dreamd audit
-export` check and copy the label lines (DMD-252, `trust/check.rs`). A registered client
-(`dreamd client register`, `clients.rs`) signs appends from `dreamd mcp --client` with a
-per-client HMAC, and a valid, fresh one reads `registered_client` (DMD-253). Each `trust`
-object also lists its `observers`, `depth` and `relayed` (DMD-254), and `doctor --trust`
-reports lessons resting on one observer; report only. An opt-in review (`trust.review = "on"`,
-off by default, DMD-129, `review.rs`) holds a lesson below `trust.review_min` in `.agent/held/`
-instead of promoting it, and records each decision in `provenance/review.jsonl`; only a person
-releases one (`dreamd review release`, a `released` line signed with the provenance key that
-endorses that exact body) or rejects it (`dreamd review reject`). It is the
-only thing that changes what is promoted, and it never refuses a write. No taint or
-tier exists, `source_harness` is caller-asserted and never raises a label, and no write or recall is refused for a label.
+**Trust labels shipped in 1.6.0; trust tiers did not.** The provenance ledger records
+which event fed which index document and lesson. Each event's label evidence is recorded
+at write in `provenance/labels.jsonl` (DMD-250, `labels.rs`), and each recall hit and
+`blame` row carries a `trust` object computed at recall and never stored (DMD-251,
+`trust.rs`). `dreamd doctor --trust`, `dreamd verify` and `dreamd audit export` check and
+copy the label lines (DMD-252, `trust/check.rs`). A registered client (`dreamd client
+register`, `clients.rs`) signs appends from `dreamd mcp --client` with a per-client HMAC,
+and a valid, fresh one reads `registered_client` (DMD-253); a client's signed appends go
+to the writer one at a time (`ClientSigner::in_order`). Each `trust` object also lists
+its `observers`, `depth` and `relayed` (DMD-254), and `doctor --trust` reports lessons
+resting on one observer; report only. An opt-in review (`trust.review = "on"`, off by
+default, DMD-129, `review.rs`) holds a lesson below `trust.review_min` in `.agent/held/`
+instead of promoting it, and records each decision in `provenance/review.jsonl`; only a
+person releases one (`dreamd review release`, a `released` line signed with the
+provenance key that endorses that exact body) or rejects it (`dreamd review reject`). A
+recall can name a minimum label (`min_trust`, DMD-130, `trust/filter.rs`): hits below it
+are left out and counted in `filtered`. The review and the filter are the only consumers,
+both opt-in, and no write is refused for a label. No taint, recall tier or one gate
+exists, and `source_harness` is caller-asserted and never raises a label.
 `review.rs`'s `Held` is not `dream_cycle::LessonHold` (DRM-115, "lesson kept" for a hand-edited
 `LESSONS.md`); keep the two apart.
-Do not document a trust label, taint, or "the Memory" as if it shipped. Do not claim
+Do not document taint, recall tiers, one gate or "the Memory" as if they shipped. Do not claim
 momo `MemoryRegion` objects. Do not describe a larger product, kernel, or sibling
 repository that dreamd belongs to in this repository's docs, README, or llms files
 (ruled 2026-11-04).

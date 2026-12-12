@@ -81,12 +81,12 @@ A fully commented project config parses successfully and yields built-in default
 | `endpoint` | string | `""` | user, project | Base URL override for the LLM provider. Empty (default) uses the provider's own endpoint. The key sent is still the vendor's own. Read by the dream cycle (AILAB-204) |
 | `cost_cap_usd` | float | `0.10` | user, project | Per-cycle USD spend cap, summed over every lesson the cycle composes, **enforced** by the dream cycle (AILAB-196). The composition prompt is priced before the model call; over the cap the call is skipped and the deterministic exemplar body is written instead. The estimate is approximate — see [llm-cost-accuracy.md](./llm-cost-accuracy.md) |
 
-| `trust.review` | string | `"off"` | project (user works too) | `"off"` or `"on"`. With `"on"`, a dream cycle holds a lesson whose trust label is below `trust.review_min` for review in `.agent/held/` instead of promoting it into `LESSONS.md`. See [`trust`](#trust). Not yet released (DMD-129) |
-| `trust.review_min` | string | `"legacy"` | project (user works too) | The lowest trust label a lesson needs to be promoted while the review is on: `unknown`, `legacy`, `local_unverified`, `registered_client` or `daemon`. Any other name is a config error. Not yet released (DMD-129) |
+| `trust.review` | string | `"off"` | project (user works too) | `"off"` or `"on"`. With `"on"`, a dream cycle holds a lesson whose trust label is below `trust.review_min` for review in `.agent/held/` instead of promoting it into `LESSONS.md`. See [`trust`](#trust). Since 1.6.0 (DMD-129) |
+| `trust.review_min` | string | `"legacy"` | project (user works too) | The lowest trust label a lesson needs to be promoted while the review is on: `unknown`, `legacy`, `local_unverified`, `registered_client` or `daemon`. Any other name is a config error. Since 1.6.0 (DMD-129) |
 
 ### `trust`
 
-**Not yet released (DMD-129).** The `[trust]` table switches on the opt-in review of lessons for one project. Set it in the project's `.agent/.dreamd/config.toml`; a user-level file works too, but then it applies to every project.
+**Since 1.6.0 (DMD-129).** The `[trust]` table switches on the opt-in review of lessons for one project. Set it in the project's `.agent/.dreamd/config.toml`; a user-level file works too, but then it applies to every project.
 
 ```toml
 [trust]
