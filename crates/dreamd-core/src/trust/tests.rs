@@ -928,3 +928,68 @@ fn recall_json_carries_observers_depth_and_relayed() {
         ]
     );
 }
+
+/// DMD-130: the filter keeps the first `k` hits at or above the minimum, in
+/// rank order, and counts the hits it dropped before the last one kept.
+#[test]
+fn min_trust_filter_keeps_rank_order_and_counts_the_drops_before_the_last_kept() {
+    use crate::collector::RecallResult;
+    use crate::trust::filter::{apply, FILTERED_REASON};
+
+    let s = Store::new();
+    s.live(&['A', 'B', 'C', 'D', 'E']);
+    s.label('A', Channel::Migration, None); // legacy
+    s.label('B', Channel::UnixSocket, None); // local_unverified
+    s.label('C', Channel::UnixSocket, Some("unknown")); // capped: unknown
+    s.label('D', Channel::UnixSocket, None); // local_unverified
+                                             // E has no label line: unknown.
+    let index = TrustIndex::load(&s.root, NOW).unwrap();
+    let hit = |c: char| RecallResult {
+        score: 1.0,
+        content: String::new(),
+        timestamp_sec: 0,
+        pain: 5.0,
+        importance: 5.0,
+        recurrence: 0,
+        layer: crate::index::Layer::Episodic,
+        skill_action: "rust::eh".into(),
+        source_harness: "test".into(),
+        bm25: 1.0,
+        salience: 1.0,
+        event_id: eid(c),
+    };
+    let ranked = || ['A', 'B', 'C', 'D', 'E'].map(hit).to_vec();
+    let ids = |v: &[RecallResult]| v.iter().map(|r| r.event_id.clone()).collect::<Vec<_>>();
+
+    // k = 1: A is dropped, B is kept, the scan stops.
+    let (kept, f) = apply(ranked(), 1, Some(&index), Label::LocalUnverified);
+    assert_eq!(ids(&kept), vec![eid('B')]);
+    assert_eq!(
+        (f.count, f.reason.as_str(), f.min_trust.as_str()),
+        (1, FILTERED_REASON, "local_unverified")
+    );
+
+    // k = 5: fewer pass; every drop among the hits looked at counts.
+    let (kept, f) = apply(ranked(), 5, Some(&index), Label::LocalUnverified);
+    assert_eq!(ids(&kept), vec![eid('B'), eid('D')]);
+    assert_eq!(f.count, 3);
+
+    // `legacy` keeps A too; `unknown` keeps everything in order.
+    let (kept, f) = apply(ranked(), 5, Some(&index), Label::Legacy);
+    assert_eq!(ids(&kept), vec![eid('A'), eid('B'), eid('D')]);
+    assert_eq!(f.count, 2);
+    let (kept, f) = apply(ranked(), 5, Some(&index), Label::Unknown);
+    assert_eq!(ids(&kept), ids(&ranked()));
+    assert_eq!(f.count, 0);
+
+    // A lesson reads its joined label: one legacy source keeps it below
+    // local_unverified.
+    s.lessons(&[('B', &['B'])]);
+    s.inputs("cyc_1", &lsn('B'), &[&eid('A'), &eid('B')]);
+    let index = TrustIndex::load(&s.root, NOW).unwrap();
+    let mut lesson = hit('B');
+    lesson.event_id = lsn('B');
+    let (kept, f) = apply(vec![lesson], 5, Some(&index), Label::LocalUnverified);
+    assert!(kept.is_empty());
+    assert_eq!(f.count, 1);
+}

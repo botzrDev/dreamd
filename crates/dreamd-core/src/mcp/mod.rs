@@ -183,6 +183,9 @@ pub struct SearchNodesParams {
     /// Maximum number of results to return: a whole number from 0 to 100; default 5.
     #[schemars(range(max = 100))]
     pub k: Option<u32>,
+    /// Optional minimum trust label: unknown, legacy, local_unverified, registered_client or daemon. Hits whose label ranks below it are left out, and the result's filtered object counts them. Omit it to get every hit.
+    #[serde(default)]
+    pub min_trust: Option<String>,
 }
 
 /// Parameters for the `append_node` tool.
@@ -457,9 +460,16 @@ impl MemoryMcpServer {
         // DMD-254: recall as the registered client this server signs as, so
         // each hit's `trust.relayed` is set for it.
         let caller = self.client.as_ref().map(|c| c.selector());
+        // DMD-130: an unknown label name is -32602 in both modes.
+        let min_trust = p
+            .min_trust
+            .as_deref()
+            .map(crate::trust::filter::parse_min_trust)
+            .transpose()
+            .map_err(crate::memory_store::MemoryStoreError::InvalidParams)?;
         let json = self
             .store
-            .recall_json_as(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller)
+            .recall_json_min(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller, min_trust)
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
@@ -488,9 +498,16 @@ impl MemoryMcpServer {
         // DMD-254: recall as the registered client this server signs as, so
         // each hit's `trust.relayed` is set for it.
         let caller = self.client.as_ref().map(|c| c.selector());
+        // DMD-130: an unknown label name is -32602 in both modes.
+        let min_trust = p
+            .min_trust
+            .as_deref()
+            .map(crate::trust::filter::parse_min_trust)
+            .transpose()
+            .map_err(crate::memory_store::MemoryStoreError::InvalidParams)?;
         let json = self
             .store
-            .recall_json_as(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller)
+            .recall_json_min(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller, min_trust)
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
@@ -1354,6 +1371,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "rust".to_string(),
                 k: Some(3),
+                min_trust: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -1390,6 +1408,7 @@ mod tests {
                 .search_nodes(Parameters(SearchNodesParams {
                     query: "rust".to_string(),
                     k: Some(3),
+                    min_trust: None,
                 }))
                 .await
                 .expect("search_nodes ok");
@@ -1468,6 +1487,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "rust tokio async".to_string(),
                 k: Some(5),
+                min_trust: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -1548,6 +1568,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "quokka".to_string(),
                 k: Some(5),
+                min_trust: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -1629,6 +1650,7 @@ mod tests {
                 .search_nodes(Parameters(SearchNodesParams {
                     query: "wombat".to_string(),
                     k: Some(5),
+                    min_trust: None,
                 }))
                 .await
                 .expect("search_nodes ok");
@@ -1652,6 +1674,45 @@ mod tests {
             assert!(parsed.get("withheld").is_none(), "review off: {parsed}");
         }
 
+        // DMD-130: `min_trust` keeps the hit at its own label and leaves
+        // it out above it; an unknown name is -32602.
+        for (min, hits, count) in [("registered_client", 1, 0), ("daemon", 0, 1)] {
+            let result = server(None)
+                .search_nodes(Parameters(SearchNodesParams {
+                    query: "wombat".to_string(),
+                    k: Some(5),
+                    min_trust: Some(min.to_string()),
+                }))
+                .await
+                .expect("search_nodes ok");
+            let text = result
+                .content
+                .iter()
+                .find_map(|c| c.as_text().map(|t| t.text.clone()))
+                .expect("text content present");
+            let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+            assert_eq!(
+                parsed["results"].as_array().unwrap().len(),
+                hits,
+                "min_trust={min}: {parsed}"
+            );
+            assert_eq!(
+                parsed["filtered"],
+                serde_json::json!({"count": count, "reason": "below_min_trust", "min_trust": min}),
+                "{parsed}"
+            );
+        }
+        let err = server(None)
+            .search_nodes(Parameters(SearchNodesParams {
+                query: "wombat".to_string(),
+                k: Some(5),
+                min_trust: Some("trusted".to_string()),
+            }))
+            .await
+            .expect_err("unknown label refused");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
+        assert!(err.message.contains("unknown label \"trusted\""), "{err:?}");
+
         // DMD-129: with the review on, search_nodes says how many lessons
         // are held for review.
         std::fs::write(
@@ -1663,6 +1724,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "wombat".to_string(),
                 k: Some(5),
+                min_trust: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -1992,6 +2054,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "word ".repeat(20_480),
                 k: Some(3),
+                min_trust: None,
             }))
             .await
             .expect_err("a query over the limit must be refused");
@@ -2002,6 +2065,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "a".repeat(MAX_RECALL_QUERY_BYTES),
                 k: Some(3),
+                min_trust: None,
             }))
             .await
             .expect("a query at the limit is searched");
@@ -2186,6 +2250,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "rust tokio async".to_string(),
                 k: Some(5),
+                min_trust: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -2461,6 +2526,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "anything".to_string(),
                 k: Some(3),
+                min_trust: None,
             }))
             .await
             .expect_err("unregistered root must error");
@@ -2505,6 +2571,7 @@ mod tests {
                 .search_nodes(Parameters(SearchNodesParams {
                     query: "word ".repeat(20_480),
                     k: Some(3),
+                    min_trust: None,
                 }))
                 .await
                 .expect_err("a query over the limit must be refused");
@@ -2541,6 +2608,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "rust::tokio".to_string(),
                 k: Some(3),
+                min_trust: None,
             }))
             .await
             .expect("daemon mode takes a skill_action as the query");
@@ -2552,6 +2620,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: "rust::tokio".to_string(),
                 k: Some(3),
+                min_trust: None,
             }))
             .await
             .expect("in process takes it too");
@@ -2588,6 +2657,7 @@ mod tests {
                 .search_nodes(Parameters(SearchNodesParams {
                     query: query.to_string(),
                     k: Some(3),
+                    min_trust: None,
                 }))
                 .await
         }
@@ -2740,6 +2810,7 @@ mod tests {
             .search_nodes(Parameters(SearchNodesParams {
                 query: query.to_string(),
                 k: Some(k),
+                min_trust: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -3102,6 +3173,7 @@ mod tests {
         let search = || SearchNodesParams {
             query: "drm51".to_string(),
             k: Some(5),
+            min_trust: None,
         };
 
         server

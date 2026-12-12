@@ -272,6 +272,7 @@ pub fn run(
     k: usize,
     explain: bool,
     exclusion: &RecallExclusion,
+    min_trust: Option<dreamd_core::labels::Label>,
     now_sec: i64,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -317,11 +318,42 @@ pub fn run(
         RecallReader::open(&index, ReloadPolicy::OnCommitWithDelay).map_err(RecallError::Search)?;
 
     let (_schema, fields) = dreamd_core::index::build_schema();
-    let results =
-        dreamd_core::collector::recall_excluding(&reader, &fields, query, k, exclusion, now_sec)
-            .map_err(RecallError::Search)?;
+    let search_k = dreamd_core::trust::filter::search_k(k, min_trust);
+    let results = dreamd_core::collector::recall_excluding(
+        &reader, &fields, query, search_k, exclusion, now_sec,
+    )
+    .map_err(RecallError::Search)?;
+    // DMD-130: with `--min-trust`, keep the first `k` hits at or above it.
+    // Without the label inputs every hit is left out, with a warning.
+    let (results, filtered) = match min_trust {
+        Some(min) => {
+            let index = match dreamd_core::trust::cached(&root, now_sec) {
+                Ok(index) => Some(index),
+                Err(e) => {
+                    writeln!(
+                        err,
+                        "dreamd: warning — trust labels could not be computed ({e}); \
+                         --min-trust leaves out every hit"
+                    )?;
+                    None
+                }
+            };
+            let (kept, filtered) =
+                dreamd_core::trust::filter::apply(results, k, index.as_deref(), min);
+            (kept, Some(filtered))
+        }
+        None => (results, None),
+    };
 
     write!(out, "{}", render_report(&results, now_sec, explain))?;
+    // DMD-130: on stderr, so the table stays as it was.
+    if let Some(f) = filtered.filter(|f| f.count > 0) {
+        writeln!(
+            err,
+            "dreamd: filtered={} reason={} min_trust={}",
+            f.count, f.reason, f.min_trust
+        )?;
+    }
     // DMD-129: held lessons are never served; say how many, on stderr so the
     // table stays as it was.
     if let Some(w) = dreamd_core::review::withheld(&root) {

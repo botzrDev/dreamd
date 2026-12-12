@@ -56,6 +56,10 @@ pub struct RecallParams {
     /// Only marks hits; never filters or refuses. `dreamd mcp --client`
     /// sends it on every `search_nodes` through the daemon.
     pub client: Option<String>,
+    /// `min_trust=<label>`: leave out every hit whose trust label ranks below
+    /// this one (DMD-130), and add a top-level `filtered` count. An unknown
+    /// label name is a 400. Absent: recall is unchanged.
+    pub min_trust: Option<String>,
 }
 
 /// Default max results for recall when `k` is omitted (HTTP and MCP).
@@ -126,6 +130,11 @@ pub struct RecallResponse {
     /// lesson is held; absent otherwise, so default recall is unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub withheld: Option<crate::review::Withheld>,
+    /// Hits left out because their trust label ranks below the request's
+    /// `min_trust` (DMD-130). Present, count 0 included, whenever the
+    /// request named a minimum; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filtered: Option<crate::trust::filter::Filtered>,
 }
 
 /// One salience-ranked hit on the wire.

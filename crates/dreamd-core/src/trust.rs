@@ -64,6 +64,7 @@ use crate::lessons;
 use crate::provenance::{self, RemovalLine};
 
 pub mod check;
+pub mod filter;
 
 /// A hit's computed trust: the `trust` object on every recall hit and blame
 /// row. A snapshot: `computed_at` says when.
