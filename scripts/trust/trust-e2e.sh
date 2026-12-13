@@ -74,11 +74,19 @@ search() { # id query k [min_trust]
 mcp_session() { # out [dreamd mcp args...]; requests on stdin
   local out="$1"
   shift
+  cat > "$out.req"
+  # The server exits on EOF, so stdin stays open until every request (and
+  # initialize) has its answer, bounded by the timeout below.
+  local want=$(($(grep -c '"id":' "$out.req") + 1))
+  : > "$out"
   {
     mcp_req 1 initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"trust-e2e","version":"1"}}'
     printf '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
-    cat
-    sleep 3
+    cat "$out.req"
+    for _ in $(seq 1 380); do
+      [ "$(grep -c '^{"jsonrpc":"2.0","id":' "$out" || true)" -ge "$want" ] && break
+      sleep 0.1
+    done
   } | timeout 40 dreamd mcp "$@" > "$out" 2> "$out.err" || true
 }
 label_of() { grep "\"event_id\":\"$1\"" "$LABELS" | grep -o '"label":"[a-z_]*"' | head -n1 | cut -d'"' -f4; }
@@ -214,9 +222,13 @@ code="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" -H "X-Agent
 [ "$code" = 403 ] || fail "a recall with no project token got $code, not 403"
 TOKEN="$(cat .agent/.dreamd/project_token)"
 curl -s --unix-socket "$SOCK" -H "X-Agent-Root: $PROJ" -H "X-Dreamd-Project-Token: $TOKEN" \
-  "http://localhost/api/v1/recall?q=stale+crates+lockfile+cache&k=10&min_trust=registered_client" > "$WORK/http.json"
-grep -q '"filtered":{"count":' "$WORK/http.json" || { cat "$WORK/http.json" >&2; fail "HTTP min_trust gave no filtered count"; }
+  "http://localhost/api/v1/recall?q=cookie+SameSite+login+redirect&k=10&min_trust=registered_client" > "$WORK/http.json"
+grep -q '"filtered":{"count":[1-9][0-9]*,"reason":"below_min_trust","min_trust":"registered_client"}' "$WORK/http.json" \
+  || { cat "$WORK/http.json" >&2; fail "HTTP min_trust did not count the unsigned cookie hit as filtered"; }
 for id in $UNSIGNED; do grep -q "$id" "$WORK/http.json" && fail "HTTP min_trust returned unsigned $id"; done
+kept=0
+for id in $SIGNED; do grep -q "$id" "$WORK/http.json" && kept=$((kept + 1)); done
+[ "$kept" -ge 1 ] || { cat "$WORK/http.json" >&2; fail "HTTP min_trust dropped every signed cookie hit"; }
 code="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" -H "X-Agent-Root: $PROJ" -H "X-Dreamd-Project-Token: $TOKEN" "http://localhost/api/v1/recall?q=postgres&min_trust=trusted")"
 [ "$code" = 400 ] || fail "an unknown HTTP min_trust got $code, not 400"
 mcp_session "$WORK/daemon-mcp.out" <<EOF

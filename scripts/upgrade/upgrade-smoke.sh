@@ -191,7 +191,9 @@ if "$NEW" doctor --help 2>/dev/null | grep -q -- '--trust'; then
   grep -q '"trust":{"label":"legacy"' "$WORK/http-recall.json" || { cat "$WORK/http-recall.json" >&2; fail "HTTP recall shows no legacy label on an old event"; }
   kill "$WATCH_PID"; wait "$WATCH_PID" 2>/dev/null || true
   trap cleanup EXIT
-  git status --porcelain | grep -q 'project_token\|labels.jsonl' && fail "the token or labels.jsonl is not gitignored"
+  for f in .agent/.dreamd/project_token .agent/.dreamd/provenance/labels.jsonl; do
+    git check-ignore -q "$f" || fail "$f is not gitignored"
+  done
   ok "old events read legacy, doctor --trust passes, the token is minted and required"
 fi
 
