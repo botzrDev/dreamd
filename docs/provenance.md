@@ -12,20 +12,20 @@ This page specifies how dreamd records which derived artifacts each episodic eve
 | `embedding` edge kind | Reserved. Nothing writes it, and the checker counts such a line as corrupt. |
 | Merkle root | Recomputed on demand by `dreamd doctor --provenance` and `dreamd forget --proof`. |
 | Stored roots (`provenance-root/1.3`) | Written and signed. Each dream cycle or `dreamd forget` commit appends the ledger's current root to `roots.jsonl`, after it appends its edges, signed with the provenance key; see [Stored roots](#stored-roots). `dreamd doctor --provenance` reports a ledger that no longer matches a stored root, and a root whose signature is missing or does not verify. dreamd before DMD-38 wrote unsigned `provenance-root/1.0` lines, and dreamd 1.4.5 to 1.5 wrote `provenance-root/1.1` lines with no label keys, and main before DMD-129 wrote `provenance-root/1.2` lines with no review keys; all are still read. |
-| Label evidence (`label/1.0`) | Written, not yet released. One line per event in `labels.jsonl`, recorded when the event is written; see [Label evidence](#label-evidence). Checked by `dreamd doctor --trust` and `dreamd verify`, and copied by `dreamd audit export` (DMD-252, not yet released). |
-| `lesson_input` edges | Written, not yet released (DMD-251). One per input a dream cycle used for a lesson it wrote, tagged with the cycle's `cycle_id`; see [Edge records](#edge-records). Covered by the stored root's bytes, not Merkle leaves. |
-| Trust labels at recall | Computed, not yet released (DMD-251). Every recall hit and `blame` row carries a `trust` object, computed on read and never stored; see [Trust labels at recall](#trust-labels-at-recall). |
-| Observers, depth and relayed | Computed, not yet released (DMD-254). Every `trust` object lists its observers, depth from an observation and whether a registered caller's hit was relayed; `doctor --trust` lists lessons resting on one observer. Report only; see [Shared memory](#shared-memory-observers-depth-and-relayed). |
-| Lesson review decisions (`review/1.0`) | Written, not yet released (DMD-129). Only while a project switches the opt-in review on: a dream cycle holds a lesson below `trust.review_min` in `.agent/held/` instead of promoting it, and each decision appends a line to `review.jsonl`, covered by the stored roots. Checked by `dreamd doctor --trust` and `dreamd verify`, and copied by `dreamd audit export`. `dreamd review release` promotes a held lesson with a `released` line signed by the provenance key (the endorsement for that exact body), and `dreamd review reject` rejects it for good. While the review is on or any lesson is held, recall (HTTP, MCP `search_nodes`) carries `withheld: {count, reason}`, and `dreamd recall` prints the count on stderr. See [Lesson review](#lesson-review). |
+| Label evidence (`label/1.0`) | Written since 1.6.0. One line per event in `labels.jsonl`, recorded when the event is written; see [Label evidence](#label-evidence). Checked by `dreamd doctor --trust` and `dreamd verify`, and copied by `dreamd audit export` (DMD-252, since 1.6.0). |
+| `lesson_input` edges | Written since 1.6.0 (DMD-251). One per input a dream cycle used for a lesson it wrote, tagged with the cycle's `cycle_id`; see [Edge records](#edge-records). Covered by the stored root's bytes, not Merkle leaves. |
+| Trust labels at recall | Computed since 1.6.0 (DMD-251). Every recall hit and `blame` row carries a `trust` object, computed on read and never stored; see [Trust labels at recall](#trust-labels-at-recall). |
+| Observers, depth and relayed | Computed since 1.6.0 (DMD-254). Every `trust` object lists its observers, depth from an observation and whether a registered caller's hit was relayed; `doctor --trust` lists lessons resting on one observer. Report only; see [Shared memory](#shared-memory-observers-depth-and-relayed). |
+| Lesson review decisions (`review/1.0`) | Written since 1.6.0 (DMD-129). Only while a project switches the opt-in review on: a dream cycle holds a lesson below `trust.review_min` in `.agent/held/` instead of promoting it, and each decision appends a line to `review.jsonl`, covered by the stored roots. Checked by `dreamd doctor --trust` and `dreamd verify`, and copied by `dreamd audit export`. `dreamd review release` promotes a held lesson with a `released` line signed by the provenance key (the endorsement for that exact body), and `dreamd review reject` rejects it for good. While the review is on or any lesson is held, recall (HTTP, MCP `search_nodes`) carries `withheld: {count, reason}`, and `dreamd recall` prints the count on stderr. See [Lesson review](#lesson-review). |
 | Removal records (`removal/1.1`) | Written. One signed line per `dreamd forget` that cleared anything, `--proof` or not; see [Removal records](#removal-records). `dreamd doctor --provenance` lists them. dreamd 1.4.5 to 1.5 wrote `removal/1.0` lines with no label keys; they are still read. |
 | Provenance key and signatures | Written. One Ed25519 key per user in `~/.agent/provenance_key.json`; see [Signatures](#signatures). |
 | Proof object (`provenance-proof/1.0`) | Written by `dreamd proof`: the event's audit path to a stored root, and a copy of that signed root line. See [Proof object](#proof-object). |
 | Verification procedure | Implemented in `dreamd verify`, offline. It checks proofs, forget receipts, and a copied store's ledger, stored roots and removal records against each other. See [Verification](#verification). A standalone verifier crate and a WASM build are not shipped. |
-| Audit bundle (`audit-bundle/1.0`) | Written by `dreamd audit export`: copies of the provenance files (`labels.jsonl` and `review.jsonl` too, not yet released), any forget receipts named, a README for the auditor, and a signed manifest of every file's hash. Checked by `dreamd verify --bundle`. See [Audit bundle](#audit-bundle). |
+| Audit bundle (`audit-bundle/1.0`) | Written by `dreamd audit export`: copies of the provenance files (`labels.jsonl` and `review.jsonl` too, since 1.6.0), any forget receipts named, a README for the auditor, and a signed manifest of every file's hash. Checked by `dreamd verify --bundle`. See [Audit bundle](#audit-bundle). |
 | Forget receipt (`forget-receipt/1.2`) | Written by `dreamd forget --proof` and signed with the provenance key. It is a different file from the Proof object, described under [Commands](#commands) below. dreamd 1.4 and earlier wrote `forget-receipt/1.0`, and the 1.4.5 target wrote an unsigned `forget-receipt/1.1`; 1.2 keeps both sets of keys. |
 | Ledger repair | Not implemented. No command rewrites or truncates complete ledger lines. |
 
-**Why this format also matters beyond forgetting (future).** The ledger records which derived artifacts each event feeds. The same edges are the substrate a trust label would ride on: a scalar per event saying where it came from and how far to trust it, joined along these edges on derivation, so that whatever releases an effect can refuse one built on data below its label. That rule is direction, not shipped (see `ROADMAP.md`, "Direction — provenance and trust"). This page specifies the label evidence and the join (see [Label evidence](#label-evidence) and [Trust labels at recall](#trust-labels-at-recall), not yet released) and no consumer that refuses anything: labels trace, and no write or recall is refused for one.
+**Why this format also matters beyond forgetting.** The ledger records which derived artifacts each event feeds. The same edges carry the trust label: evidence recorded per event when it is written, joined along these edges at recall (see [Label evidence](#label-evidence) and [Trust labels at recall](#trust-labels-at-recall), since 1.6.0). Two consumers read the label, both opt-in: the lesson review holds a lesson below a threshold for a person ([Lesson review](#lesson-review)), and a recall can ask for a minimum label ([Minimum trust on recall](#minimum-trust-on-recall)). No write is ever refused for a label. A rule that refuses an effect built on data below its label is direction for 2.0, not shipped (see `ROADMAP.md`, "Direction: provenance and trust").
 
 Conformance keywords (MUST, SHOULD, MAY, MUST NOT) are used per [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119), same as [`SPEC.md`](../SPEC.md).
 
@@ -66,7 +66,7 @@ Notes on each kind:
 
 - **`lesson_citation`** names the file-level `citations` field that `LESSONS.md` frontmatter already carries ([`SPEC.md`](../SPEC.md), [schemas digest](./spec/schemas.md)). This format adds no lesson schema. The lesson id is the `id` attribute on the `<!-- dreamd:lesson -->` tag, which is the exemplar event's id.
 - **`recurrence`** mirrors `semantic/recurrence_counts.json`, which maps a `skill_action` cluster key to a count. The count is a property of the cluster, so the ledger records one edge from the exemplar to the key. A writer MUST NOT emit one `recurrence` edge per event that contributed to the count.
-- **`lesson_input`** (DMD-251, not yet released) lists every input a dream cycle used for a lesson it wrote: each member event of the cluster (the prompt carries them all), then any cited id not among them. The line's keys are the four above, then `cycle_id` (`cyc_` + a ULID whose time is the cycle's). The same `(from, to)` in a later cycle is a new line. Only the latest `cycle_id` seen for a lesson counts. A forget, a held `LESSONS.md` and a retirement write none. An edge from one lesson to another that would make a cycle among lesson inputs is refused at append: that edge is left out with a warning, the rest are written, and no event is ever refused. These lines are covered by every stored root's `ledger_sha256` but are not Merkle leaves, and `verify` does not count them as orphans or missing edges, so a forgotten or decayed input changes nothing there and a dreamd that does not know the kind (it skips it) recomputes the same root.
+- **`lesson_input`** (DMD-251, since 1.6.0) lists every input a dream cycle used for a lesson it wrote: each member event of the cluster (the prompt carries them all), then any cited id not among them. The line's keys are the four above, then `cycle_id` (`cyc_` + a ULID whose time is the cycle's). The same `(from, to)` in a later cycle is a new line. Only the latest `cycle_id` seen for a lesson counts. A forget, a held `LESSONS.md` and a retirement write none. An edge from one lesson to another that would make a cycle among lesson inputs is refused at append: that edge is left out with a warning, the rest are written, and no event is ever refused. These lines are covered by every stored root's `ledger_sha256` but are not Merkle leaves, and `verify` does not count them as orphans or missing edges, so a forgotten or decayed input changes nothing there and a dreamd that does not know the kind (it skips it) recomputes the same root.
 - A reader that meets an unknown `kind` SHOULD skip the line and continue.
 
 A real ledger after three learns and one dream cycle that promoted the `rust::clippy` cluster:
@@ -106,8 +106,8 @@ The implemented checker (`provenance::verify`) takes its leaves from well-formed
 - `ledger_sha256` is the SHA-256 of those bytes.
 - `root` is the Merkle root of those bytes, computed as above.
 - `removals_lines`, `removals_bytes` and `removals_sha256` cover `removals.jsonl` the same way: its first `removals_bytes` bytes, ending at a `\n`, holding `removals_lines` complete lines, and their SHA-256. A missing file is covered as 0 bytes. The three keys are written together; a 1.1 line stored before removal records has none of them and covers nothing there. A 1.0 line never has them.
-- `labels_lines`, `labels_bytes` and `labels_sha256` cover `labels.jsonl` ([Label evidence](#label-evidence)) the same way. Written together on every 1.2 line; a missing file is covered as 0 bytes. `doctor --provenance`, `doctor --trust` and `dreamd verify` check them (DMD-252, not yet released).
-- `review_lines`, `review_bytes` and `review_sha256` cover `review.jsonl` ([Lesson review](#lesson-review)) the same way. Written together on every 1.3 line, whether or not the review is on; a missing file is covered as 0 bytes (DMD-129, not yet released).
+- `labels_lines`, `labels_bytes` and `labels_sha256` cover `labels.jsonl` ([Label evidence](#label-evidence)) the same way. Written together on every 1.2 line; a missing file is covered as 0 bytes. `doctor --provenance`, `doctor --trust` and `dreamd verify` check them (DMD-252, since 1.6.0).
+- `review_lines`, `review_bytes` and `review_sha256` cover `review.jsonl` ([Lesson review](#lesson-review)) the same way. Written together on every 1.3 line, whether or not the review is on; a missing file is covered as 0 bytes (DMD-129, since 1.6.0).
 - `signature` is the provenance key's signature over the line without it ([Signatures](#signatures)). It is absent when the writer could not read or create the key: the line is stored anyway, a warning is logged, and the cycle or forget still commits.
 
 **When a root is stored.** Every commit of a dream cycle or `dreamd forget` (and a roll-forward of one after a crash) appends a line after it appends its ledger edges, whether or not it added any. Nothing is stored while the ledger is missing or empty, or when the last stored line already covers the same bytes, so a retried roll-forward stores one line. `index_doc` edges appended after the last stored root are covered by the next one.
@@ -168,7 +168,7 @@ A record that is deleted or edited after a root covering it was stored is report
 
 ## Label evidence
 
-**Not yet released (DMD-250).** `labels.jsonl` holds one line per event, written right after the event's own line is durable, by the same process and under the same project writer lock. It records the evidence the daemon observed for that write. A trust label says which channel a memory came through. It does not say that the memory is true, safe or correct. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
+**Since 1.6.0 (DMD-250).** `labels.jsonl` holds one line per event, written right after the event's own line is durable, by the same process and under the same project writer lock. It records the evidence the daemon observed for that write. A trust label says which channel a memory came through. It does not say that the memory is true, safe or correct. Each line is compact UTF-8 JSON terminated by one `\n`, with keys in this order:
 
 ```json
 {"schema_version":"label/1.0","event_id":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","at":"2026-12-04T18:00:00Z","label":"local_unverified","rank":20,"channel":"unix_socket","project_token":"ok","claimed_harness":"claude-code","content_origin":"model","trust_cap":"local_unverified","peer_pid":4242}
@@ -191,13 +191,13 @@ Nothing a caller sends raises a label: not `source_harness`, not an `x_trust` fi
 
 A lesson's label is not stored here or anywhere. It is computed at recall; see the next section.
 
-**What is checked (DMD-252, not yet released).** Label lines carry no signature of their own. Each signed stored root covers a prefix of `labels.jsonl` by length and SHA-256, as it covers the removal records, so a covered line that is edited or deleted is reported as `labels_changed` or `labels_shorter` by `dreamd doctor --provenance`, `dreamd doctor --trust` and `dreamd verify`, with no key file and no project. Each line must also parse as a `label/1.x` line with an event id, and a label this version knows must carry its own rank (`corrupt_label`). A label name this version does not know is not a fault: it reads by its rank. Lines appended after the newest stored root are not covered yet; the next dream cycle or forget covers them.
+**What is checked (DMD-252, since 1.6.0).** Label lines carry no signature of their own. Each signed stored root covers a prefix of `labels.jsonl` by length and SHA-256, as it covers the removal records, so a covered line that is edited or deleted is reported as `labels_changed` or `labels_shorter` by `dreamd doctor --provenance`, `dreamd doctor --trust` and `dreamd verify`, with no key file and no project. Each line must also parse as a `label/1.x` line with an event id, and a label this version knows must carry its own rank (`corrupt_label`). A label name this version does not know is not a fault: it reads by its rank. Lines appended after the newest stored root are not covered yet; the next dream cycle or forget covers them.
 
 What a check shows: the holder of the provenance key stored these label lines, and nobody changed them since. What it does not show: that the key holder was honest. A same-user process can read `~/.agent/provenance_key.json`, write new label lines and sign a new root over them. Only a checkpoint kept outside the store (a pushed commit, a CI witness, a bundle a teammate kept) shows that. And a label says which channel a memory came through, never that it is true.
 
 ## Registered clients
 
-**Not yet released (DMD-253).** The project token is shared by every harness in a project, so it cannot tell one agent from another. A registered client can:
+**Since 1.6.0 (DMD-253).** The project token is shared by every harness in a project, so it cannot tell one agent from another. A registered client can:
 
 ```text
 $ dreamd client register --name claude-code
@@ -215,7 +215,7 @@ What a valid MAC shows: the append came from a process that could read that clie
 
 ## Trust labels at recall
 
-**Not yet released (DMD-251).** Every recall hit (`GET /api/v1/recall`, MCP `search_nodes`) and every `dreamd blame` row carries a `trust` object, computed when the hit is returned and never written to disk:
+**Since 1.6.0 (DMD-251).** Every recall hit (`GET /api/v1/recall`, MCP `search_nodes`) and every `dreamd blame` row carries a `trust` object, computed when the hit is returned and never written to disk:
 
 ```json
 "trust":{"label":"legacy","rank":10,"lowest_source":"evt_01M3YEGYTBD28RKHZKAEDN1BVD","sources":3,"observers":["local"],"depth":1,"relayed":false,"stale":false,"computed_at":"2026-12-04T18:00:00Z"}
@@ -228,7 +228,7 @@ What a valid MAC shows: the append came from a process that could read that clie
 
 ### Shared memory: observers, depth and relayed
 
-**Not yet released (DMD-254).** Three more facts on every `trust` object answer the shared-memory source rules (DMD-37): an error one agent writes cannot pass as another agent's observation without that showing. They are computed at recall from the same label lines and ledger edges, never stored, and **report only: nothing is refused or hidden.**
+**Since 1.6.0 (DMD-254).** Three more facts on every `trust` object answer the shared-memory source rules (DMD-37): an error one agent writes cannot pass as another agent's observation without that showing. They are computed at recall from the same label lines and ledger edges, never stored, and **report only: nothing is refused or hidden.**
 
 - **`observers`**: who observed the live events the label was computed over, distinct and sorted. An event's observer is the registered client id (`cli_…`) when its label line's client MAC checked `ok` ([Registered clients](#registered-clients)). Otherwise it is `local` (a same-user channel the daemon checks, the daemon itself, or an event migrated to `legacy`) or `unknown` (no label line, or a line whose label is `unknown`, as `dreamd mcp --bind` writes). It is never the caller's `source_harness`. With several label lines for one event, the line that sets its label sets its observer. Empty with no live source.
 - **`depth`**: steps of inference from an observation. An event is `0`. A lesson is 1 plus the largest depth among the sources the join counts for it (the latest cycle's `lesson_input` edges and its current `LESSONS.md` citations), so a lesson built from a lesson is `2`. A lesson met again on its own chain (a cycle, only possible by hand) adds nothing, so depth always ends.
@@ -236,7 +236,7 @@ What a valid MAC shows: the append came from a process that could read that clie
 
 ### Minimum trust on recall
 
-**Not yet released (DMD-130).** A recall can name a minimum label: `min_trust=<label>` on `GET /api/v1/recall`, the `min_trust` argument of MCP `search_nodes` (in process and through the daemon), or `dreamd recall --min-trust <label>`. Hits whose `trust.label` ranks below it are left out. The filter runs before the top-`k` cut: the recall looks at up to 100 ranked hits and returns the first `k` that pass, in the same order as before. The body gains `"filtered": {"count": <n>, "reason": "below_min_trust", "min_trust": "<label>"}`, where `count` is how many hits were left out among those ranked above the last hit returned (or among every hit looked at, when fewer than `k` passed); `dreamd recall` prints `dreamd: filtered=<n> reason=below_min_trust min_trust=<label>` on stderr when `n` is above 0 and keeps its table.
+**Since 1.6.0 (DMD-130).** A recall can name a minimum label: `min_trust=<label>` on `GET /api/v1/recall`, the `min_trust` argument of MCP `search_nodes` (in process and through the daemon), or `dreamd recall --min-trust <label>`. Hits whose `trust.label` ranks below it are left out. The filter runs before the top-`k` cut: the recall looks at up to 100 ranked hits and returns the first `k` that pass, in the same order as before. The body gains `"filtered": {"count": <n>, "reason": "below_min_trust", "min_trust": "<label>"}`, where `count` is how many hits were left out among those ranked above the last hit returned (or among every hit looked at, when fewer than `k` passed); `dreamd recall` prints `dreamd: filtered=<n> reason=below_min_trust min_trust=<label>` on stderr when `n` is above 0 and keeps its table.
 
 - A lesson is filtered on its joined label, so one source below the minimum leaves the lesson out.
 - The filter reads labels and changes none. It never refuses a write, and `client=` plays no part in it (it is not proved).
@@ -254,7 +254,7 @@ The join is the minimum over ranks, so it is idempotent, commutative and associa
 
 ## Lesson review
 
-**Not yet released (DMD-129).** A team can switch on an opt-in review per project, so a lesson whose trust label is below a threshold is held for review instead of promoted into `LESSONS.md`. It is off by default: with `trust.review = "off"`, every lesson is promoted as before, no file below is written, and the cycle's output is byte for byte what it was. Labels and the review never refuse a write; only the promotion of a lesson is held. Settings: `trust.review` and `trust.review_min` in [docs/configuration.md](configuration.md#trust).
+**Since 1.6.0 (DMD-129).** A team can switch on an opt-in review per project, so a lesson whose trust label is below a threshold is held for review instead of promoted into `LESSONS.md`. It is off by default: with `trust.review = "off"`, every lesson is promoted as before, no file below is written, and the cycle's output is byte for byte what it was. Labels and the review never refuse a write; only the promotion of a lesson is held. Settings: `trust.review` and `trust.review_min` in [docs/configuration.md](configuration.md#trust).
 
 Each lesson a dream cycle writes is a candidate, keyed by its lesson id (`lsn_` + exemplar id) and the SHA-256 of its body (the cluster key and each lesson's id and text; not its time, prompt version or citations). Its label is the join of [Trust labels at recall](#trust-labels-at-recall) over the sources this cycle used for it (its `lesson_input` edges). Then:
 
@@ -350,8 +350,8 @@ An audit bundle is one folder an auditor can check on their own machine with no 
   ledger.jsonl       a copy of provenance/ledger.jsonl
   roots.jsonl        a copy of provenance/roots.jsonl
   removals.jsonl     a copy of provenance/removals.jsonl (0 bytes when there are none)
-  labels.jsonl       a copy of provenance/labels.jsonl (not yet released; a bundle from 1.4.6 to 1.5 has none)
-  review.jsonl       a copy of provenance/review.jsonl (not yet released; 0 bytes when the review never ran)
+  labels.jsonl       a copy of provenance/labels.jsonl (since 1.6.0; a bundle from 1.4.6 to 1.5 has none)
+  review.jsonl       a copy of provenance/review.jsonl (since 1.6.0; 0 bytes when the review never ran)
   receipts/          only when --receipt is passed: the forget receipts, by file name
 ```
 
@@ -477,7 +477,7 @@ Orphans are expected, and permanent, after anything that removes an event from t
 
 ### `dreamd doctor --trust`
 
-**Not yet released (DMD-252).** Runs the usual `dreamd doctor` checks and adds the trust label check. It reads the log, the ledger, the stored roots, `labels.jsonl`, `review.jsonl` and `LESSONS.md`, and writes nothing. On a clean store:
+**Since 1.6.0 (DMD-252).** Runs the usual `dreamd doctor` checks and adds the trust label check. It reads the log, the ledger, the stored roots, `labels.jsonl`, `review.jsonl` and `LESSONS.md`, and writes nothing. On a clean store:
 
 ```text
 trust: ok labels_lines=12 live_events=12
@@ -509,10 +509,10 @@ trust: 1 fault(s)  [WARNING: live events have no label line and read unknown; if
 | `trust: counter_rollback client=<id> labels_line=<n>` | Line `<n>` records an accepted counter for that client at or below an earlier accepted one. The writer accepts only rising counters, so this means a hand edit. Fault. |
 | `trust: counter_rollback=<n> harness_mismatch=<n> registered_clients=<n>` | Registered client checks ([Registered clients](#registered-clients)): rollbacks (each a fault, listed above), label lines whose registered name differs from the claimed harness (not a fault), and active clients. |
 | `trust: labels …`, `trust: channels …` | Live events per label (every label listed, an event with no line as `unknown`) and per channel of the line that set its label (`none` for no line). Not a fault. |
-| `trust: review_shorter roots_line=<n> …`, `trust: review_changed roots_line=<n> …`, `trust: corrupt_review review_line=<n>` | A covered review decision was deleted or edited, or a line of `review.jsonl` does not parse ([Lesson review](#lesson-review), DMD-129, not yet released). Fault. |
+| `trust: review_shorter roots_line=<n> …`, `trust: review_changed roots_line=<n> …`, `trust: corrupt_review review_line=<n>` | A covered review decision was deleted or edited, or a line of `review.jsonl` does not parse ([Lesson review](#lesson-review), DMD-129, since 1.6.0). Fault. |
 | `trust: review=<on\|off> review_min=<label> held=<n> released=<n> rejected=<n> withdrawn=<n>`, `trust: review last_cycle promoted=<n> held=<n> at=…` (or `last_cycle=none`), `trust: held lesson=<id> label=<l> review_min=<l> since=…` | The opt-in lesson review: whether it is on and its threshold, the lessons held now (the first 20 listed), decisions so far, and what the last cycle with candidates promoted and held. Report only, never a fault. |
-| `trust: unsigned_release review_line=<n>` | A `released` line with no signature, or one that does not verify, so it endorses nothing ([Lesson review](#lesson-review), DMD-129, not yet released). Fault. |
-| `trust: single_observer_lessons=<n>`, `trust: single_observer lesson=<id> observer=<o> sources=<n>` | Lessons in `LESSONS.md` with at least one live source whose live sources all come from one observer ([Shared memory](#shared-memory-observers-depth-and-relayed), DMD-254, not yet released): where one agent repeating itself can look like broad support. The first 20 are listed, then a count. Report only, never a fault. |
+| `trust: unsigned_release review_line=<n>` | A `released` line with no signature, or one that does not verify, so it endorses nothing ([Lesson review](#lesson-review), DMD-129, since 1.6.0). Fault. |
+| `trust: single_observer_lessons=<n>`, `trust: single_observer lesson=<id> observer=<o> sources=<n>` | Lessons in `LESSONS.md` with at least one live source whose live sources all come from one observer ([Shared memory](#shared-memory-observers-depth-and-relayed), DMD-254, since 1.6.0): where one agent repeating itself can look like broad support. The first 20 are listed, then a count. Report only, never a fault. |
 
 What a clean check shows and does not show is in [Label evidence](#label-evidence): the key holder stored these labels and nobody changed them, not that the key holder was honest. A label says which channel a memory came through, never that it is true. `doctor --trust` refuses nothing and changes no label.
 

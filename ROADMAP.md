@@ -133,6 +133,32 @@ BM25 × salience.
   reported. A SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops
   the native daemon.
 
+## Shipped in v1.6.0
+
+Trust labels. Every memory says which channel it came through, and a team can
+hold low-trust lessons for a person. Recall is unchanged by default: BM25 ×
+salience, same hits, same order.
+
+- **Trust labels.** Each event's label evidence is recorded when it is
+  written, and every recall hit and `blame` row carries a `trust` object
+  computed at recall: its label, its sources, who observed them, how many
+  steps of inference it is from an observation, and whether another agent
+  relayed it. A label says which channel a memory came through, not that it
+  is true.
+- **Registered clients.** `dreamd client register` gives a harness its own
+  key, and `dreamd mcp --client` signs every append with it, so its memories
+  read `registered_client`.
+- **An opt-in lesson review.** With `trust.review = "on"`, a lesson below
+  `trust.review_min` is held in `.agent/held/` instead of promoted, until a
+  person releases it (a signed endorsement) or rejects it.
+- **A minimum trust label on recall.** `min_trust` on HTTP and MCP, and
+  `dreamd recall --min-trust`, leave out hits below it and count them.
+- **Per-project tokens.** A caller reaches a project's memory through the
+  shared daemon only with that project's token.
+- **Checks.** `dreamd doctor --trust`, `dreamd verify` and `dreamd audit
+  export` cover the label lines and the review decisions.
+- **Fixes**, listed in [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Shipped in v1.5.0
 
 Install once per user, and a forget that reaches further. Recall is unchanged:
@@ -183,7 +209,11 @@ The trust baseline. Recall is unchanged: BM25 × salience.
 
 ## Next
 
-- **Per-project isolation**, then hardening and fixes from design partners.
+- **Source receipts** (1.7): exact recall, capture hooks and a source store,
+  so a memory can point at the bytes it came from.
+- **A memory integrity benchmark**: removal completeness, provenance
+  correctness, and held versus promoted lessons.
+- Hardening and fixes from design partners.
 - **An OpenCode adapter** only if a design partner needs it.
 
 ## Planned for 2.0
@@ -210,10 +240,9 @@ The trust baseline. Recall is unchanged: BM25 × salience.
   ([`docs/provenance.md`](docs/provenance.md)), and `dreamd audit export`
   (one signed bundle to hand over) in v1.4.6. Still to come: a standalone
   verifier crate and a WASM build.
-- **Trust labels with an opt-in review (target: 2.0).** A label on every memory
-  saying where it came from and how far to trust it. A team that switches on
-  the opt-in review holds a lesson below the trust threshold for review instead
-  of promoting it. Needs its own spec first.
+- **Trust tiers (target: 2.0).** Trust labels, the opt-in review and the
+  recall filter shipped in v1.6.0. Still to come: the recall tiers (VERBATIM,
+  CITED, REPORTED, INFERRED) and one gate that every change goes through.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy
   while they run on your own hardware, so your memory never leaves the
   building. Not offered yet.
@@ -224,17 +253,14 @@ The trust baseline. Recall is unchanged: BM25 × salience.
 ## Direction: provenance and trust
 
 Direction, not a dated commitment. The provenance ledger
-([`docs/provenance.md`](docs/provenance.md)) is the spine of a chain that
-shipped in v1.0.0: recording (BZR-155), `doctor --provenance` (BZR-148), the
-forget cascade (BZR-158) and `forget --proof` (BZR-151). What shipped records
-derivation only, with no trust label; stored roots and receipts are signed from
-v1.4.5. Beyond that chain, the ledger
-is where a **trust label** would live: a label on every memory saying where it
-came from and how far to trust it, joined along provenance edges. A team that
-switches on the opt-in review can hold a lesson below its threshold for a person
-to look at before it is promoted. dreamd traces and removes; it does not stop a
-memory from being written. The label needs its own spec before any code. Today
-`source_harness` is caller-asserted and nothing verifies it.
+([`docs/provenance.md`](docs/provenance.md)) records which event fed which
+index document and lesson, and from v1.6.0 it carries a **trust label**: label
+evidence recorded when each event is written, joined along provenance edges at
+recall. Two opt-in consumers read it: the lesson review and the minimum-trust
+filter on recall. dreamd traces and removes; it never refuses a write because
+of a label. Next is one gate that every change goes through, so a rule can act
+on a label in one place, and recall tiers that say how directly a memory is
+backed by its source.
 
 ## Principles that won't change
 
