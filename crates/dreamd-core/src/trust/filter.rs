@@ -70,7 +70,9 @@ pub fn search_k(k: usize, min: Option<Label>) -> usize {
 
 /// Keep the first `k` of `results` (ranked, best first) whose label ranks at
 /// or above `min`, and count the hits dropped before the last one kept.
-/// With no `index` every hit is dropped. Pure apart from the index's memo.
+/// With no `index`, or an index whose inputs were not all read
+/// ([`TrustIndex::complete`]), every hit is dropped. Pure apart from the
+/// index's memo.
 #[must_use]
 pub fn apply(
     results: Vec<RecallResult>,
@@ -78,6 +80,7 @@ pub fn apply(
     index: Option<&TrustIndex>,
     min: Label,
 ) -> (Vec<RecallResult>, Filtered) {
+    let index = index.filter(|ix| ix.complete());
     let mut kept = Vec::with_capacity(k.min(results.len()));
     let mut count = 0u64;
     for hit in results {

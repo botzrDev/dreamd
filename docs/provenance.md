@@ -240,7 +240,7 @@ What a valid MAC shows: the append came from a process that could read that clie
 
 - A lesson is filtered on its joined label, so one source below the minimum leaves the lesson out.
 - The filter reads labels and changes none. It never refuses a write, and `client=` plays no part in it (it is not proved).
-- When the label inputs cannot be read, every hit is left out, because none can be shown to meet the minimum. Without `min_trust` such a recall returns its hits without `trust`, as before.
+- When the label inputs cannot be read, every hit is left out, because none can be shown to meet the minimum. The same holds when `LESSONS.md` exists but cannot be read or parsed: a lesson's join could miss a citation below the minimum, so no hit is trusted. Without `min_trust` such a recall returns its hits as before.
 - An unknown label name is refused: `400` on HTTP, `-32602` on MCP, a usage error for `dreamd recall`.
 - Without a minimum, recall is unchanged: same hits, same order, no `filtered` key.
 

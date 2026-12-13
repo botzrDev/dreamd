@@ -992,4 +992,18 @@ fn min_trust_filter_keeps_rank_order_and_counts_the_drops_before_the_last_kept()
     let (kept, f) = apply(vec![lesson], 5, Some(&index), Label::LocalUnverified);
     assert!(kept.is_empty());
     assert_eq!(f.count, 1);
+
+    // A LESSONS.md that exists but does not parse leaves the lesson joins
+    // incomplete: the filter fails closed and drops every hit, while plain
+    // trust lookups still answer.
+    std::fs::write(s.root.lessons_md(), "---\nnot a lessons file\n").unwrap();
+    let index = TrustIndex::load(&s.root, NOW).unwrap();
+    assert!(!index.complete());
+    assert_eq!(
+        index.trust_of(&eid('B')).label,
+        Label::LocalUnverified.as_str()
+    );
+    let (kept, f) = apply(ranked(), 5, Some(&index), Label::Unknown);
+    assert!(kept.is_empty());
+    assert_eq!(f.count, 5);
 }
