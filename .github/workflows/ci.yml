@@ -801,6 +801,9 @@ jobs:
       - name: Forget end to end (store, receipt, printed history rewrite)
         run: timeout 300 bash scripts/forget/forget-e2e.sh target/release/dreamd
 
+      - name: Trust labels end to end (labels, review, min_trust, bundle, token)
+        run: timeout 300 bash scripts/trust/trust-e2e.sh target/release/dreamd
+
   # ── Notify on main CI failure (WEG-257) ──────────────────────────────────────
   notify-failure:
     name: Notify on main CI failure

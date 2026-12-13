@@ -26,6 +26,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **CI runs the trust work end to end on the release binary.** A new `scripts/trust/trust-e2e.sh`, a step of the required `upgrade-and-forget` job, registers a client and checks labels at append (signed appends sent in parallel), the `trust` object at recall, the review's hold, release and reject across two cycles, `min_trust` on the CLI, MCP and HTTP, `doctor --trust`, an audit bundle and the project token through the daemon. `scripts/upgrade/upgrade-smoke.sh` now also checks that a 1.5.0 store's events read `legacy`, that `doctor --trust` passes on it, and that the daemon mints its project token and refuses a request without it. See [docs/ci.md](docs/ci.md#upgrade-and-forget-end-to-end).
+
 - **A caller reaches a project's memory through the daemon only with that project's token** (DMD-131). Each project now has a token in `<project>/.agent/.dreamd/project_token` (gitignored with the rest of `.agent/.dreamd/`, `0600` on Unix). Every request that names a project in `X-Agent-Root` must send it as `X-Dreamd-Project-Token`; without it, or with another project's token, the daemon answers `403` and runs no handler. `dreamd init` writes the token for a new store, and the daemon writes it on the first request for a store that has none, so existing projects need no step. `dreamd mcp` and the `dreamd dream` proxy read it from the store they found, and send a call once more when the daemon has just written it, so no harness config changes. curl and script callers add `-H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")"`. An agent confined to its own project folder can now recall and append only that project's memory through the shared daemon socket. A process that runs as you and can read every project is not limited by it. See [SECURITY.md](SECURITY.md#same-user-cross-project-surface) and [docs/http-api.md](docs/http-api.md#project-tokens).
 
 - **The install check also checks the per-user install.** For 1.5.0 and later, `.github/workflows/install-check.yml` now fails when `setup --yes` does not add `dreamd` to `~/.claude.json` and the block to `~/.claude/CLAUDE.md`, or writes a project `.mcp.json`.
@@ -33,6 +35,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **serde_json 1.0.149 to 1.0.157** for RUSTSEC-2026-0649 (deserializing `RawValue` from a map skipped JSON validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the stack), both published Dec 6, 2026. Lockfile only; no code change.
 
 - **The air-gapped guide now uses the 1.5.0 release.** [docs/air-gapped.md](docs/air-gapped.md) names the v1.5.0 tag, its `linux-x86_64.tar.gz` checksum, provenance bundle and version line. The offline smoke test passed with the 1.5.0 Linux binary under `unshare --net`.
+
+### Fixed
+
+- **A registered client's appends sent in parallel all read `registered_client`.** `dreamd mcp --client` signed each append with a counter, but parallel tool calls, which harnesses send, could reach the writer in another order than they were signed. The writer refuses a counter at or below the last one it saw, so an earlier-signed append that arrived late read `replayed` and was labelled `local_unverified`: one of three parallel appends did in the new end-to-end test. A client's signed appends now go to the writer one at a time, in the order they were signed. Unsigned appends are unchanged. Library: `ClientSigner::in_order`.
 
 ## [1.5.0] - 2026-12-03
 

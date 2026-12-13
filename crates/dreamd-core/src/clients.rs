@@ -563,6 +563,10 @@ pub struct ClientSigner {
     root: AgentRoot,
     selector: String,
     state: Mutex<SignerState>,
+    /// Held from [`Self::sign`] until the append is written (see
+    /// [`Self::in_order`]), so the writer sees this client's counters in the
+    /// order they were signed.
+    order: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -580,7 +584,18 @@ impl ClientSigner {
             root,
             selector: selector.into(),
             state: Mutex::new(SignerState::default()),
+            order: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Wait for this client's earlier signed appends to be written, and hold
+    /// the next turn until the guard drops. The writer refuses a counter at
+    /// or below the last one it saw (`replayed`), so two appends signed in
+    /// one order and written in the other would label the first
+    /// `local_unverified`. A harness that sends tool calls in parallel did
+    /// exactly that. Hold the guard across [`Self::sign`] and the append.
+    pub async fn in_order(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.order.lock().await
     }
 
     /// The client this signer was asked to sign as.
