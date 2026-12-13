@@ -56,18 +56,21 @@ impl RecallIngress {
             results: results.into_iter().map(Self::map_one).collect(),
             citations: None,
             withheld: None,
+            filtered: None,
         }
     }
 
     /// The recall body with every optional part: `citations` when
     /// `explain_at` is the recall's clock reading, each hit's `trust` from
-    /// `index` as `caller` sees it, and the `withheld` count (DMD-129).
+    /// `index` as `caller` sees it, the `withheld` count (DMD-129) and the
+    /// `filtered` count of a `min_trust` recall (DMD-130).
     pub fn to_json_full(
         results: Vec<RecallResult>,
         explain_at: Option<i64>,
         index: Option<&crate::trust::TrustIndex>,
         caller: Option<&str>,
         withheld: Option<crate::review::Withheld>,
+        filtered: Option<crate::trust::filter::Filtered>,
     ) -> String {
         let citations = explain_at.map(|now_sec| {
             results
@@ -81,6 +84,7 @@ impl RecallIngress {
         }
         resp.citations = citations;
         resp.withheld = withheld;
+        resp.filtered = filtered;
         serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"results":[]}"#.to_string())
     }
 

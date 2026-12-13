@@ -25,5 +25,8 @@ Options:
       --without-cluster <WITHOUT_CLUSTER>
           Drop hits whose skill_action equals this prefix or extends it with `::`
 
+      --min-trust <MIN_TRUST>
+          Leave out hits whose trust label ranks below this one: unknown, legacy, local_unverified, registered_client or daemon
+
   -h, --help
           Print help

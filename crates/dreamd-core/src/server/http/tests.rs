@@ -4964,3 +4964,53 @@ async fn recall_reports_lessons_withheld_for_review() {
     assert_eq!(json["withheld"]["count"], 1, "{json}");
     assert_eq!(json["withheld"]["reason"], "held_for_review", "{json}");
 }
+
+/// DMD-130: `min_trust=` leaves out hits below it before top-k and adds a
+/// `filtered` count; an unknown name is a 400; without it recall is
+/// unchanged.
+#[tokio::test]
+async fn recall_min_trust_filters_and_counts() {
+    let (dir, _root_str, router) = real_router_with_dir();
+    let root = dir.path();
+    let (status, body) = learn_for(&router, root, "zeta130 filter probe").await;
+    assert!(status.is_success(), "{body}");
+    recall_until_found(&router, root, "zeta130").await;
+
+    let get = |q: String| {
+        let router = router.clone();
+        async move {
+            let (status, body) = request_for(&router, "GET", &q, root, None).await;
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            (status, json, body)
+        }
+    };
+
+    let (_, json, _) = get("/api/v1/recall?q=zeta130&k=5".into()).await;
+    assert!(
+        json.get("filtered").is_none(),
+        "unchanged by default: {json}"
+    );
+    let label = json["results"][0]["trust"]["label"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // At the hit's own label it is kept, and the count is 0.
+    let (status, json, _) = get(format!("/api/v1/recall?q=zeta130&k=5&min_trust={label}")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["results"].as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(
+        json["filtered"],
+        serde_json::json!({"count": 0, "reason": "below_min_trust", "min_trust": label}),
+        "{json}"
+    );
+
+    // Above every label an append can earn without a client: left out.
+    let (_, json, _) = get("/api/v1/recall?q=zeta130&k=5&min_trust=daemon".into()).await;
+    assert_eq!(json["results"], serde_json::json!([]), "{json}");
+    assert_eq!(json["filtered"]["count"], 1, "{json}");
+
+    let (status, _, body) = get("/api/v1/recall?q=zeta130&min_trust=trusted".into()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("unknown label \\\"trusted\\\""), "{body}");
+}

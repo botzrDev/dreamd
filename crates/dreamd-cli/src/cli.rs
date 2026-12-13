@@ -594,6 +594,9 @@ pub struct RecallArgs {
     /// Drop hits whose skill_action equals this prefix or extends it with `::`.
     #[arg(long = "without-cluster", action = ArgAction::Append)]
     pub without_cluster: Vec<String>,
+    /// Leave out hits whose trust label ranks below this one: unknown, legacy, local_unverified, registered_client or daemon.
+    #[arg(long = "min-trust", value_parser = dreamd_core::trust::filter::parse_min_trust)]
+    pub min_trust: Option<dreamd_core::labels::Label>,
 }
 
 /// The `-k` parser of `dreamd recall` and `dreamd blame` (DRM-109): a whole
@@ -1612,6 +1615,7 @@ fn run_recall(args: RecallArgs) -> ExitCode {
         args.k,
         args.explain,
         &exclusion,
+        args.min_trust,
         now_sec,
         &mut out,
         &mut err,
@@ -3322,6 +3326,30 @@ mod tests {
             }
             _ => panic!("expected Recall"),
         }
+    }
+
+    /// DMD-130: `--min-trust` takes a label name and refuses any other.
+    #[test]
+    fn parses_recall_min_trust() {
+        let cli =
+            Cli::try_parse_from(["dreamd", "recall", "tokio", "--min-trust", "legacy"]).unwrap();
+        match cli.command {
+            Some(Command::Recall(args)) => {
+                assert_eq!(args.min_trust, Some(dreamd_core::labels::Label::Legacy));
+            }
+            _ => panic!("expected Recall"),
+        }
+        let cli = Cli::try_parse_from(["dreamd", "recall", "tokio"]).unwrap();
+        match cli.command {
+            Some(Command::Recall(args)) => assert_eq!(args.min_trust, None),
+            _ => panic!("expected Recall"),
+        }
+        let err = match Cli::try_parse_from(["dreamd", "recall", "tokio", "--min-trust", "trusted"])
+        {
+            Ok(_) => panic!("unknown label accepted"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("unknown label \"trusted\""), "{err}");
     }
 
     #[test]

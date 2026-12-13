@@ -64,6 +64,7 @@ use crate::lessons;
 use crate::provenance::{self, RemovalLine};
 
 pub mod check;
+pub mod filter;
 
 /// A hit's computed trust: the `trust` object on every recall hit and blame
 /// row. A snapshot: `computed_at` says when.
@@ -176,6 +177,10 @@ pub struct TrustIndex {
     ledger_citations: HashMap<String, Vec<String>>,
     /// Lesson `lsn_` id → the citations its `LESSONS.md` section names now.
     section_citations: HashMap<String, Vec<String>>,
+    /// `LESSONS.md` exists but could not be read or parsed, so
+    /// `section_citations` may be missing sources. Ordinary recall carries
+    /// on; a minimum-trust filter drops every hit (DMD-130).
+    lessons_unread: bool,
     /// Forgotten event id → the lowest cap its removal records keep.
     caps: HashMap<String, Label>,
     /// Computed answers, by id.
@@ -224,6 +229,14 @@ impl Joined {
 }
 
 impl TrustIndex {
+    /// Whether every trust input was read. `false` when `LESSONS.md` exists
+    /// but could not be read or parsed: lesson joins may miss a lower-trust
+    /// citation, so a minimum-trust filter must not trust any hit.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        !self.lessons_unread
+    }
+
     /// Read the store's log, ledger, label lines, removal records and
     /// `LESSONS.md`. Missing files read as empty. `now_sec` stamps
     /// `computed_at`.
@@ -250,15 +263,20 @@ impl TrustIndex {
         let sources = provenance::lesson_sources(&ledger);
 
         let mut section_citations: HashMap<String, Vec<String>> = HashMap::new();
-        if let Ok(doc) = lessons::read_lessons_doc(&agent_root.lessons_md()) {
-            for section in &doc.sections {
-                if let Some(exemplar) = section.lessons.first() {
-                    section_citations
-                        .entry(format!("lsn_{}", exemplar.id))
-                        .or_default()
-                        .extend(section.citations.iter().cloned());
+        let mut lessons_unread = false;
+        match lessons::read_lessons_doc(&agent_root.lessons_md()) {
+            Ok(doc) => {
+                for section in &doc.sections {
+                    if let Some(exemplar) = section.lessons.first() {
+                        section_citations
+                            .entry(format!("lsn_{}", exemplar.id))
+                            .or_default()
+                            .extend(section.citations.iter().cloned());
+                    }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => lessons_unread = true,
         }
 
         let mut caps: HashMap<String, Label> = HashMap::new();
@@ -292,6 +310,7 @@ impl TrustIndex {
             latest_inputs: sources.latest_inputs,
             ledger_citations: sources.citations,
             section_citations,
+            lessons_unread,
             caps,
             memo: Mutex::new(HashMap::new()),
         })

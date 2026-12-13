@@ -190,6 +190,26 @@ pub trait MemoryStore: Send + Sync {
         self.recall_json(query, k).await
     }
 
+    /// [`Self::recall_json_as`] with an optional minimum trust label
+    /// (DMD-130): hits whose label ranks below `min_trust` are left out
+    /// before top-k, and the body gains a top-level `filtered` count. With
+    /// `None` it is [`Self::recall_json_as`]. A store that cannot filter
+    /// refuses a minimum instead of answering unfiltered.
+    async fn recall_json_min(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+        min_trust: Option<crate::labels::Label>,
+    ) -> Result<String, MemoryStoreError> {
+        match min_trust {
+            None => self.recall_json_as(query, k, caller).await,
+            Some(_) => Err(MemoryStoreError::invalid(
+                "min_trust is not supported by this memory store",
+            )),
+        }
+    }
+
     /// Durably append one learning.
     async fn append(&self, req: AppendRequest) -> Result<LearnResponse, MemoryStoreError>;
 }
@@ -224,21 +244,40 @@ pub(crate) fn recall_to_json_trusted(
     k: u32,
     now_sec: i64,
     caller: Option<&str>,
+    min_trust: Option<crate::labels::Label>,
 ) -> tantivy::Result<String> {
     let (_, schema_fields) = crate::index::build_schema();
-    let results = crate::recall(reader, &schema_fields, query, k as usize, now_sec)?;
+    let search_k = crate::trust::filter::search_k(k as usize, min_trust);
+    let results = crate::recall(reader, &schema_fields, query, search_k, now_sec)?;
     // DMD-129: how many lessons are held for review, never served.
     let withheld = crate::review::withheld(root);
-    Ok(match crate::trust::cached(root, now_sec) {
-        Ok(index) => {
-            let caller = crate::trust::registered_caller(root, caller);
-            RecallIngress::to_json_full(results, None, Some(&*index), caller.as_deref(), withheld)
-        }
+    let index = match crate::trust::cached(root, now_sec) {
+        Ok(index) => Some(index),
         Err(e) => {
             tracing::warn!(error = %e, "recall: trust labels could not be computed");
-            RecallIngress::to_json_full(results, None, None, None, withheld)
+            None
         }
-    })
+    };
+    // DMD-130: with a minimum, keep the first `k` hits at or above it.
+    let (results, filtered) = match min_trust {
+        Some(min) => {
+            let (kept, filtered) =
+                crate::trust::filter::apply(results, k as usize, index.as_deref(), min);
+            (kept, Some(filtered))
+        }
+        None => (results, None),
+    };
+    let caller = index
+        .as_ref()
+        .and_then(|_| crate::trust::registered_caller(root, caller));
+    Ok(RecallIngress::to_json_full(
+        results,
+        None,
+        index.as_deref(),
+        caller.as_deref(),
+        withheld,
+        filtered,
+    ))
 }
 
 // In-process adapter
@@ -325,6 +364,7 @@ impl InProcessStore {
         query: &str,
         k: u32,
         caller: Option<&str>,
+        min_trust: Option<crate::labels::Label>,
     ) -> Result<String, MemoryStoreError> {
         let reader = if let Some(pinned) = &self.pinned {
             pinned.index.reader().clone()
@@ -349,7 +389,7 @@ impl InProcessStore {
             handle.reader().clone()
         };
         let now_sec = chrono::Utc::now().timestamp();
-        recall_to_json_trusted(&reader, root, query, k, now_sec, caller)
+        recall_to_json_trusted(&reader, root, query, k, now_sec, caller, min_trust)
             .map_err(|e| MemoryStoreError::invalid(format!("recall failed: {e}")))
     }
 }
@@ -357,7 +397,7 @@ impl InProcessStore {
 #[async_trait::async_trait]
 impl MemoryStore for InProcessStore {
     async fn recall_json(&self, query: &str, k: u32) -> Result<String, MemoryStoreError> {
-        self.recall_json_as(query, k, None).await
+        self.recall_json_min(query, k, None, None).await
     }
 
     async fn recall_json_as(
@@ -365,6 +405,16 @@ impl MemoryStore for InProcessStore {
         query: &str,
         k: u32,
         caller: Option<&str>,
+    ) -> Result<String, MemoryStoreError> {
+        self.recall_json_min(query, k, caller, None).await
+    }
+
+    async fn recall_json_min(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+        min_trust: Option<crate::labels::Label>,
     ) -> Result<String, MemoryStoreError> {
         // The same limits the daemon and its client apply (BZR-1301,
         // DRM-109), so one call gets one answer in both modes.
@@ -395,11 +445,11 @@ impl MemoryStore for InProcessStore {
                     .appended;
                 pinned.index.recall_flusher().commit_pending(appended).await;
             }
-            self.recall_local(root, query, k, caller)
+            self.recall_local(root, query, k, caller, min_trust)
         }
         #[cfg(not(unix))]
         {
-            let _ = (root, query, k, caller);
+            let _ = (root, query, k, caller, min_trust);
             Ok(EMPTY_RESULTS.to_string())
         }
     }
@@ -497,6 +547,16 @@ impl NotSetUpStore {
 #[async_trait::async_trait]
 impl MemoryStore for NotSetUpStore {
     async fn recall_json(&self, _query: &str, _k: u32) -> Result<String, MemoryStoreError> {
+        Err(MemoryStoreError::invalid(self.message.clone()))
+    }
+
+    async fn recall_json_min(
+        &self,
+        _query: &str,
+        _k: u32,
+        _caller: Option<&str>,
+        _min_trust: Option<crate::labels::Label>,
+    ) -> Result<String, MemoryStoreError> {
         Err(MemoryStoreError::invalid(self.message.clone()))
     }
 
@@ -655,7 +715,7 @@ impl DaemonStore {
 #[async_trait::async_trait]
 impl MemoryStore for DaemonStore {
     async fn recall_json(&self, query: &str, k: u32) -> Result<String, MemoryStoreError> {
-        self.recall_json_as(query, k, None).await
+        self.recall_json_min(query, k, None, None).await
     }
 
     async fn recall_json_as(
@@ -664,9 +724,19 @@ impl MemoryStore for DaemonStore {
         k: u32,
         caller: Option<&str>,
     ) -> Result<String, MemoryStoreError> {
+        self.recall_json_min(query, k, caller, None).await
+    }
+
+    async fn recall_json_min(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+        min_trust: Option<crate::labels::Label>,
+    ) -> Result<String, MemoryStoreError> {
         let (status, body) = self
             .send_for_project(
-                || build_recall_request_as(query, k, caller, &self.agent_root_header),
+                || build_recall_request_min(query, k, caller, min_trust, &self.agent_root_header),
                 map_transport_error,
             )
             .await?;
@@ -740,10 +810,24 @@ pub(crate) fn build_recall_request(
 /// [`build_recall_request`] with `&client=<caller>` added when there is a
 /// caller (DMD-254), so the daemon sets each hit's `relayed` for it. With no
 /// caller the request is byte-identical to [`build_recall_request`].
+#[cfg(test)]
 pub(crate) fn build_recall_request_as(
     query: &str,
     k: u32,
     caller: Option<&str>,
+    agent_root_header: &str,
+) -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError> {
+    build_recall_request_min(query, k, caller, None, agent_root_header)
+}
+
+/// [`build_recall_request_as`] with `&min_trust=<label>` added when there is
+/// a minimum (DMD-130). With none the request is byte-identical to
+/// [`build_recall_request_as`].
+pub(crate) fn build_recall_request_min(
+    query: &str,
+    k: u32,
+    caller: Option<&str>,
+    min_trust: Option<crate::labels::Label>,
     agent_root_header: &str,
 ) -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError> {
     if let Some(msg) = crate::daemon_client::agent_root_header_refusal(agent_root_header) {
@@ -759,6 +843,10 @@ pub(crate) fn build_recall_request_as(
     if let Some(caller) = caller.map(str::trim).filter(|c| !c.is_empty()) {
         uri.push_str("&client=");
         uri.push_str(&percent_encode_query(caller));
+    }
+    if let Some(min) = min_trust {
+        uri.push_str("&min_trust=");
+        uri.push_str(min.as_str());
     }
     hyper::Request::builder()
         .method(hyper::Method::GET)
@@ -1817,6 +1905,29 @@ mod tests {
             crate::ingress::wire::RecallParams::from_query("q=tokio&k=5&client=claude%20code")
                 .unwrap();
         assert_eq!(parsed.client.as_deref(), Some("claude code"));
+    }
+
+    /// DMD-130: the daemon client sends `min_trust=` after `client=`; with
+    /// no minimum the request is unchanged.
+    #[test]
+    fn build_recall_request_min_adds_the_minimum() {
+        let req = build_recall_request_min(
+            "tokio",
+            5,
+            Some("cursor"),
+            Some(crate::labels::Label::LocalUnverified),
+            "/home/u/project",
+        )
+        .expect("builds");
+        assert_eq!(
+            req.uri().to_string(),
+            "/api/v1/recall?q=tokio&k=5&client=cursor&min_trust=local_unverified"
+        );
+        let req = build_recall_request_min("tokio", 5, None, None, "/home/u/project").unwrap();
+        assert_eq!(req.uri().to_string(), "/api/v1/recall?q=tokio&k=5");
+        let parsed =
+            crate::ingress::wire::RecallParams::from_query("q=tokio&min_trust=legacy").unwrap();
+        assert_eq!(parsed.min_trust.as_deref(), Some("legacy"));
     }
 
     /// The `X-Agent-Root` a built request carries, as a string.

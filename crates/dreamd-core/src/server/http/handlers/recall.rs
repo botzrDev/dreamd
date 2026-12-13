@@ -27,6 +27,7 @@ fn recall_to_json_excluding(
     k: u32,
     exclusion: &RecallExclusion,
     now_sec: i64,
+    min_trust: Option<crate::labels::Label>,
 ) -> tantivy::Result<String> {
     let (query, explain, client) = (
         params.q.as_str(),
@@ -38,7 +39,7 @@ fn recall_to_json_excluding(
         reader,
         &schema_fields,
         query,
-        k as usize,
+        crate::trust::filter::search_k(k as usize, min_trust),
         exclusion,
         now_sec,
     )?;
@@ -57,6 +58,15 @@ fn recall_to_json_excluding(
         .as_ref()
         .and_then(|_| crate::trust::registered_caller(root, client));
     let caller = caller.as_deref();
+    // DMD-130: with a minimum, keep the first `k` hits at or above it.
+    let (results, filtered) = match min_trust {
+        Some(min) => {
+            let (kept, filtered) =
+                crate::trust::filter::apply(results, k as usize, trust.as_deref(), min);
+            (kept, Some(filtered))
+        }
+        None => (results, None),
+    };
     // DMD-129: how many lessons are held for review, never served.
     let withheld = crate::review::withheld(root);
     Ok(RecallIngress::to_json_full(
@@ -65,6 +75,7 @@ fn recall_to_json_excluding(
         trust.as_deref(),
         caller,
         withheld,
+        filtered,
     ))
 }
 
@@ -83,12 +94,16 @@ fn recall_to_json_excluding(
 ///   (BZR-194). Citations cover the filtered hits. No cluster parameter.
 /// * `client` (optional) — the registered client id or name making this
 ///   recall (DMD-254). Sets each hit's `trust.relayed`; never filters.
+/// * `min_trust` (optional) — a trust label name (DMD-130). Hits whose
+///   label ranks below it are left out before top-k, and a top-level
+///   `filtered: {count, reason, min_trust}` says how many.
 ///
 /// # Responses
 /// * `200` — `{"results":[{"id","score","bm25","salience","source","content","metadata":{…}}]}`,
 ///   plus `"citations":[…]` when `explain=1`
-/// * `400` — `q` missing, `k` not an unsigned integer, or `k` over
-///   [`MAX_RECALL_K`] (`{"error": k_too_large_message()}`)
+/// * `400` — `q` missing, `k` not an unsigned integer, `k` over
+///   [`MAX_RECALL_K`] (`{"error": k_too_large_message()}`), or a
+///   `min_trust` that names no label
 /// * `414` — `q` over [`MAX_RECALL_QUERY_BYTES`] once decoded (BZR-1301)
 /// * `500` — the index could not be opened or searched
 pub(crate) async fn get_recall(
@@ -114,6 +129,14 @@ pub(crate) async fn get_recall(
     if k > MAX_RECALL_K {
         return error_400(&k_too_large_message());
     }
+    // DMD-130: an unknown label name is refused before the search.
+    let min_trust = match params.min_trust.as_deref() {
+        Some(name) => match crate::trust::filter::parse_min_trust(name) {
+            Ok(label) => Some(label),
+            Err(msg) => return error_400(&msg),
+        },
+        None => None,
+    };
     let now_sec = chrono::Utc::now().timestamp();
 
     // Resolve the reader for this project: the pinned primary handle when this
@@ -152,7 +175,15 @@ pub(crate) async fn get_recall(
         cluster_prefixes: Vec::new(),
     };
     let agent_root = crate::layout::AgentRoot::new(root.to_path_buf());
-    let result = recall_to_json_excluding(&reader, &agent_root, &params, k, &exclusion, now_sec);
+    let result = recall_to_json_excluding(
+        &reader,
+        &agent_root,
+        &params,
+        k,
+        &exclusion,
+        now_sec,
+        min_trust,
+    );
 
     match result {
         Ok(json) => (
