@@ -35,8 +35,9 @@ Each entry in `citations` is:
 `layer` names the Tantivy document layer a hit was indexed under —
 `episodic` (raw events) or `semantic` (dream-cycle-consolidated lessons). It
 is not an embedding or vector-similarity dimension; dreamd's recall is BM25 ×
-salience end to end. There is no trust label on a citation — `layer` and
-`id` describe where a memory came from, not how much to trust it.
+salience end to end. A citation carries no trust label: `layer` and `id`
+describe where a memory came from. Since 1.6.0 each recall hit carries its own
+`trust` object ([provenance.md](./provenance.md#trust-labels-at-recall)).
 
 ## Salience formula
 

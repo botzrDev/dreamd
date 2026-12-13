@@ -103,7 +103,7 @@ That matters more now that memory is an attack surface. The OWASP Top 10 for Age
 
 ## What works today
 
-Released in **v1.5.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test on Linux, macOS and Windows, build, a binary-size gate, an upgrade-and-forget end-to-end test and DCO.
+Released in **v1.6.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test on Linux, macOS and Windows, build, a binary-size gate, an upgrade-and-forget and trust end-to-end test and DCO.
 
 | You need to | dreamd gives you |
 |---|---|
@@ -114,6 +114,7 @@ Released in **v1.5.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, m
 | Review what agents learned | `.agent/` is committed with your code, and each dream cycle commits its output as `dreamd: cycle YYYY-MM-DD`. Review new lessons with `git diff` or in a pull request, and undo a cycle with `dreamd undo-cycle <commit>` |
 | See whether lessons help | `dreamd report` counts repeat failures per cluster before and after its lesson ([docs/report.md](./docs/report.md)) |
 | Let someone else check the record | `dreamd proof <id>` writes a membership proof under a signed stored root, and `dreamd verify` checks proofs, forget receipts and a copy of the provenance files offline, with `--key` to require your key. `dreamd audit export --out <dir>` writes one folder to hand an auditor: the ledger, stored roots and removal records, with a signed manifest, checked with `dreamd verify --bundle <dir>` ([docs/provenance.md](./docs/provenance.md#audit-bundle)) |
+| Know which channel a memory came through | Every event gets a trust label when it is written, and every recall hit and `blame` row carries a `trust` object: the label, the sources it rests on, who observed them and whether another agent relayed it. `dreamd client register` gives a harness its own key so its appends read `registered_client`. Recall takes `min_trust` to leave out hits below a label, and an opt-in review holds lessons below a threshold until `dreamd review release` or `reject`. `dreamd doctor --trust` checks the label records ([docs/provenance.md](./docs/provenance.md#trust-labels-at-recall)) |
 | Read everything yourself | Plain JSONL and Markdown. `cat`, `grep` and `git log` work on every byte |
 
 To undo a whole dream cycle, stop the daemon and run `dreamd undo-cycle <commit>` with its `dreamd: cycle` commit. It puts back the `LESSONS.md`, pins and archived events the cycle changed, keeps every event appended before or after it, and refreshes the recall index. An event `forget` removed is never brought back. `--dry-run` prints the plan. A clone or a worktree of the project has the committed memory; with a daemon running, run `dreamd init` once in it ([GUIDE §9](./GUIDE.md#9-clones-and-worktrees)).
@@ -123,7 +124,7 @@ To undo a whole dream cycle, stop the daemon and run `dreamd undo-cycle <commit>
 - It does not detect or block poisoned writes, and it does not filter injected lesson content ([SECURITY.md](./SECURITY.md)).
 - `source_harness` is asserted by the caller, not verified.
 - Stored ledger roots and the forget receipt are signed with a per-user key in `~/.agent/provenance_key.json`. A signature shows who wrote a record, not that it is true, and the key holder can rewrite and sign again.
-- There are no trust labels yet.
+- A trust label says which channel a memory came through (a registered client's key, the local socket, a migration), not that it is true. Any process that can read a client's key file can sign as that client. No write is refused for a label ([docs/provenance.md](./docs/provenance.md#trust-labels-at-recall)).
 - `forget` does not remove every copy of a memory: git history, dream cycle commit messages, clones and remotes, agent transcripts, model providers that received the text, logs and backups can keep it. The receipt records the removal, not that every copy is gone ([docs/provenance.md](./docs/provenance.md#dreamd-forget-event_id)).
 
 dreamd makes bad memory traceable and removable; it does not make it impossible.
@@ -136,11 +137,11 @@ dreamd makes bad memory traceable and removable; it does not make it impossible.
 
 Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
-- **Recall with its source (target: 1.6).** Recall a 90-day-old detail together with the event it came from.
-- **Outcome trace (target: 1.7).** Name the lessons behind a failed task.
+- **Recall with its source (target: 1.7).** Recall a 90-day-old detail together with the event it came from.
+- **Outcome trace (target: 1.8).** Name the lessons behind a failed task.
 - **Public benchmark.** Public recall scores for several memory systems, with predictions registered before any run, and the WasTrue results (does memory update a fact that later changed?). Then measure whether learned lessons improve task success over time.
 - **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` shipped in 1.4.5 ([What works today](#what-works-today)). `dreamd audit export` shipped in 1.4.6 and writes one bundle to hand over. Still to come: a standalone verifier and a WASM build.
-- **Trust labels (target: 2.0).** A label on every memory saying where it came from and how far to trust it, joined along provenance edges. An opt-in review, which a team switches on, holds a lesson below the trust threshold for review instead of promoting it. Needs its own spec first.
+- **Trust tiers (target: 2.0).** Trust labels, registered clients, the opt-in review and `min_trust` shipped in 1.6.0 ([What works today](#what-works-today)). Still to come: recall tiers that cap what a relayed memory can claim, and one gate that every promotion passes.
 - **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
 - **Vector recall.** Hybrid lexical and vector scoring, as derived state over the natural-language record.
@@ -165,10 +166,10 @@ Upgrading from an earlier release: [docs/upgrading.md](./docs/upgrading.md).
 ### Cargo
 
 ```bash
-cargo install dreamd --version ^1.5
+cargo install dreamd --version ^1.6
 ```
 
-That requirement installs the newest 1.5 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
+That requirement installs the newest 1.6 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
 
 ### No outbound network
 
