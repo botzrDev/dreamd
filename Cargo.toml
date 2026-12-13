@@ -7,8 +7,8 @@ members = [
 ]
 
 [workspace.package]
-# 1.5.0. Install once per user: `dreamd setup` wires ~/.claude.json, ~/.cursor/mcp.json and ~/.claude/CLAUDE.md (`--scope project` keeps the project files); forget also reports commit messages, the git reflog, the daemon log and text fragments under .agent/; doctor --provenance passes after a forget; the test suite passes on Windows.
-version = "1.5.0"
+# 1.6.0. Trust labels: every event records the channel it came through and recall carries a `trust` object; `dreamd client register` signs a harness's appends; an opt-in review holds low-trust lessons until a person releases or rejects them; recall takes `min_trust`; doctor --trust, verify and audit export cover the label and review records; the daemon requires each project's token. A label is the channel, not the truth.
+version = "1.6.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/botzrDev/dreamd"
