@@ -10,8 +10,9 @@
 # harness per user with `setup` while leaving the project files and every
 # other byte of ~/.claude.json alone, append and dream on top, and forget an
 # event the old binary wrote, with a receipt that `verify` accepts. From
-# 1.6.0 the old events must read `legacy`, `doctor --trust` must pass, and
-# the daemon must mint and require the project token for the old store.
+# 1.6.0 the old events must read `legacy` (or keep the label a labelling old
+# release wrote), `doctor --trust` must pass, and the daemon must mint and
+# require the project token for the old store.
 #
 # Usage:
 #
@@ -166,13 +167,16 @@ ok "new appends and a new cycle on the old store"
 # The first open by the new writer gives each event the old binary wrote one
 # `legacy` label line; the new appends read local_unverified. A store from
 # before 1.6.0 has no project token: the daemon mints it on the first request,
-# refuses that one, and answers the next that carries it.
+# refuses that one, and answers the next that carries it. When the old
+# release already labels (1.6.0 and later), its events keep the label it
+# wrote (local_unverified) and the token is already there.
 if "$NEW" doctor --help 2>/dev/null | grep -q -- '--trust'; then
-  step "new: legacy labels, doctor --trust, project token"
+  if "$OLD" doctor --help 2>/dev/null | grep -q -- '--trust'; then OLD_LABEL=local_unverified; else OLD_LABEL=legacy; fi
+  step "new: old events read $OLD_LABEL, doctor --trust, project token"
   LABELS=.agent/.dreamd/provenance/labels.jsonl
   [ -f "$LABELS" ] || fail "the new binary wrote no labels.jsonl"
-  grep "\"event_id\":\"$EVT_OLD_KEEP\"" "$LABELS" | grep -q '"label":"legacy"' \
-    || { cat "$LABELS" >&2; fail "the old event $EVT_OLD_KEEP has no legacy label line"; }
+  grep "\"event_id\":\"$EVT_OLD_KEEP\"" "$LABELS" | grep -q "\"label\":\"$OLD_LABEL\"" \
+    || { cat "$LABELS" >&2; fail "the old event $EVT_OLD_KEEP has no $OLD_LABEL label line"; }
   grep -q '"label":"local_unverified"' "$LABELS" || fail "no new append reads local_unverified"
   "$NEW" doctor --trust > "$WORK/new-trust.out" || { cat "$WORK/new-trust.out" >&2; fail "doctor --trust failed on the upgraded store"; }
 
@@ -188,13 +192,13 @@ if "$NEW" doctor --help 2>/dev/null | grep -q -- '--trust'; then
   TOKEN="$(cat .agent/.dreamd/project_token)"
   curl -s --unix-socket "$SOCK" -H "X-Agent-Root: $PROJ" -H "X-Dreamd-Project-Token: $TOKEN" \
     "http://localhost/api/v1/recall?q=rollback+migration&k=5" > "$WORK/http-recall.json"
-  grep -q '"trust":{"label":"legacy"' "$WORK/http-recall.json" || { cat "$WORK/http-recall.json" >&2; fail "HTTP recall shows no legacy label on an old event"; }
+  grep -q "\"trust\":{\"label\":\"$OLD_LABEL\"" "$WORK/http-recall.json" || { cat "$WORK/http-recall.json" >&2; fail "HTTP recall shows no $OLD_LABEL label on an old event"; }
   kill "$WATCH_PID"; wait "$WATCH_PID" 2>/dev/null || true
   trap cleanup EXIT
   for f in .agent/.dreamd/project_token .agent/.dreamd/provenance/labels.jsonl; do
     git check-ignore -q "$f" || fail "$f is not gitignored"
   done
-  ok "old events read legacy, doctor --trust passes, the token is minted and required"
+  ok "old events read $OLD_LABEL, doctor --trust passes, the token is there and required"
 fi
 
 # ── 5. Forget an event the old binary wrote ─────────────────────────────────
