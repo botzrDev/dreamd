@@ -16,10 +16,11 @@
 > In your project, AGENTS.md is what you wrote down. dreamd is what your agent learned.
 > `SKILL.md` is how an agent calls the two MCP tools.
 >
-> Memory is plain files a person owns, with provenance. No trust label ships
-> today; see ROADMAP.md, "Direction: provenance and trust".
+> Memory is plain files a person owns, with provenance. Since 1.6.0 every
+> memory carries a trust label: the channel it came through, not whether it is
+> true. See ROADMAP.md, "Direction: provenance and trust".
 >
-> Version: 1.5.0 (GitHub release `v1.5.0` and npm `dreamd-mcp` 1.5.0). Recall is
+> Version: 1.6.0 (GitHub release `v1.6.0` and npm `dreamd-mcp` 1.6.0). Recall is
 > lexical BM25 × salience, with no vector or hybrid recall.
 
 ## Documentation

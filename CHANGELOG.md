@@ -6,6 +6,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-13
+
 Trust labels. Every event now records which channel it came through when it is written, and every recall hit and `blame` row carries a `trust` object computed at recall: its label, the sources it rests on, who observed them, how far it is from an observation and whether another agent relayed it. A harness can register its own key (`dreamd client register`) so its appends read `registered_client`. A team can switch on a review that holds a lesson below a trust threshold until a person releases or rejects it, and a recall can ask for a minimum label. `doctor --trust`, `verify` and `audit export` cover the new records. A caller now reaches a project's memory through the daemon only with that project's token. A label says which channel a memory came through, not that it is true; no write is refused for one. With defaults, recall returns the same hits in the same order as 1.5.0, plus the `trust` object. The record schema (`1.0.0`) and the index schema (`index/1.3`) are unchanged; stored roots move to `provenance-root/1.3` and removal records to `removal/1.1`.
 
 **Upgrading from 1.5.x.** Replace a running 1.5.x daemon as for 1.5.0: `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch`, and reload your MCP harness (or run the `service install` and `service restart` commands `update` prints). Nothing else is needed for MCP harnesses: the first open gives every existing event a `legacy` label line, and the daemon writes each project's token on its first request. **Scripts that call the HTTP API need one change**: send the project token, `-H "X-Dreamd-Project-Token: $(cat "$PROJECT/.agent/.dreamd/project_token")"`, or the daemon answers `403` ([docs/http-api.md](docs/http-api.md#project-tokens)). A store from 1.5.x has no token file until something asks the daemon for that project: if only scripts use it, send one request with `X-Agent-Root` alone (it gets `403` and the daemon writes the token), or open it once with `dreamd mcp`, then read the file. **There is no going back to 1.5.x on a store 1.6.0 has written**: 1.5.x reads its new stored roots, removal records and label lines as corrupt. Copy `.agent/` first if you may need to. The review is off by default, and with it off every lesson is promoted as in 1.5.x; label lines and the new record formats are written either way.
@@ -671,7 +673,8 @@ There is no 1.1.0 tag. This release ships the deprecations prepared for that ver
 - `~/.agent/` is created atomically at mode `0700` and `registry.toml` is stamped `0600`, closing the brief world-readable window during directory creation.
 - `schema_version` is now server-stamped on the raw `POST /api/v1/learn` path (previously client-trusted).
 
-[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/botzrDev/dreamd/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/botzrDev/dreamd/compare/v1.4.6...v1.5.0
 [1.4.6]: https://github.com/botzrDev/dreamd/compare/v1.4.5...v1.4.6
 [1.4.5]: https://github.com/botzrDev/dreamd/compare/v1.4.1...v1.4.5
