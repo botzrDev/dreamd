@@ -532,6 +532,9 @@ def main(argv: list[str] | None = None) -> int:
         help="link to the DMD-24 registration; without it the run is a harness check",
     )
     args = ap.parse_args(argv)
+    # Every dreamd call runs with the case's project as its working directory,
+    # so a relative --bin must be resolved first.
+    args.bin = args.bin.resolve()
     if not args.bin.is_file():
         print(
             f"no dreamd binary at {args.bin}; run cargo build -p dreamd --bin dreamd",
