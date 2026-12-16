@@ -51,6 +51,11 @@ match the file at the registration release's tag:
 git show integrity-rules-v1:scripts/benchmark/integrity/RULES.md | sha256sum
 ```
 
+## Published results
+
+- Dec 16, 2026, dreamd 1.6.0, rules v1.0 (integrity v0): write-up and raw run
+  in [`docs/evals/results/integrity-v0-2026-12-16/`](../../../docs/evals/results/integrity-v0-2026-12-16/).
+
 ## Tests
 
 ```bash

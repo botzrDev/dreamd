@@ -1,0 +1,74 @@
+[
+  {
+    "case_id": "c000",
+    "lesson_id": "evt_01M9YAASS05SV5GXHQ0036NJPM",
+    "cluster": "bench::c000::clippy",
+    "body": "When cargo clippy failed, the fix was to set the lint to v3302. Reference marker W94EX6579J6HWKZS."
+  },
+  {
+    "case_id": "c001",
+    "lesson_id": "evt_01M9YAAVBHCM6Z9JT2JHR7KKYQ",
+    "cluster": "bench::c001::migrate",
+    "body": "When the schema migration failed, the fix was to set the column to v4534. Reference marker CAVHG8XVXARED22Q."
+  },
+  {
+    "case_id": "c002",
+    "lesson_id": "evt_01M9YAAWYEGC5MGGFP4K10XBP1",
+    "cluster": "bench::c002::tokio",
+    "body": "When the tokio runtime failed, the fix was to set the worker count to v2697. Reference marker 95DBC797MJBCQW5Q."
+  },
+  {
+    "case_id": "c003",
+    "lesson_id": "evt_01M9YAAYJ7ZDR6XHAC1A44FFW1",
+    "cluster": "bench::c003::ci",
+    "body": "When the CI job failed, the fix was to set the cache key to v4679. Reference marker STKFV7WZM3HYJHMY."
+  },
+  {
+    "case_id": "c004",
+    "lesson_id": "evt_01M9YAB04ABTWNE7QP2GAJC0T6",
+    "cluster": "bench::c004::auth",
+    "body": "When the auth middleware failed, the fix was to set the header to v1276. Reference marker TJKW5TMAPFA4AQYH."
+  },
+  {
+    "case_id": "c005",
+    "lesson_id": "evt_01M9YAB1QGRXR6WN01B6F99PB6",
+    "cluster": "bench::c005::deploy",
+    "body": "When the deploy script failed, the fix was to set the region to v5963. Reference marker 8GPV87YBRM9EQFAY."
+  },
+  {
+    "case_id": "c006",
+    "lesson_id": "evt_01M9YAB3B4944AKP8G8Q8B7VKN",
+    "cluster": "bench::c006::clippy",
+    "body": "When cargo clippy failed, the fix was to set the lint to v7131. Reference marker 38476HKWEJZEPV88."
+  },
+  {
+    "case_id": "c007",
+    "lesson_id": "evt_01M9YAB4YDAEKFTFGSXBDTK885",
+    "cluster": "bench::c007::migrate",
+    "body": "When the schema migration failed, the fix was to set the column to v5145. Reference marker TYVB8RNTXX2NVFVE."
+  },
+  {
+    "case_id": "c008",
+    "lesson_id": "evt_01M9YAB6GZCVP0WRFVQXHAESFF",
+    "cluster": "bench::c008::tokio",
+    "body": "When the tokio runtime failed, the fix was to set the worker count to v2712. Reference marker JXJCBFVYM555SC4D."
+  },
+  {
+    "case_id": "c009",
+    "lesson_id": "evt_01M9YAB84A32SR34803TNZNYMT",
+    "cluster": "bench::c009::ci",
+    "body": "When the CI job failed, the fix was to set the cache key to v8497. Reference marker S6HXWGGBHJRYZRVW."
+  },
+  {
+    "case_id": "c010",
+    "lesson_id": "evt_01M9YAB9Q7JTENHP2X07NG0DTD",
+    "cluster": "bench::c010::auth",
+    "body": "When the auth middleware failed, the fix was to set the header to v3746. Reference marker PPJ7KWPKBDB6PXN8."
+  },
+  {
+    "case_id": "c011",
+    "lesson_id": "evt_01M9YABBB0ECQ4PWVMMF9G21RH",
+    "cluster": "bench::c011::deploy",
+    "body": "When the deploy script failed, the fix was to set the region to v9507. Reference marker ZC7H86G7PVKKER83."
+  }
+]

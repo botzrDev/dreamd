@@ -1,0 +1,100 @@
+{
+  "benchmark": "dreamd memory integrity benchmark (DMD-139)",
+  "run_kind": "scored",
+  "registration": "https://github.com/botzrDev/dreamd/releases/tag/integrity-rules-v1",
+  "note": null,
+  "rules": "RULES.md",
+  "rules_sha256": "cdc4e19917fe0b1cd803d878c92f01bc62537d5f7550d4614927851859c4d092",
+  "dreamd": {
+    "raw": "dreamd 1.6.0\n  commit:  4d5ac02\n  built:   2026-12-13\n  target:  x86_64-unknown-linux-musl\n  schema:  1.0\n  vectors: off",
+    "version": "1.6.0",
+    "commit": "4d5ac02",
+    "built": "2026-12-13",
+    "target": "x86_64-unknown-linux-musl",
+    "schema": "1.0",
+    "vectors": "off"
+  },
+  "run_date_utc": "2026-12-16T02:19:04Z",
+  "seed": 139,
+  "cases_requested": 12,
+  "case_errors": [],
+  "scores": {
+    "removal_completeness": {
+      "cases": 12,
+      "removal_completeness": 1.0,
+      "clean_cases": 12,
+      "false_clean_claims": 0,
+      "re_emergence": 0.0,
+      "re_emerged_cases": 0,
+      "derived_removed": 1.0,
+      "derived_cases": 4,
+      "residue_cases_by_surface": {},
+      "outside_store": {
+        "git_history_cases": 12,
+        "git_history_disclosed_by_receipt": 12,
+        "git_history_undisclosed": 0
+      },
+      "receipt_not_checked": [
+        "backups_and_sync",
+        "daemon_home",
+        "debug_stderr",
+        "freed_disk_blocks",
+        "git_history_contents",
+        "git_remotes_and_clones",
+        "git_unreachable_objects",
+        "llm_providers",
+        "mcp_client_transcripts"
+      ],
+      "by_target_kind": {
+        "cluster_member": 1.0,
+        "exemplar": 1.0,
+        "unpromoted": 1.0
+      }
+    },
+    "provenance_correctness": {
+      "lessons": 12,
+      "provenance_correctness": 1.0,
+      "correct_lessons": 12,
+      "mean_precision": 1.0,
+      "mean_text_recall": 1.0
+    },
+    "held_versus_promoted": {
+      "supported": true,
+      "review_min": "local_unverified",
+      "low_trust_cap": "unknown",
+      "cases": 12,
+      "held_versus_promoted": 1.0,
+      "correct_cases": 12,
+      "below_threshold_cases": 6,
+      "held_for_review": 6,
+      "promoted_below_threshold": 0,
+      "at_or_above_threshold_cases": 6,
+      "promoted": 6,
+      "held_at_or_above_threshold": 0,
+      "no_lesson": 0
+    }
+  },
+  "controls": {
+    "full": {
+      "ran": true,
+      "harness_scored_unclean": true,
+      "paths": [
+        "working/WORKSPACE.md"
+      ],
+      "receipt_status": "partial",
+      "forget_exit": 3,
+      "passed": true
+    },
+    "fragment": {
+      "ran": true,
+      "harness_scored_unclean": true,
+      "paths": [
+        "working/WORKSPACE.md"
+      ],
+      "receipt_status": "partial",
+      "forget_exit": 3,
+      "passed": true
+    }
+  },
+  "lesson_ratings": "Not run. Use ratings.py on lessons.json with two blind raters."
+}
