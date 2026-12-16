@@ -363,6 +363,7 @@ mod tests {
         let mut body = String::new();
         for i in 0..PROMOTION_THRESHOLD {
             let event = AgentLearning {
+                x_source: None,
                 schema_version: "1.0.0".to_string(),
                 id: EventId::parse(&format!("evt_01ARZ3NDEKTSV4RRFFQ69G5F{i:0>2}"))
                     .expect("valid EventId"),

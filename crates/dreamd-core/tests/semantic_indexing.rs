@@ -52,6 +52,7 @@ fn at(ts_sec: i64) -> DateTime<Utc> {
 /// collapse for a reason unrelated to the case under test.
 fn learning(id: EventId, skill: &str, content: &str, ts_sec: i64) -> AgentLearning {
     AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id,
         timestamp: at(ts_sec),

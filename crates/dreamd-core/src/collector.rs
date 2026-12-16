@@ -2261,6 +2261,7 @@ mod tests {
             let mut log = String::new();
             for (suffix, content, skill_action, days, pain, importance) in &events {
                 let learning = AgentLearning {
+                    x_source: None,
                     schema_version: "1.0.0".to_string(),
                     id: EventId::parse(&format!("evt_01ARZ3NDEKTSV4RRFFQ69G5F{suffix}"))
                         .expect("event id"),

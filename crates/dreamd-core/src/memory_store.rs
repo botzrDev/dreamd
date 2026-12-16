@@ -126,6 +126,9 @@ pub struct AppendRequest {
     /// The registered client's proof for this append (DMD-253), set by the
     /// MCP process that signs it. See [`LearnRequest::client_auth`].
     pub client_auth: Option<crate::clients::ClientAuth>,
+    /// The SPEC v0.3 source pointer as sent (DMD-11). Checked by the writer
+    /// ([`LearnIngress::source`]), in process or in the daemon.
+    pub x_source: Option<serde_json::Value>,
 }
 
 impl AppendRequest {
@@ -147,6 +150,7 @@ impl AppendRequest {
             trust_cap: self.trust_cap.clone(),
             content_origin: self.content_origin.clone(),
             client_auth: self.client_auth.clone(),
+            x_source: self.x_source.clone(),
         }
     }
 
@@ -303,10 +307,20 @@ pub(crate) fn recall_to_json_trusted(
     let caller = index
         .as_ref()
         .and_then(|_| crate::trust::registered_caller(root, caller));
+    // DMD-11: each hit's source tier, computed now and never stored. A
+    // tier never fails a recall: without the log the hits go out bare.
+    let sources = match crate::sources::cached(root) {
+        Ok(sources) => Some(sources),
+        Err(e) => {
+            tracing::warn!(error = %e, "recall: source tiers could not be computed");
+            None
+        }
+    };
     Ok(RecallIngress::to_json_full(
         results,
         None,
         index.as_deref(),
+        sources.as_deref(),
         caller.as_deref(),
         withheld,
         filtered,
@@ -522,6 +536,10 @@ impl MemoryStore for InProcessStore {
         )
         .map_err(|e| MemoryStoreError::params(e.to_string()))?;
         learning.pinned = req.pinned;
+        // DMD-11: the pointer is checked after the scores, as in the daemon.
+        learning.x_source = LearnIngress::source(req.x_source.as_ref())
+            .map_err(|e| MemoryStoreError::params(e.to_string()))?
+            .map(Box::new);
 
         // `send().await`, never `Supervisor::try_send`: the in-process path
         // waits for inbox room rather than shedding with a 503.
@@ -1160,6 +1178,7 @@ mod tests {
     #[test]
     fn learn_body_carries_label_fields_only_when_set() {
         let mut req = AppendRequest {
+            x_source: None,
             content: "c".into(),
             source_harness: "h".into(),
             skill_action: "rust::x".into(),
@@ -1246,6 +1265,7 @@ mod tests {
         );
 
         let req = AppendRequest {
+            x_source: None,
             content: "stub content".to_string(),
             source_harness: "test-harness".to_string(),
             skill_action: "rust::test".to_string(),
@@ -1281,6 +1301,7 @@ mod tests {
             MemoryStoreError::InvalidRequest(expected.to_string())
         );
         let req = AppendRequest {
+            x_source: None,
             content: "a learning".to_string(),
             source_harness: "test-harness".to_string(),
             skill_action: "rust::test".to_string(),
@@ -2099,6 +2120,7 @@ mod tests {
 
     fn learn(skill_action: &str, pain: Option<f64>, importance: Option<f64>) -> AppendRequest {
         AppendRequest {
+            x_source: None,
             content: "c".to_string(),
             source_harness: "test".to_string(),
             skill_action: skill_action.to_string(),
@@ -2134,6 +2156,20 @@ mod tests {
         );
         let sent = sent_body(req).await;
         assert_eq!(sent["client_dedup_key"], "a\nb", "{sent}");
+    }
+
+    /// DMD-11: the source pointer travels as given, for the daemon's ingress
+    /// to check, and an append without one sends no `x_source` key (the
+    /// body, and so a client MAC over it, is what it was).
+    #[tokio::test]
+    async fn build_learn_request_sends_the_pointer_as_given() {
+        let mut append = learn("rust::x", None, None);
+        let sent = sent_body(build_learn_request(&append, "/r").expect("builds")).await;
+        assert!(sent.get("x_source").is_none(), "{sent}");
+        let bad = serde_json::json!({"kind": "code", "commit": "abc"});
+        append.x_source = Some(bad.clone());
+        let sent = sent_body(build_learn_request(&append, "/r").expect("builds")).await;
+        assert_eq!(sent["x_source"], bad, "{sent}");
     }
 
     /// DRM-104 test 2 (was test 10): the client checks nothing the daemon

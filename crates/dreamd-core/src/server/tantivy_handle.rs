@@ -641,6 +641,7 @@ mod tests {
     /// coupling tests to the salience formula constants.
     fn sample_learning(id: EventId, skill: &str, content: &str) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id,
             timestamp: DateTime::parse_from_rfc3339("2026-05-14T08:00:00Z")
@@ -1588,6 +1589,7 @@ mod tests {
 
         let id = make_event_id('M');
         let learning = AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: id.clone(),
             timestamp: DateTime::parse_from_rfc3339("2026-05-14T08:00:00Z")

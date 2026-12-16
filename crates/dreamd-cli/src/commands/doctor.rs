@@ -2064,6 +2064,7 @@ mod tests {
 
     fn learning(suffix: char, skill_action: &str, schema_version: &str) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: schema_version.to_string(),
             id: EventId::parse(&evt_id(suffix)).expect("valid EventId"),
             timestamp: DateTime::<Utc>::from_timestamp(NOW_SEC, 0).expect("valid ts"),

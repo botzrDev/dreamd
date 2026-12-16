@@ -187,6 +187,7 @@ mod tests {
 
     fn make_learning(id: EventId, ts: i64, pinned: bool) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id,
             timestamp: Utc.timestamp_opt(ts, 0).single().expect("valid ts"),
@@ -439,6 +440,36 @@ mod tests {
             old,
             "the archive holds the old line's bytes"
         );
+    }
+
+    /// `event`'s line with an `x_source` in a key order serde would not
+    /// write, so a re-serialized line would differ.
+    fn line_with_x_source(event: &AgentLearning) -> Vec<u8> {
+        let line = serde_json::to_string(event).unwrap();
+        let pointer = format!(
+            r#""x_source":{{"sha256":"{}","lines":"1-2","kind":"blob"}}"#,
+            "a".repeat(64)
+        );
+        format!("{{{pointer},{}\n", &line[1..]).into_bytes()
+    }
+
+    /// DMD-11: decay keeps `x_source` byte for byte, in the log and in the
+    /// archive.
+    #[test]
+    fn plan_decay_keeps_x_source_byte_for_byte() {
+        let young = line_with_x_source(&make_learning(make_event_id('Y'), YOUNG_TS, false));
+        let old = line_with_x_source(&make_learning(make_event_id('D'), OLD_TS, false));
+        let log = [young.as_slice(), old.as_slice()].concat();
+        let raw = episodic::raw_lines(&log);
+        assert!(raw
+            .iter()
+            .all(|l| l.parsed.as_ref().is_some_and(|e| e.x_source.is_some())));
+
+        let plan = plan(&raw);
+
+        assert_eq!(plan.decayed_ids, vec![make_event_id('D')]);
+        assert_eq!(pruned(&raw, &plan), young);
+        assert_eq!(merge_archive(None, &plan.archived), old);
     }
 
     /// A row already in the day's archive is not archived again, e.g. when a

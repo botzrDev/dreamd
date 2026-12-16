@@ -72,6 +72,7 @@ pub use recurrence::{ClusterCounts, RecallReader};
 
 pub mod server;
 pub mod snapshot;
+pub mod sources;
 pub mod stage;
 #[cfg(feature = "vectors")]
 pub mod vectors;

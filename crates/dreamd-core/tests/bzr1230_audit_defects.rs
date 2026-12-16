@@ -31,6 +31,7 @@ const PLACEHOLDER_ID: &str = "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 /// `pain` and `importance` 6.0, so no salience product collapses to zero.
 fn ev(id: &str, skill: &str, content: &str, ts: i64) -> AgentLearning {
     AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id: EventId::parse(id).expect("synthesize EventId"),
         timestamp: DateTime::from_timestamp(ts, 0).expect("valid timestamp"),

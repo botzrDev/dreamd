@@ -115,6 +115,7 @@ mod tests {
 
     fn learning(suffix: char, content: &str) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(&format!("evt_01ARZ3NDEKTSV4RRFFQ69G5FA{suffix}")).unwrap(),
             timestamp: DateTime::from_timestamp(NOW_SEC, 0).unwrap(),

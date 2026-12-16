@@ -8,7 +8,9 @@ mod learn;
 mod recall;
 pub mod wire;
 
-pub use learn::{LearnIngress, LearnRequest, LearnValidationError, DEFAULT_SCORE};
+pub use learn::{
+    LearnIngress, LearnRequest, LearnValidationError, DEFAULT_SCORE, SOURCE_SHAPE_MESSAGE,
+};
 pub use recall::RecallIngress;
 pub use wire::{
     k_too_large_message, query_too_long_message, CitationJson, LearnResponse, RecallMeta,

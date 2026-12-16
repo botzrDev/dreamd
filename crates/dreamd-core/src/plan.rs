@@ -411,6 +411,7 @@ mod tests {
 
     fn event(c: char, skill_action: &str, age_days: i64, pain: f32, pinned: bool) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: eid(c),
             timestamp: DateTime::from_timestamp(NOW - age_days * DAY, 0).unwrap(),

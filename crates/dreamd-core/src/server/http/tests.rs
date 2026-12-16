@@ -174,6 +174,7 @@ fn sample_body(skill_action: &str, content: &str) -> serde_json::Value {
 
 fn placeholder_learning(skill_action: &str) -> AgentLearning {
     AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_owned(),
         id: EventId::parse(&format!("evt_{SAMPLE_ULID}")).unwrap(),
         timestamp: DateTime::parse_from_rfc3339("2026-05-20T12:00:00Z")
@@ -581,6 +582,7 @@ async fn learn_checks_a_registered_client_mac() {
     let mut service = router.into_service();
 
     let mut req = AppendRequest {
+        x_source: None,
         content: "learned something useful".into(),
         source_harness: "claude-code".into(),
         skill_action: "rust::cargo::test".into(),
@@ -646,6 +648,7 @@ async fn recall_reports_observers_depth_and_relayed() {
     let signer = ClientSigner::new(agent_root.clone(), "claude-code");
 
     let append = |content: &str| AppendRequest {
+        x_source: None,
         content: content.into(),
         source_harness: "cursor".into(),
         skill_action: "rust::cargo::test".into(),
@@ -2614,6 +2617,7 @@ async fn dream_cycle_does_not_orphan_coordinator_append_fd() {
     // Learning #1 — timestamp > 90 days old so the decay pruner archives it,
     // forcing the rewrite-by-rename that orphans the coordinator fd.
     let learning1 = AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_owned(),
         id: EventId::parse(&format!("evt_{SAMPLE_ULID}")).unwrap(),
         timestamp: DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z")
@@ -2803,6 +2807,7 @@ async fn daemon_primary_handle_shares_index_between_append_and_recall() {
 
     // Append a learning through the coordinator (durable JSONL + indexer).
     let learning = AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id: EventId::parse(&format!("evt_{SAMPLE_ULID}")).unwrap(),
         timestamp: DateTime::parse_from_rfc3339("2026-06-04T12:00:00Z")
@@ -5030,6 +5035,7 @@ async fn recall_mode_exact_reads_the_decay_archive() {
     let agent = crate::layout::AgentRoot::new(root.to_path_buf());
     std::fs::create_dir_all(agent.snapshots_dir()).unwrap();
     let archived = AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id: dreamd_protocol::EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
         timestamp: chrono::DateTime::from_timestamp(1_600_000_000, 0).unwrap(),
@@ -5075,4 +5081,109 @@ async fn recall_mode_exact_reads_the_decay_archive() {
     let (status, _, body) = get("/api/v1/recall?q=omega10&mode=fuzzy").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("\\\"default\\\" or \\\"exact\\\""), "{body}");
+}
+
+/// DMD-11: `POST /api/v1/learn` stores a valid `x_source`, and recall
+/// reports the tier it computes, never one the caller sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn learn_with_a_code_pointer_recalls_as_cited() {
+    let (dir, _root_str, router) = real_router_with_dir();
+    let root = dir.path();
+    let (commit, sha) = crate::sources::commit_server_rs(root);
+    let pointer = serde_json::json!({
+        "kind": "code", "commit": commit, "path": "src/server.rs",
+        "lines": "4-5", "sha256": sha,
+    });
+    let mut body = sample_body("rust::http::port", "sigma11 port is 8080");
+    body["x_source"] = pointer.clone();
+    // A tier sent on append has no field and is ignored.
+    body["tier"] = serde_json::json!("VERBATIM");
+    body["x_tier"] = serde_json::json!("VERBATIM");
+    let (status, out) = request_for(&router, "POST", "/api/v1/learn", root, Some(body)).await;
+    assert!(status.is_success(), "{out}");
+    let (status, out) = learn_for(&router, root, "sigma11 no pointer").await;
+    assert!(status.is_success(), "{out}");
+    recall_until_found(&router, root, "sigma11").await;
+
+    let line = std::fs::read_to_string(AgentRoot::new(root).episodic_jsonl()).unwrap();
+    assert!(line.contains(&format!(
+        r#""x_source":{{"kind":"code","commit":"{commit}","path":"src/server.rs","lines":"4-5","sha256":"{sha}"}}"#
+    )), "{line}");
+    assert!(!line.contains("VERBATIM"), "{line}");
+
+    for mode in ["", "&mode=exact"] {
+        let (status, out) = request_for(
+            &router,
+            "GET",
+            &format!("/api/v1/recall?q=sigma11&k=5{mode}"),
+            root,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let hits = json["results"].as_array().unwrap();
+        assert_eq!(hits.len(), 2, "{json}");
+        let cited = hits
+            .iter()
+            .find(|h| h["content"] == "sigma11 port is 8080")
+            .unwrap_or_else(|| panic!("{json}"));
+        // The note says 8080 and the line says 8081: CITED checks the span,
+        // not the claim.
+        assert_eq!(cited["tier"], "CITED", "{json}");
+        assert_eq!(cited["x_source"], pointer, "{json}");
+        let bare = hits
+            .iter()
+            .find(|h| h["content"] == "sigma11 no pointer")
+            .unwrap_or_else(|| panic!("{json}"));
+        assert_eq!(bare["tier"], "REPORTED", "{json}");
+        assert!(bare.get("x_source").is_none(), "{json}");
+    }
+}
+
+/// DMD-11: a malformed pointer is refused at append with one message, and
+/// nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn learn_refuses_a_malformed_pointer() {
+    let (dir, _root_str, router) = real_router_with_dir();
+    let root = dir.path();
+    let cases = [
+        (
+            serde_json::json!({"kind": "url", "href": "https://example.invalid"}),
+            crate::ingress::SOURCE_SHAPE_MESSAGE.to_owned(),
+        ),
+        (
+            serde_json::json!("src/server.rs"),
+            crate::ingress::SOURCE_SHAPE_MESSAGE.to_owned(),
+        ),
+        (
+            serde_json::json!({"kind": "code", "commit": "abc", "path": "a.rs", "lines": "1-2", "sha256": "0".repeat(64)}),
+            "x_source.commit must be".to_owned(),
+        ),
+        (
+            serde_json::json!({"kind": "code", "commit": "a".repeat(40), "path": "../a.rs", "lines": "1-2", "sha256": "0".repeat(64)}),
+            "x_source.path must be".to_owned(),
+        ),
+        (
+            serde_json::json!({"kind": "code", "commit": "a".repeat(40), "path": "a.rs", "lines": "2-1", "sha256": "0".repeat(64)}),
+            "x_source.lines must be".to_owned(),
+        ),
+        (
+            serde_json::json!({"kind": "blob", "sha256": "ABC"}),
+            "x_source.sha256 must be".to_owned(),
+        ),
+        (
+            serde_json::json!({"kind": "code", "commit": "a".repeat(40), "path": "a/".repeat(300) + "b.rs", "lines": "1-2", "sha256": "0".repeat(64)}),
+            "x_source must serialize to at most 512 bytes".to_owned(),
+        ),
+    ];
+    for (pointer, want) in cases {
+        let mut body = sample_body("rust::http::port", "tau11 bad pointer");
+        body["x_source"] = pointer.clone();
+        let (status, out) = request_for(&router, "POST", "/api/v1/learn", root, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{pointer}: {out}");
+        assert!(out.contains(&want.replace('"', "\\\"")), "{pointer}: {out}");
+    }
+    let log = std::fs::read_to_string(AgentRoot::new(root).episodic_jsonl()).unwrap_or_default();
+    assert!(!log.contains("tau11"), "{log}");
 }

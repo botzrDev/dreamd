@@ -18,6 +18,7 @@ fn eid(n: u32) -> EventId {
 
 fn event(n: u32, key: &str, day: i64, pain: f32, harness: &str) -> AgentLearning {
     AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id: eid(n),
         timestamp: at(day),

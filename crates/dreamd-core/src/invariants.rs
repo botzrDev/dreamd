@@ -329,6 +329,7 @@ mod tests {
 
     fn learning(id: &str, content: &str, pinned: bool) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(id).expect("synthesize EventId"),
             timestamp: DateTime::from_timestamp(NOW_SEC, 0).expect("valid timestamp"),

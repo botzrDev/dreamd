@@ -16,7 +16,13 @@ pub enum LearnValidationError {
     /// `importance` is outside `0.0..=10.0`.
     #[error("importance must be in 0.0..=10.0")]
     ImportanceOutOfRange,
+    /// `x_source` is not a SPEC v0.3 pointer (DMD-11); carries the rule.
+    #[error("{0}")]
+    InvalidSource(String),
 }
+
+/// The message for an `x_source` that is not a pointer at all.
+pub const SOURCE_SHAPE_MESSAGE: &str = "x_source must be an object with kind \"code\" (commit, path, lines, sha256) or \"blob\" (sha256, optional lines)";
 
 /// What an omitted MCP score becomes. HTTP has no default: both scores are
 /// required there.
@@ -84,6 +90,12 @@ pub struct LearnRequest {
     /// `local_unverified`. Never refused. Omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_auth: Option<crate::clients::ClientAuth>,
+    /// Optional SPEC v0.3 source pointer (DMD-11), checked by
+    /// [`LearnIngress::source`] and stored on the line. Kept as raw JSON here
+    /// so a bad pointer gets one message instead of a serde error. A tier
+    /// sent beside it has no field and is ignored. Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_source: Option<serde_json::Value>,
 }
 
 /// Shared learn ingress: validate, redact, and map inbound payloads before the
@@ -169,6 +181,35 @@ impl LearnIngress {
         ))
     }
 
+    /// Check an append's `x_source` (DMD-11): its shape, the SPEC v0.3
+    /// format rules ([`dreamd_protocol::SourcePointer::validate`]) and the
+    /// 512-byte cap. `None` stays `None`. Runs after the score checks, so
+    /// the first failure is still the answer. Says nothing about whether
+    /// the pointer resolves: recall decides that.
+    pub fn source(
+        raw: Option<&serde_json::Value>,
+    ) -> Result<Option<dreamd_protocol::SourcePointer>, LearnValidationError> {
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        if raw.is_null() {
+            return Ok(None);
+        }
+        let pointer: dreamd_protocol::SourcePointer = serde_json::from_value(raw.clone())
+            .map_err(|_| LearnValidationError::InvalidSource(SOURCE_SHAPE_MESSAGE.to_owned()))?;
+        pointer
+            .validate()
+            .map_err(LearnValidationError::InvalidSource)?;
+        let bytes = serde_json::to_vec(&pointer).map_or(usize::MAX, |b| b.len());
+        if bytes > dreamd_protocol::MAX_SOURCE_POINTER_BYTES {
+            return Err(LearnValidationError::InvalidSource(format!(
+                "x_source must serialize to at most {} bytes",
+                dreamd_protocol::MAX_SOURCE_POINTER_BYTES
+            )));
+        }
+        Ok(Some(pointer))
+    }
+
     /// The one placeholder [`AgentLearning`] constructor: `schema_version` is
     /// [`RECORD_SCHEMA_VERSION`], `id` is the static placeholder [`EventId`],
     /// `timestamp` is now, omitted scores default to `5.0`, `pinned` is
@@ -186,6 +227,7 @@ impl LearnIngress {
         importance: Option<f64>,
     ) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: RECORD_SCHEMA_VERSION.to_string(),
             id: EventId::parse("evt_00000000000000000000000000")
                 .expect("static placeholder EventId is valid"),

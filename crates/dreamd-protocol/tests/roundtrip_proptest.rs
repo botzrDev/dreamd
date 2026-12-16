@@ -124,6 +124,7 @@ fn agent_learning_strategy() -> impl Strategy<Value = AgentLearning> {
                 content,
             )| {
                 AgentLearning {
+                    x_source: None,
                     schema_version,
                     id,
                     timestamp,

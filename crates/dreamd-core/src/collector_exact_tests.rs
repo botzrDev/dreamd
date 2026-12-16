@@ -19,6 +19,7 @@ fn eid(suffix: char) -> EventId {
 
 fn learning(suffix: char, content: &str, age_days: i64) -> AgentLearning {
     AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id: eid(suffix),
         timestamp: Utc

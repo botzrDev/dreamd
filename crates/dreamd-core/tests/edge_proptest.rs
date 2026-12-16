@@ -671,6 +671,7 @@ fn a_learning_lands_in_the_root_it_names_drm102() {
         let appended = edge
             .rt()
             .block_on(edge.daemon(&target).append(AppendRequest {
+                x_source: None,
                 content: format!("lands in {name}"),
                 source_harness: "edge-proptest".to_owned(),
                 skill_action: "edge::root".to_owned(),
@@ -747,6 +748,7 @@ fn a_root_ending_in_a_space_is_not_aliased_drm161() {
         let appended = edge
             .rt()
             .block_on(edge.daemon(&spaced).append(AppendRequest {
+                x_source: None,
                 content: format!("meant for {name:?}"),
                 source_harness: "edge-proptest".to_owned(),
                 skill_action: "edge::root".to_owned(),
@@ -863,6 +865,7 @@ fn both_modes_store_or_refuse_alike_drm104() {
         (content, skill_action(), score(), score(), any::<bool>()),
         |(content, key, pain, importance, pinned)| {
             let req = AppendRequest {
+                x_source: None,
                 content: content.clone(),
                 source_harness: "edge-proptest".to_owned(),
                 skill_action: key.clone(),

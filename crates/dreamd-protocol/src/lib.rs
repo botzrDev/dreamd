@@ -208,6 +208,146 @@ pub struct AgentLearning {
     /// Free-text body of the learning. Subject to the 4 KiB per-line hard cap
     /// enforced by the coordinator.
     pub content: String,
+    /// SPEC v0.3 draft source pointer (DMD-11): the untouched source this
+    /// note was written from. Recall checks it and reports a tier; nothing
+    /// on the line is a tier. Absent on most lines and never serialized when
+    /// `None`, so a line without one is byte-for-byte a v0.2 line.
+    ///
+    /// Read leniently: a value that is not a pointer this crate knows reads
+    /// as `None` (the event loads, and recall reports it REPORTED). A writer
+    /// validates with [`SourcePointer::validate`] before it appends.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_source"
+    )]
+    pub x_source: Option<Box<SourcePointer>>,
+}
+
+/// SPEC v0.3 draft `x_source`: a pointer to the bytes a note came from.
+///
+/// Serializes with `kind` first, then the fields in declaration order, the
+/// shape SPEC.md shows. A pointer is a claim: [`Self::validate`] checks its
+/// format, and only resolving it at recall says whether it holds.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SourcePointer {
+    /// A span of a file in a commit of the project's git repository.
+    Code {
+        /// Full lowercase hex commit id: 40 characters (SHA-1) or 64 (SHA-256).
+        commit: String,
+        /// Repository-relative, `/`-separated, no `.`, `..` or empty segment.
+        path: String,
+        /// `"<start>-<end>"`, 1-based and inclusive.
+        lines: String,
+        /// Lowercase hex SHA-256 of the span's exact bytes at that commit.
+        sha256: String,
+    },
+    /// Bytes in the local blob store, whole or a span of lines.
+    Blob {
+        /// Lowercase hex SHA-256 of the whole blob: its name in the store.
+        sha256: String,
+        /// The span the note relies on; absent means the whole blob.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<String>,
+    },
+}
+
+/// The most bytes a serialized `x_source` may take (SPEC v0.3 draft).
+pub const MAX_SOURCE_POINTER_BYTES: usize = 512;
+
+impl SourcePointer {
+    /// Check the format rules SPEC v0.3 sets. `Err` carries one message
+    /// naming the first rule broken. It says nothing about whether the
+    /// pointer resolves.
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Code {
+                commit,
+                path,
+                lines,
+                sha256,
+            } => {
+                if !(is_lower_hex(commit, 40) || is_lower_hex(commit, 64)) {
+                    return Err(
+                        "x_source.commit must be a full lowercase hex commit id (40 or 64 characters)"
+                            .to_owned(),
+                    );
+                }
+                if !source_path_ok(path) {
+                    return Err("x_source.path must be relative to the repository root, use `/`, and have no empty, `.` or `..` segment".to_owned());
+                }
+                if parse_source_lines(lines).is_none() {
+                    return Err(LINES_RULE.to_owned());
+                }
+                if !is_lower_hex(sha256, 64) {
+                    return Err(SHA_RULE.to_owned());
+                }
+            }
+            Self::Blob { sha256, lines } => {
+                if !is_lower_hex(sha256, 64) {
+                    return Err(SHA_RULE.to_owned());
+                }
+                if lines
+                    .as_deref()
+                    .is_some_and(|l| parse_source_lines(l).is_none())
+                {
+                    return Err(LINES_RULE.to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+const LINES_RULE: &str =
+    "x_source.lines must be \"<start>-<end>\": 1-based, start <= end, no leading zeros";
+const SHA_RULE: &str = "x_source.sha256 must be 64 lowercase hex characters";
+
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The SPEC v0.3 path rule for a code pointer.
+pub fn source_path_ok(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('/')
+        && !p.contains('\\')
+        && p.split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// Parse `"<start>-<end>"`: 1-based, inclusive, decimal with no leading
+/// zeros, `start <= end`. `None` for anything else.
+pub fn parse_source_lines(s: &str) -> Option<(usize, usize)> {
+    let (a, b) = s.split_once('-')?;
+    let num = |t: &str| {
+        let digits = !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
+        if !digits || (t.len() > 1 && t.starts_with('0')) {
+            return None;
+        }
+        t.parse::<usize>().ok()
+    };
+    let (start, end) = (num(a)?, num(b)?);
+    (start >= 1 && start <= end).then_some((start, end))
+}
+
+/// Read `x_source` without ever failing the line: anything that is not a
+/// pointer this crate knows reads as `None`.
+fn lenient_source<'de, D>(deserializer: D) -> Result<Option<Box<SourcePointer>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Maybe {
+        Known(SourcePointer),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Maybe::deserialize(deserializer)? {
+        Maybe::Known(p) => Some(Box::new(p)),
+        Maybe::Other(_) => None,
+    })
 }
 
 #[cfg(test)]
@@ -267,6 +407,7 @@ mod tests {
     fn agent_learning_json_round_trip() {
         let id = EventId::parse(&format!("evt_{SAMPLE_ULID}")).unwrap();
         let original = AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: id.clone(),
             timestamp: DateTime::parse_from_rfc3339("2026-05-13T08:38:00Z")

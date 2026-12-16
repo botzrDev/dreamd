@@ -163,6 +163,16 @@ pub struct RecallResultJson {
     /// Absent only where no store is at hand to compute it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trust: Option<crate::trust::Trust>,
+    /// The hit's source tier (DMD-11, SPEC v0.3 draft): `CITED` when its
+    /// `x_source` resolves, `INFERRED` for a lesson, else `REPORTED`.
+    /// Computed at recall and never stored. Absent only where no store is
+    /// at hand to compute it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<crate::sources::Tier>,
+    /// The source pointer the tier was computed from, as stored on the line.
+    /// Absent when the event has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_source: Option<dreamd_protocol::SourcePointer>,
     /// `true` when the hit came from the decay archive (exact recall only,
     /// DMD-10). Absent otherwise, so default recall is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

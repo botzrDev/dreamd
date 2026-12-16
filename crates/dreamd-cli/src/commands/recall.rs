@@ -25,6 +25,7 @@ use std::path::Path;
 use dreamd_core::collector::RecallExclusion;
 use dreamd_core::salience::{clamp_score, dampen_recurrence};
 use dreamd_core::server::INDEX_DIR_NAME;
+use dreamd_core::sources::Resolved;
 use dreamd_core::{AgentRoot, LayoutError, RecallReader, RecallResult};
 use tantivy::{Index, ReloadPolicy};
 
@@ -97,10 +98,82 @@ pub struct ExplainFactors {
 /// contract (WEG-51):
 /// `rank, id, score, bm25, salience, age_days, pain, recurrence, content`.
 /// `importance` is deliberately absent — it appears only under `--explain`.
+/// `tier` was appended by DMD-11.
 const HEADER_LINE: &str =
-    "| rank | id | score | bm25 | salience | age_days | pain | recurrence | content |";
-/// GitHub-flavored-markdown separator row (nine columns).
-const SEPARATOR_LINE: &str = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+    "| rank | id | score | bm25 | salience | age_days | pain | recurrence | content | tier |";
+/// GitHub-flavored-markdown separator row (ten columns).
+const SEPARATOR_LINE: &str = "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+
+/// The `tier` cell (DMD-11): the hit's source tier, `-` when none could be
+/// computed.
+pub fn tier_cell(r: Option<&Resolved>) -> &'static str {
+    r.map_or("-", |r| r.tier.as_str())
+}
+
+/// One line naming a source pointer: `code <path>:<lines> @<commit>` or
+/// `blob <sha256>[:<lines>]`.
+pub fn pointer_text(p: &dreamd_protocol::SourcePointer) -> String {
+    match p {
+        dreamd_protocol::SourcePointer::Code {
+            commit,
+            path,
+            lines,
+            ..
+        } => format!("code {}:{lines} @{commit}", escape_controls(path)),
+        dreamd_protocol::SourcePointer::Blob { sha256, lines } => match lines {
+            Some(l) => format!("blob {sha256}:{l}"),
+            None => format!("blob {sha256}"),
+        },
+    }
+}
+
+/// The `sources:` block after a table (DMD-11): one line per hit that has a
+/// pointer, `[#rank] <id> <TIER> <pointer>`. Empty when no hit has one, so
+/// a store with no pointers prints the table it always did.
+pub fn sources_block(ids: &[&str], tiers: &[Option<Resolved>]) -> String {
+    let mut out = String::new();
+    for (i, id) in ids.iter().enumerate() {
+        let Some(r) = tiers.get(i).and_then(Option::as_ref) else {
+            continue;
+        };
+        let Some(p) = &r.pointer else {
+            continue;
+        };
+        if out.is_empty() {
+            out.push_str("\nsources:\n");
+        }
+        out.push_str(&format!(
+            "[#{}] {id} {} {}\n",
+            i + 1,
+            r.tier.as_str(),
+            pointer_text(p)
+        ));
+    }
+    out
+}
+
+/// Each hit's tier and pointer, computed now and never stored (DMD-11). A
+/// tier never fails a recall: without its inputs every row shows `-`.
+pub fn resolve_tiers(
+    root: &AgentRoot,
+    results: &[RecallResult],
+    err: &mut (impl Write + ?Sized),
+) -> std::io::Result<Vec<Option<Resolved>>> {
+    Ok(match dreamd_core::sources::cached(root) {
+        Ok(index) => index
+            .resolve(results.iter().map(|r| r.event_id.as_str()))
+            .into_iter()
+            .map(Some)
+            .collect(),
+        Err(e) => {
+            writeln!(
+                err,
+                "dreamd: warning: source tiers could not be computed: {e}"
+            )?;
+            vec![None; results.len()]
+        }
+    })
+}
 
 /// Derive `age_days` for a hit with [`dreamd_core::salience::age_days`]:
 /// `(now_sec - timestamp_sec) / 86_400`, floored at 0.
@@ -194,7 +267,12 @@ pub fn content_cell(s: &str, max: usize) -> String {
 ///
 /// The header + separator always print (even for zero hits) so the columns stay
 /// visible; the caller still exits 0 on an empty result set.
-pub fn render_report(results: &[RecallResult], now_sec: i64, explain: bool) -> String {
+pub fn render_report(
+    results: &[RecallResult],
+    tiers: &[Option<Resolved>],
+    now_sec: i64,
+    explain: bool,
+) -> String {
     let mut out = String::new();
     out.push_str(HEADER_LINE);
     out.push('\n');
@@ -206,7 +284,7 @@ pub fn render_report(results: &[RecallResult], now_sec: i64, explain: bool) -> S
         let age = age_days(now_sec, r.timestamp_sec);
         let content = content_cell(&r.content, CONTENT_WIDTH);
         out.push_str(&format!(
-            "| {rank} | {id}{mark} | {score:.4} | {bm25:.4} | {sal:.4} | {age:.1} | {pain:.1} | {rec} | {content} |\n",
+            "| {rank} | {id}{mark} | {score:.4} | {bm25:.4} | {sal:.4} | {age:.1} | {pain:.1} | {rec} | {content} | {tier} |\n",
             id = r.event_id,
             // DMD-10: only exact recall returns archived hits.
             mark = if r.archived { " (archived)" } else { "" },
@@ -215,12 +293,15 @@ pub fn render_report(results: &[RecallResult], now_sec: i64, explain: bool) -> S
             sal = r.salience,
             pain = r.pain,
             rec = r.recurrence,
+            tier = tier_cell(tiers.get(i).and_then(Option::as_ref)),
         ));
     }
 
     if results.is_empty() {
         out.push_str("(0 hits)\n");
     }
+    let ids: Vec<&str> = results.iter().map(|r| r.event_id.as_str()).collect();
+    out.push_str(&sources_block(&ids, tiers));
 
     if explain {
         out.push('\n');
@@ -351,7 +432,8 @@ pub fn run(
         None => (results, None),
     };
 
-    write!(out, "{}", render_report(&results, now_sec, explain))?;
+    let tiers = resolve_tiers(&root, &results, err)?;
+    write!(out, "{}", render_report(&results, &tiers, now_sec, explain))?;
     // DMD-130: on stderr, so the table stays as it was.
     if let Some(f) = filtered.filter(|f| f.count > 0) {
         writeln!(
@@ -415,11 +497,11 @@ mod tests {
     }
 
     const HEADER: &str =
-        "| rank | id | score | bm25 | salience | age_days | pain | recurrence | content |";
+        "| rank | id | score | bm25 | salience | age_days | pain | recurrence | content | tier |";
 
     #[test]
     fn table_header_has_nine_columns_in_order() {
-        let out = render_report(&[], NOW_SEC, false);
+        let out = render_report(&[], &[], NOW_SEC, false);
         let header = out.lines().next().expect("at least a header line");
         assert_eq!(
             header, HEADER,
@@ -434,7 +516,7 @@ mod tests {
 
     #[test]
     fn empty_results_render_header_and_separator_no_panic() {
-        let out = render_report(&[], NOW_SEC, false);
+        let out = render_report(&[], &[], NOW_SEC, false);
         let mut lines = out.lines();
         assert_eq!(lines.next(), Some(HEADER));
         let sep = lines.next().expect("separator row");
@@ -466,7 +548,7 @@ mod tests {
                 1.0,
             ),
         ];
-        let out = render_report(&results, NOW_SEC, false);
+        let out = render_report(&results, &[], NOW_SEC, false);
         let rows: Vec<&str> = out.lines().skip(2).collect();
         assert_eq!(rows.len(), 2, "two hits → two data rows; got: {out}");
         assert!(
@@ -498,7 +580,7 @@ mod tests {
             3,
             1.0,
         )];
-        let out = render_report(&results, NOW_SEC, false);
+        let out = render_report(&results, &[], NOW_SEC, false);
         assert!(
             out.contains('…'),
             "clipped content must show an ellipsis; got: {out}"
@@ -611,16 +693,16 @@ mod tests {
             1.0,
         );
         let want = concat!(
-            "| rank | id | score | bm25 | salience | age_days | pain | recurrence | content |\n",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
-            "| 1 | evt_01ARZ3NDEKTSV4RRFFQ69G5FAH | 1.0000 | 1.0000 | 1.0000 | 0.0 | 10.0 | 0 | needle NUL\u{2400} ESC\u{241b}[31mred US\u{241f} DEL\u{2421} tab here pipe \\| end |\n",
+            "| rank | id | score | bm25 | salience | age_days | pain | recurrence | content | tier |\n",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+            "| 1 | evt_01ARZ3NDEKTSV4RRFFQ69G5FAH | 1.0000 | 1.0000 | 1.0000 | 0.0 | 10.0 | 0 | needle NUL\u{2400} ESC\u{241b}[31mred US\u{241f} DEL\u{2421} tab here pipe \\| end | - |\n",
         );
         assert_eq!(
-            render_report(std::slice::from_ref(&r), NOW_SEC, false),
+            render_report(std::slice::from_ref(&r), &[], NOW_SEC, false),
             want
         );
 
-        let explained = render_report(&[r], NOW_SEC, true);
+        let explained = render_report(&[r], &[], NOW_SEC, true);
         assert!(explained.starts_with(want), "got: {explained:?}");
         assert!(
             explained
@@ -726,7 +808,7 @@ mod tests {
             3,
             1.5,
         )];
-        let out = render_report(&results, NOW_SEC, true);
+        let out = render_report(&results, &[], NOW_SEC, true);
         // The table still comes first...
         assert!(
             out.starts_with(HEADER),
@@ -775,7 +857,7 @@ mod tests {
         let f = explain_factors(&r, NOW_SEC);
         assert_eq!(f.dampened_recurrence, dampen_recurrence(3));
 
-        let out = render_report(&[r], NOW_SEC, true);
+        let out = render_report(&[r], &[], NOW_SEC, true);
         assert!(out.contains("| 3 | axum error handling |"), "got: {out}");
         assert!(
             out.contains("  d(recurrence)          = 1.333333\n"),
@@ -798,7 +880,7 @@ mod tests {
             3,
             1.5,
         )];
-        let out = render_report(&results, NOW_SEC, false);
+        let out = render_report(&results, &[], NOW_SEC, false);
         assert!(
             !out.contains("exp(-age_days/14)"),
             "no explain block without --explain"

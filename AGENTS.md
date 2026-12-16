@@ -40,11 +40,16 @@ person releases one (`dreamd review release`, a `released` line signed with the
 provenance key that endorses that exact body) or rejects it (`dreamd review reject`). A
 recall can name a minimum label (`min_trust`, DMD-130, `trust/filter.rs`): hits below it
 are left out and counted in `filtered`. The review and the filter are the only consumers,
-both opt-in, and no write is refused for a label. No taint, recall tier or one gate
-exists, and `source_harness` is caller-asserted and never raises a label.
+both opt-in, and no write is refused for a label. No taint or one gate exists, and
+`source_harness` is caller-asserted and never raises a label.
+Recall tiers (DMD-11, `sources.rs`) are computed at recall and never stored: CITED when an
+event's `x_source` pointer resolves (git commit, or HEAD when the commit is gone; or a blob in
+`.agent/captures/blobs/`), INFERRED for a lesson, REPORTED otherwise. They change no score or
+order. CITED proves the cited lines exist unchanged, not that the note matches them. VERBATIM
+does not exist until capture (DMD-101) ships.
 `review.rs`'s `Held` is not `dream_cycle::LessonHold` (DRM-115, "lesson kept" for a hand-edited
 `LESSONS.md`); keep the two apart.
-Do not document taint, recall tiers, one gate or "the Memory" as if they shipped. Do not claim
+Do not document taint, the VERBATIM tier, one gate or "the Memory" as if they shipped. Do not claim
 momo `MemoryRegion` objects. Do not describe a larger product, kernel, or sibling
 repository that dreamd belongs to in this repository's docs, README, or llms files
 (ruled 2026-11-04).

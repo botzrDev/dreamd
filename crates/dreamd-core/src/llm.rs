@@ -1736,6 +1736,7 @@ mod tests {
     /// rejects anything shorter, so tests cannot use bare `evt_aaa` literals.
     fn learning(n: u32, skill_action: &str, content: &str) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: dreamd_protocol::EventId::parse(&format!("evt_{n:0>26}")).unwrap(),
             timestamp: chrono::DateTime::from_timestamp(1_747_137_600, 0).unwrap(),

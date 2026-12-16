@@ -80,6 +80,7 @@ fn bench_recall(c: &mut Criterion) {
 fn archive_rows(m: usize) -> Vec<AgentLearning> {
     (0..m)
         .map(|i| AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(&format!("evt_01ARZ3NDEKTSV4RRF{:09}", i)).unwrap(),
             timestamp: chrono::DateTime::from_timestamp(NOW_SEC - 200 * 86_400 - i as i64, 0)

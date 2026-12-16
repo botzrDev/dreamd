@@ -102,6 +102,12 @@ pub(crate) async fn post_learn(
     // such param; HTTP clients have always been able to set it, so carry it
     // across. Pinned by `learn_client_pinned_true_is_preserved`.
     learning.pinned = req.pinned;
+    // DMD-11: the source pointer, checked after the scores so the first
+    // failure is still the answer. A tier sent with it has no field here.
+    learning.x_source = match LearnIngress::source(req.x_source.as_ref()) {
+        Ok(p) => p.map(Box::new),
+        Err(e) => return error_400(&e.to_string()),
+    };
 
     // DMD-250: the label evidence is what this daemon observed: the channel
     // it serves on and whether the project token checked. The caller's

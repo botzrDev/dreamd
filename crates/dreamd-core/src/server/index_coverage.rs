@@ -460,6 +460,7 @@ mod tests {
 
     fn ev(n: usize) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(&id(n)).unwrap(),
             timestamp: DateTime::from_timestamp(1_780_000_000, 0).unwrap(),

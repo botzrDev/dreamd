@@ -473,6 +473,7 @@ mod tests {
     fn make_learning(suffix: char, content: &str) -> AgentLearning {
         let raw = format!("evt_01ARZ3NDEKTSV4RRFFQ69G5FA{suffix}");
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(&raw).expect("valid EventId"),
             timestamp: DateTime::from_timestamp(NOW_SEC, 0).expect("valid ts"),
@@ -962,6 +963,26 @@ mod tests {
             .parsed
             .clone()
             .expect("the hand-written line is a record");
+
+        let out = patch_lines(&raw, &pins_of(&[(&a, true)]), &HashSet::new()).unwrap();
+
+        let expected = line.replace("\"pinned\":false", "\"pinned\":true");
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
+    }
+
+    /// DMD-11: the pin pass keeps an `x_source` byte for byte, key order
+    /// included, now that the reader knows the field.
+    #[test]
+    fn pin_flip_keeps_x_source_byte_for_byte() {
+        let line = "{\"schema_version\":\"1.0.0\",\"id\":\"evt_01ARZ3NDEKTSV4RRFFQ69G5FAA\",\
+                    \"timestamp\":\"2026-07-03T00:00:00Z\",\"pain\":6.50,\"importance\":6,\
+                    \"pinned\":false,\"skill_action\":\"rust::episodic\",\
+                    \"source_harness\":\"test-harness\",\"content\":\"x\",\
+                    \"x_source\":{\"lines\":\"1-1\",\"kind\":\"blob\",\
+                    \"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}\n";
+        let raw = raw_lines(line.as_bytes());
+        let a = raw[0].parsed.clone().expect("a record");
+        assert!(a.x_source.is_some());
 
         let out = patch_lines(&raw, &pins_of(&[(&a, true)]), &HashSet::new()).unwrap();
 

@@ -175,12 +175,13 @@ Append one episodic learning. The coordinator mints the event ID, stamps `schema
 | `trust_cap` | string | No | Caps this event's trust label (DMD-250, unreleased): `unknown`, `legacy`, `local_unverified`, `registered_client` or `daemon`. It can only lower the label the daemon picks from the channel it observed, never raise it. An unknown name reads as `unknown`; never refused. See [docs/provenance.md](provenance.md#label-evidence) |
 | `content_origin` | string | No | Where the content came from, as the caller says: `user`, `model`, `tool_output`, `web`, `file` or `unknown` (DMD-250, unreleased). Recorded beside the label, never ranked; an unknown name reads as `unknown` |
 | `client_auth` | object | No | A registered client's proof for this append (DMD-253, unreleased): `client_id`, `counter` and `mac`, an HMAC-SHA256 under the client's key over the hash of this body without `client_auth`. Valid and fresh, the event reads `registered_client`; missing, invalid, replayed or revoked, it reads `local_unverified`. Never refused. `dreamd mcp --client` sends it; see [docs/provenance.md](provenance.md#registered-clients) |
+| `x_source` | object | No | Since 1.7.0 (DMD-11). A pointer to the source the note was written from, in the shape of the SPEC v0.3 draft ([SPEC.md](../SPEC.md#source-pointer-x_source-v03-draft)). A code pointer is `{"kind":"code","commit":"<full commit id>","path":"<repo-relative path>","lines":"<start>-<end>","sha256":"<SHA-256 of those lines' exact bytes at that commit>"}`; a blob pointer is `{"kind":"blob","sha256":"…","lines":"…"}` (optional `lines`). Checked and stored on the line, at most 512 bytes; it counts toward the line cap. A malformed one is a `400`. Recall computes the hit's `tier` from it; see [Source tiers](#source-tiers). A `tier` or `x_tier` in the body is ignored |
 
 **Daemon-owned fields:** `id`, `schema_version`, and `timestamp` are **not part of the request body**. The daemon mints the `evt_<ULID>` id and stamps the schema version and the UTC persistence timestamp on every durable write, so there is nothing useful a client can send. A body that still includes them — earlier versions of this document told you to — is **accepted and those values ignored**, never rejected. All three come back in the response.
 
 **`skill_action` rules:** Trimmed, lowercased, whitespace collapsed to `_`, segments joined by `::`. Each segment must match `[a-z0-9_]+`. Max 256 bytes. Examples: `rust::error_handling`, `rust::cargo::test`. Rejects `.`, `/`, `-`, and empty segments.
 
-**Check order:** `skill_action`, then `pain`, then `importance`, then redaction of `content`, then the size cap (`413`). The first failure is the answer, so a body with a bad `skill_action` and a bad `pain` gets the `skill_action` message. Before these the daemon reads the project's config (`500` if it does not load). In-process `dreamd mcp` runs the same function in the same order, so `append_node` answers alike in both modes.
+**Check order:** `skill_action`, then `pain`, then `importance`, then redaction of `content`, then `x_source`, then the size cap (`413`). The first failure is the answer, so a body with a bad `skill_action` and a bad `pain` gets the `skill_action` message. Before these the daemon reads the project's config (`500` if it does not load). In-process `dreamd mcp` runs the same function in the same order, so `append_node` answers alike in both modes.
 
 #### Response
 
@@ -188,7 +189,7 @@ Append one episodic learning. The coordinator mints the event ID, stamps `schema
 |---|---|---|
 | `201 Created` | `{"id":"evt_…","timestamp":"…","deduplicated":false}` | New durable write |
 | `201 Created` | `{"id":"evt_…","timestamp":"…","deduplicated":true}` | Same key and same learning within this project's coordinator |
-| `400 Bad Request` | `{"error":"…"}` | Invalid `skill_action`, score out of range, an `X-Agent-Root` the middleware refuses |
+| `400 Bad Request` | `{"error":"…"}` | Invalid `skill_action`, score out of range, an `x_source` that is not a pointer or breaks a format rule (one message naming the rule), an `X-Agent-Root` the middleware refuses |
 | `400 Bad Request` | `{"error":"X-Client-Dedup-Key is not UTF-8"}` | The header's bytes are not UTF-8. Nothing is written |
 | `400 Bad Request` | `{"error":"client_dedup_key in the body and X-Client-Dedup-Key differ"}` | The body and the header both carry a key, and they differ. Nothing is written |
 | `400` / `415` / `422` | plain text, not JSON | Body rejected before the handler runs: malformed JSON (`400`), `Content-Type` not `application/json` (`415`), a required field missing or of the wrong type (`422`). See [Error body shape](#error-body-shape) |
@@ -304,6 +305,8 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 | `metadata.recurrence` | The raw count: live episodic events whose `skill_action` equals the hit's or extends it with `::`, computed from the index per searcher (see below). The formula applies `d` to it |
 | `metadata.skill_action` | Hierarchical cluster key of the matched learning (e.g. `rust::error_handling::axum_rejection`) |
 | `metadata.source_harness` | Harness that authored the learning (e.g. `"cursor"`, `"claude-code"`) — makes recall cross-harness-attributable |
+| `tier` | Since 1.7.0 (DMD-11). The hit's source tier, computed at recall and never stored: `CITED` when the event's `x_source` resolves, `INFERRED` for a lesson, `REPORTED` otherwise. See [Source tiers](#source-tiers). Absent only when the log could not be read |
+| `x_source` | Since 1.7.0 (DMD-11). The event's source pointer as stored. Absent when it has none |
 | `archived` | Since 1.7.0 (DMD-10). `true` when the hit came from the decay archive, which only `mode=exact` reads. Absent otherwise, so a default recall body is unchanged |
 | `trust` | Since 1.6.0 (DMD-251). The hit's trust label, computed at recall and never stored: `label` and `rank`, the `lowest_source` that set it, how many live `sources` it covered, `stale` while a forgotten source still caps it, and `computed_at`. For a lesson it is the lowest label among the live events it came from. DMD-254 adds `observers` (registered client ids, `local` or `unknown`; never `source_harness`), `depth` (0 for an event, 1 plus the deepest source for a lesson) and `relayed` (true when the `client=` caller observed none of its sources); see [provenance.md](provenance.md#shared-memory-observers-depth-and-relayed). It says which channel a memory came through, not that it is true. See [provenance.md](provenance.md#trust-labels-at-recall). Absent only when the label inputs could not be read |
 
@@ -322,6 +325,20 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 - `dreamd forget <id>` reaches the archive: it removes the event's archive lines, prints `removed=true`, and exact recall stops returning it.
 
 The archive is under the gitignored `.agent/.dreamd/`, so it is local to the machine that archived it, and `git clean -fdX` deletes it. The default formula does not change.
+
+#### Source tiers
+
+**Since 1.7.0 (DMD-11).** Each hit carries a `tier` that says what dreamd checked about where it came from. It is computed at recall from the store and the project's git repository as they are then, and is never stored, so no field a caller sends can set it. It does not change any score or the order of hits.
+
+| `tier` | When |
+|---|---|
+| `CITED` | The event has a code pointer, the repository has its commit, that commit has the path, and the SHA-256 of the cited lines matches. When the commit object is gone (a squash-merged branch that was deleted, then collected), the same check runs against `HEAD`'s commit. A blob pointer is `CITED` when `.agent/captures/blobs/` holds the blob, its bytes hash to its name, and it has the cited lines |
+| `REPORTED` | No pointer, or one that does not resolve: the commit and `HEAD` both lack the path or the lines, the hash differs, the store is not in a git repository, or the blob is missing |
+| `INFERRED` | A lesson (`lsn_…`), whatever its sources are |
+
+**What `CITED` does not prove.** It proves the cited lines exist and are unchanged at that commit. It does not check that the note says what the lines say: a note that says "the port is 8080" and cites a line that sets 8081 is `CITED`. Read the cited lines before you rely on the note's claim. `VERBATIM` (captured bytes) comes with `dreamd capture`.
+
+`dreamd recall` and `dreamd blame` show the tier in a `tier` column, and list each hit's pointer under the table (`sources:`); `dreamd blame --json` has `tier` and `x_source` keys. MCP `search_nodes` returns the same body as this endpoint.
 
 An event's `id` is what `dreamd forget`, `dreamd recall --without` and `exclude=` take. A lesson's `lsn_…` id works with `exclude=` and `--without`; `dreamd forget` refuses it.
 

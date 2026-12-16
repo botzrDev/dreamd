@@ -40,6 +40,7 @@ impl Store {
         let mut out = String::new();
         for c in live {
             let event = AgentLearning {
+                x_source: None,
                 schema_version: "1.0.0".into(),
                 id: EventId::parse(&eid(*c)).unwrap(),
                 timestamp: DateTime::<Utc>::from_timestamp(NOW, 0).unwrap(),

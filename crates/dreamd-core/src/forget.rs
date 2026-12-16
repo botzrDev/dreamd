@@ -695,6 +695,7 @@ mod tests {
 
     fn learning(suffix: char, content: &str, pinned: bool) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: eid(suffix),
             timestamp: DateTime::from_timestamp(NOW_SEC, 0).unwrap(),
@@ -780,6 +781,32 @@ mod tests {
         assert!(
             !root.snapshots_dir().exists(),
             "the forgotten row must not be archived"
+        );
+    }
+
+    /// DMD-11: forget rewrites the log through `patch_lines`, so another
+    /// event's `x_source` keeps its bytes, key order included.
+    #[test]
+    fn forget_keeps_another_events_x_source_byte_for_byte() {
+        let (root, lock, _g) = setup(
+            "forget-x-source",
+            &[learning('A', "alpha", false), learning('B', "beta", false)],
+        );
+        let log = fs::read_to_string(root.episodic_jsonl()).unwrap();
+        let first = log.lines().next().unwrap();
+        let pointer = format!(
+            r#""x_source":{{"sha256":"{}","kind":"blob"}}"#,
+            "b".repeat(64)
+        );
+        let with_pointer = format!("{{{pointer},{}", &first[1..]);
+        let log = log.replacen(first, &with_pointer, 1);
+        episodic::rewrite_atomic(&root.episodic_jsonl(), log.as_bytes()).unwrap();
+
+        cascade(&root, lock.ledger(), &eid('B'), NOW_SEC).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.episodic_jsonl()).unwrap(),
+            format!("{with_pointer}\n")
         );
     }
 

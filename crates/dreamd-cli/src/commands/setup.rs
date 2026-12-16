@@ -1864,6 +1864,7 @@ fn append_via_daemon(
     let store = open_daemon_store(daemon_home, project_root, launcher)
         .ok_or_else(|| "daemon is not reachable".to_string())?;
     let req = dreamd_core::memory_store::AppendRequest {
+        x_source: None,
         content: stored.to_string(),
         source_harness: "setup".to_string(),
         skill_action: FIRST_LESSON_SKILL.to_string(),
