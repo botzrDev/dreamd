@@ -8,6 +8,9 @@
 //! DMD-10: `recall_exact` measures exact recall over the n=10k live corpus
 //! plus a decay archive of `m` rows, indexed in memory on every query as
 //! `ArchiveIndex::load` does, so its time includes building the archive.
+//! Every corpus document has the same length and both query words, so under
+//! exact mode (BM25 alone) all of them tie, and the DRM-110 tie rule hydrates
+//! every tie at the `k` boundary: a worst case, not a typical store.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use dreamd_core::collector::RecallExclusion;

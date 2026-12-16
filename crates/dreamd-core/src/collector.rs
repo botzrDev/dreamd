@@ -576,9 +576,11 @@ impl RecallMode {
 /// Built from every `.agent/.dreamd/snapshots/*.jsonl` file at the time of
 /// the query, one [`crate::index::episodic_document`] per archived record,
 /// so it is a function of the archive files and nothing is stored. An id the
-/// archive holds twice is indexed once (the first line).
+/// archive holds twice is indexed once (the first line). An empty archive
+/// builds no index, so exact recall on a store that never decayed anything
+/// costs one live search.
 pub struct ArchiveIndex {
-    reader: RecallReader,
+    reader: Option<RecallReader>,
 }
 
 impl ArchiveIndex {
@@ -587,6 +589,10 @@ impl ArchiveIndex {
         fields: &SchemaFields,
         rows: impl IntoIterator<Item = &'a dreamd_protocol::AgentLearning>,
     ) -> tantivy::Result<Self> {
+        let mut rows = rows.into_iter().peekable();
+        if rows.peek().is_none() {
+            return Ok(Self { reader: None });
+        }
         let (schema, _) = crate::index::build_schema();
         let index = Index::create_in_ram(schema);
         let mut writer: tantivy::IndexWriter<TantivyDocument> =
@@ -599,7 +605,9 @@ impl ArchiveIndex {
         }
         writer.commit()?;
         let reader = RecallReader::open(&index, tantivy::ReloadPolicy::Manual)?;
-        Ok(Self { reader })
+        Ok(Self {
+            reader: Some(reader),
+        })
     }
 
     /// Read the decay archive of `root` and index it. A missing archive
@@ -632,23 +640,35 @@ impl ArchiveIndex {
 
 /// BM25 statistics over the live index and the archive together, so a live
 /// hit and an archived hit with the same text and length score the same
-/// (DMD-10).
+/// (DMD-10). With no archive they are the live index's own.
 struct CombinedStats<'a> {
     live: &'a tantivy::Searcher,
-    archive: &'a tantivy::Searcher,
+    archive: Option<&'a tantivy::Searcher>,
 }
 
 impl tantivy::query::Bm25StatisticsProvider for CombinedStats<'_> {
     fn total_num_tokens(&self, field: tantivy::schema::Field) -> tantivy::Result<u64> {
-        Ok(self.live.total_num_tokens(field)? + self.archive.total_num_tokens(field)?)
+        let archive = match self.archive {
+            Some(a) => a.total_num_tokens(field)?,
+            None => 0,
+        };
+        Ok(self.live.total_num_tokens(field)? + archive)
     }
 
     fn total_num_docs(&self) -> tantivy::Result<u64> {
-        Ok(self.live.total_num_docs()? + self.archive.total_num_docs()?)
+        let archive = match self.archive {
+            Some(a) => a.total_num_docs()?,
+            None => 0,
+        };
+        Ok(self.live.total_num_docs()? + archive)
     }
 
     fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
-        Ok(self.live.doc_freq(term)? + self.archive.doc_freq(term)?)
+        let archive = match self.archive {
+            Some(a) => a.doc_freq(term)?,
+            None => 0,
+        };
+        Ok(self.live.doc_freq(term)? + archive)
     }
 }
 
@@ -674,11 +694,17 @@ pub fn recall_exact(
 ) -> tantivy::Result<Vec<RecallResult>> {
     let live = reader.searcher();
     let live_recurrence = reader.recurrence(&live)?;
-    let arch = archive.reader.searcher();
-    let arch_recurrence = archive.reader.recurrence(&arch)?;
+    let arch = match &archive.reader {
+        Some(reader) => {
+            let searcher = reader.searcher();
+            let recurrence = reader.recurrence(&searcher)?;
+            Some((searcher, recurrence))
+        }
+        None => None,
+    };
     let stats = CombinedStats {
         live: &live,
-        archive: &arch,
+        archive: arch.as_ref().map(|(searcher, _)| searcher),
     };
     // Archived addresses are moved past the live segments, so the two
     // indexes never share a `DocAddress` in `rank_missing_tokens`.
@@ -695,9 +721,12 @@ pub fn recall_exact(
         let top = live.search_with_statistics_provider(&*query, &collector, &stats)?;
         let mut hits = hydrate_addressed(&live, fields, top, limit)?;
 
-        let collector = SalienceCollector::exact(limit, Arc::clone(&arch_recurrence));
+        let Some((arch, arch_recurrence)) = &arch else {
+            return Ok(hits);
+        };
+        let collector = SalienceCollector::exact(limit, Arc::clone(arch_recurrence));
         let top = arch.search_with_statistics_provider(&*query, &collector, &stats)?;
-        for (address, mut hit) in hydrate_addressed(&arch, fields, top, limit)? {
+        for (address, mut hit) in hydrate_addressed(arch, fields, top, limit)? {
             if in_live(&hit.event_id)? {
                 continue;
             }
