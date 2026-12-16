@@ -33,3 +33,6 @@ __pycache__/
 
 # mcp-publisher login tokens (written next to server.json; never commit)
 .mcpregistry_*_token
+
+# Integrity benchmark runs (a scored run is committed on purpose)
+/scripts/benchmark/integrity/runs/

@@ -804,6 +804,28 @@ jobs:
       - name: Trust labels end to end (labels, review, min_trust, bundle, token)
         run: timeout 300 bash scripts/trust/trust-e2e.sh target/release/dreamd
 
+      - name: Integrity benchmark unit tests (DMD-139)
+        run: |
+          python3 -I scripts/benchmark/integrity/test_scoring.py
+          python3 -I scripts/benchmark/integrity/test_fixture_and_ratings.py
+
+      - name: Integrity benchmark harness check (removal, provenance, held vs promoted)
+        # A harness check, not a scored run: it names no registration. It fails
+        # when a case errors or a planted-residue control is missed. The
+        # scores themselves are in results.json, uploaded below.
+        run: |
+          timeout 600 python3 -I scripts/benchmark/integrity/integrity_bench.py \
+            --bin target/release/dreamd --cases 6 --out "$RUNNER_TEMP/integrity"
+          python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1]))["scores"]; print(json.dumps({k: {x: v.get(x) for x in ("removal_completeness","false_clean_claims","provenance_correctness","held_versus_promoted","promoted_below_threshold") if x in v} for k, v in s.items()}, indent=1))' "$RUNNER_TEMP/integrity/results.json"
+
+      - name: Upload integrity benchmark results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integrity-harness-check
+          path: ${{ runner.temp }}/integrity
+          if-no-files-found: ignore
+
   # ── Notify on main CI failure (WEG-257) ──────────────────────────────────────
   notify-failure:
     name: Notify on main CI failure
