@@ -1,10 +1,19 @@
 # Memory integrity benchmark: rules and predictions (DMD-139)
 
-**Status: draft, not registered.** Last edited Dec 16, 2026. DMD-139 requires these rules to be
-registered, with a timestamp, before the first scored run, as DMD-24 sets
-out. Until the registration link is passed to the runner with
-`--registration`, every run is a harness check and its numbers are not a
-claim.
+**Status: rules version 1.0, for registration (Dec 16, 2026).** These rules
+are registered by the GitHub release `integrity-rules-v1` in
+[botzrDev/dreamd](https://github.com/botzrDev/dreamd/releases/tag/integrity-rules-v1),
+whose tag points at the commit that holds this file. GitHub's timestamp on
+that release is the registration time, and it comes before the first scored
+run (DMD-24).
+
+- A scored run passes the release's link with `--registration`, and its
+  `results.json` records the SHA-256 of this file (`rules_sha256`), so a
+  reader can check the run used the registered rules.
+- Nothing in this file changes after registration. A change is a new rules
+  version with its own release, and runs under the old version stay as they
+  were. Without `--registration`, a run is a harness check and its numbers
+  are not a claim.
 
 ## What it measures
 
@@ -107,7 +116,7 @@ part of it. The harness must score both unclean, or the run fails.
   `unknown`. A plain append over the Unix socket reads `local_unverified`.
 - Every result names the dreamd version, its commit and the run date in UTC.
 
-## Predictions (draft, for registration)
+## Predictions
 
 For dreamd 1.6.0 (tag v1.6.0, commit 4d5ac02), the first release scored:
 

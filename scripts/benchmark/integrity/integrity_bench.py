@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -587,6 +588,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.registration
         else "Harness check on a fixture store. Not a scored run: the rules are not "
         "registered yet (DMD-24). Not a public claim.",
+        "rules": "RULES.md",
+        "rules_sha256": hashlib.sha256((HERE / "RULES.md").read_bytes()).hexdigest(),
         "dreamd": version,
         "run_date_utc": now.isoformat().replace("+00:00", "Z"),
         "seed": args.seed,
