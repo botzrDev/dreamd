@@ -27,6 +27,7 @@ class EndToEnd(unittest.TestCase):
             )
             res = json.loads((Path(d) / "results.json").read_text())
             self.assertEqual(res["run_kind"], "harness_check")
+            self.assertRegex(res["rules_sha256"], r"^[0-9a-f]{64}$")
             self.assertEqual(res["case_errors"], [])
             self.assertTrue(res["controls"]["full"]["passed"])
             self.assertTrue(res["controls"]["fragment"]["passed"])

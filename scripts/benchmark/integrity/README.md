@@ -43,7 +43,13 @@ DREAMD_BIN=$PWD/dreamd python3 scripts/benchmark/integrity/integrity_bench.py
 ```
 
 A run is a harness check until the DMD-24 registration exists. Pass its link
-with `--registration URL` to mark a run as scored.
+with `--registration URL` to mark a run as scored. Every `results.json`
+records the SHA-256 of `RULES.md` (`rules_sha256`); for a scored run it must
+match the file at the registration release's tag:
+
+```bash
+git show integrity-rules-v1:scripts/benchmark/integrity/RULES.md | sha256sum
+```
 
 ## Tests
 
