@@ -597,6 +597,9 @@ pub struct RecallArgs {
     /// Leave out hits whose trust label ranks below this one: unknown, legacy, local_unverified, registered_client or daemon.
     #[arg(long = "min-trust", value_parser = dreamd_core::trust::filter::parse_min_trust)]
     pub min_trust: Option<dreamd_core::labels::Label>,
+    /// Exact recall: rank by text match (BM25) alone, with no recency term, and also search notes that decay archived. An archived hit's id reads `(archived)` in the table.
+    #[arg(long)]
+    pub exact: bool,
 }
 
 /// The `-k` parser of `dreamd recall` and `dreamd blame` (DRM-109): a whole
@@ -1616,6 +1619,11 @@ fn run_recall(args: RecallArgs) -> ExitCode {
         args.explain,
         &exclusion,
         args.min_trust,
+        if args.exact {
+            dreamd_core::RecallMode::Exact
+        } else {
+            dreamd_core::RecallMode::Default
+        },
         now_sec,
         &mut out,
         &mut err,

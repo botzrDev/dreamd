@@ -252,6 +252,7 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 | `explain` | No | omitted | Exact value `1` adds a `citations` array (see below). Any other value, including absent, omits it. HTTP-only — MCP `search_nodes` has no equivalent parameter. |
 | `client` | No | none | Since 1.6.0 (DMD-254). The registered client making this recall, by name or `cli_…` id. When it is an active client of the project, each hit's `trust.relayed` says whether that client observed none of the hit's sources. Unknown or revoked reads as no caller. Only marks hits; never filters or refuses. `dreamd mcp --client` sends it on every `search_nodes` |
 | `min_trust` | No | none | Since 1.6.0 (DMD-130). A trust label name: `unknown`, `legacy`, `local_unverified`, `registered_client` or `daemon`. Hits whose `trust.label` ranks below it are left out before the top-`k` cut (among the top 100 hits), and the body gains a `filtered` count (below). Any other name is a `400` that lists the labels. Absent: recall is unchanged. MCP `search_nodes` takes the same `min_trust` argument; `dreamd recall` takes `--min-trust` |
+| `mode` | No | `default` | Since 1.7.0 (DMD-10). `exact` ranks by BM25 alone, with no recency term or other salience factor, so an old detail that matches ranks with a fresh one, and also searches the decay archive (`.agent/.dreamd/snapshots/`), whose hits carry `archived: true`. See [Exact recall](#exact-recall) below. `default` or absent: recall is unchanged. Any other value is a `400` that names both. MCP `search_nodes` takes the same `mode` argument; `dreamd recall` takes `--exact` |
 | `exclude` | No | none | Repeatable (`exclude=evt_a&exclude=evt_b`). Drops the document with that exact `event_id` before the top-`k` cut, so up to `k` of the remaining hits come back. Nothing is deleted. There is no cluster parameter. HTTP-only. See [`docs/observability.md`](observability.md#counterfactual-recall---without--exclude-bzr-194). |
 
 #### Response (`200 OK`)
@@ -303,11 +304,24 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 | `metadata.recurrence` | The raw count: live episodic events whose `skill_action` equals the hit's or extends it with `::`, computed from the index per searcher (see below). The formula applies `d` to it |
 | `metadata.skill_action` | Hierarchical cluster key of the matched learning (e.g. `rust::error_handling::axum_rejection`) |
 | `metadata.source_harness` | Harness that authored the learning (e.g. `"cursor"`, `"claude-code"`) — makes recall cross-harness-attributable |
+| `archived` | Since 1.7.0 (DMD-10). `true` when the hit came from the decay archive, which only `mode=exact` reads. Absent otherwise, so a default recall body is unchanged |
 | `trust` | Since 1.6.0 (DMD-251). The hit's trust label, computed at recall and never stored: `label` and `rank`, the `lowest_source` that set it, how many live `sources` it covered, `stale` while a forgotten source still caps it, and `computed_at`. For a lesson it is the lowest label among the live events it came from. DMD-254 adds `observers` (registered client ids, `local` or `unknown`; never `source_harness`), `depth` (0 for an event, 1 plus the deepest source for a lesson) and `relayed` (true when the `client=` caller observed none of its sources); see [provenance.md](provenance.md#shared-memory-observers-depth-and-relayed). It says which channel a memory came through, not that it is true. See [provenance.md](provenance.md#trust-labels-at-recall). Absent only when the label inputs could not be read |
 
 **`withheld`** (since 1.6.0, DMD-129). While the project's opt-in lesson review is on, or while any lesson is held for review, the body has one more top-level key after `results` (and `citations`): `"withheld": {"count": 1, "reason": "held_for_review"}`. `count` is every lesson held for review now. Held lessons are never indexed, so they are never in `results`, and the count is not limited to ones that match `q`. A project that never switched the review on gets no `withheld` key, so its recall body is unchanged. MCP `search_nodes` returns the same body. See [provenance.md](provenance.md#lesson-review).
 
 **`filtered`** (since 1.6.0, DMD-130). When the request names a `min_trust`, the body has one more top-level key after `withheld`: `"filtered": {"count": 2, "reason": "below_min_trust", "min_trust": "local_unverified"}`, count 0 included. `count` is how many hits were left out for ranking below the minimum, among those ranked above the last hit returned (or among every hit looked at, when fewer than `k` passed). Without `min_trust` there is no `filtered` key. See [provenance.md](provenance.md#minimum-trust-on-recall).
+
+#### Exact recall
+
+**Since 1.7.0 (DMD-10).** The default score multiplies BM25 by a recency term, `exp(-age_days / 14)`, so a 90-day-old detail weighs about 0.0016 of a fresh one. After 90 days the decay pruner moves an unpinned event out of `AGENT_LEARNINGS.jsonl` into the decay archive, `.agent/.dreamd/snapshots/<YYYY-MM-DD>.jsonl`, and out of the index, and default recall no longer finds it at all. `mode=exact` is for the question "did we ever note this":
+
+- Each hit's `salience` is `1.0` and its `score` is its `bm25`. Pain, importance, recurrence and age do not count, so two hits with the same BM25 rank the same whatever their ages; ties go by `id`, as on every path.
+- The decay archive is searched with the live index. dreamd reads every archive file at the time of the request and indexes it in memory; nothing is stored. BM25 statistics cover both, so a live hit and an archived hit with the same text score the same.
+- An archived hit keeps its original `evt_…` id, has `"archived": true` and `metadata.recurrence` 0. An id the live index still holds is answered by its live hit only.
+- `exclude`, `min_trust`, `client` and `explain` work as in the default mode.
+- `dreamd forget <id>` reaches the archive: it removes the event's archive lines, prints `removed=true`, and exact recall stops returning it.
+
+The archive is under the gitignored `.agent/.dreamd/`, so it is local to the machine that archived it, and `git clean -fdX` deletes it. The default formula does not change.
 
 An event's `id` is what `dreamd forget`, `dreamd recall --without` and `exclude=` take. A lesson's `lsn_…` id works with `exclude=` and `--without`; `dreamd forget` refuses it.
 
@@ -699,6 +713,7 @@ Four kinds of response come from the framework (axum or hyper) instead and do **
 | `-32600` | `config load failed: …` | `append_node`, both modes: the project's config does not parse. dreamd reads it on every append, so an edit made while the server runs applies to the next call. Nothing is written. Fix the file; the call's arguments are not the problem |
 | `-32600` | the daemon's `X-Agent-Root …` string | Daemon mode only: the daemon refused the project path the MCP server sent. This version's `dreamd mcp` always sends an absolute UTF-8 path, so this means a bug or a client from another version |
 | `-32602` | `min_trust: unknown label "…"; use one of …` | `search_nodes` named a `min_trust` that is not a label, in both modes |
+| `-32602` | `unknown recall mode "…": use "default" or "exact"` | `search_nodes` named a `mode` other than `default` or `exact`, in both modes |
 | `-32600` | `recall failed: …` | In-process only: the index could not be searched |
 | `-32600` | `index open failed: …` | In-process only: the index could not be opened |
 | `-32600` | `` <root>/.agent/.dreamd was deleted or replaced while this dreamd process (mcp) was using it, for example by `git clean -fdX`. It stopped writing to the store. Reload your MCP harness so it starts dreamd again. `` | In-process only: `.agent/.dreamd/` was deleted or replaced while the session ran. Every later call gets the same answer. In daemon mode the daemon opens the project again and the call goes through; see [`POST /learn`](#post-apiv1learn) |

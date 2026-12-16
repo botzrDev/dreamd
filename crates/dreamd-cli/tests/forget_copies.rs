@@ -17,7 +17,7 @@
 //! - a copy an agent wrote into `working/WORKSPACE.md` is reported, left as
 //!   it is, and makes the forget exit 3 with `verified: partial`;
 //! - an event a dream cycle already moved to the decay archive is forgotten
-//!   there through the real binary: `removed=false`, `cleared: decay_archive`
+//!   there through the real binary: `removed=true` (DMD-10), `cleared: decay_archive`
 //!   in the output and the receipt, and after both forgets neither marker nor
 //!   id is left under `.agent/` outside the provenance ledger (DMD-80).
 //!
@@ -688,6 +688,27 @@ fn an_event_in_the_decay_archive_is_forgotten_there() {
         ARCHIVED_MARK
     ));
 
+    // DMD-10: exact recall returns the archived event, marked, and default
+    // recall does not.
+    let exact = run(project, home, &["recall", ARCHIVED_MARK, "--exact"]);
+    assert!(
+        exact.status.success(),
+        "recall --exact: {}",
+        describe(&exact)
+    );
+    let exact_out = String::from_utf8_lossy(&exact.stdout);
+    assert!(
+        exact_out.contains(&format!("| {ARCHIVED_ID} (archived) |")),
+        "{exact_out}"
+    );
+    let default = run(project, home, &["recall", ARCHIVED_MARK]);
+    assert!(default.status.success(), "recall: {}", describe(&default));
+    assert!(
+        !String::from_utf8_lossy(&default.stdout).contains(ARCHIVED_ID),
+        "{}",
+        String::from_utf8_lossy(&default.stdout)
+    );
+
     // Forget the live event the ordinary way.
     std::thread::sleep(Duration::from_millis(1100)); // next autosnap ref name
     let first = run(project, home, &["forget", &live_id]);
@@ -709,7 +730,8 @@ fn an_event_in_the_decay_archive_is_forgotten_there() {
         describe(&second)
     );
     let out = String::from_utf8_lossy(&second.stdout);
-    assert!(out.starts_with("removed=false "), "{out}");
+    // DMD-10: exact recall reads the archive, so clearing it is a removal.
+    assert!(out.starts_with("removed=true "), "{out}");
     let cleared = out
         .lines()
         .find_map(|l| l.strip_prefix("cleared: "))
@@ -725,11 +747,24 @@ fn an_event_in_the_decay_archive_is_forgotten_there() {
     assert!(verified.starts_with("complete_in_store "), "{out}");
     commit(project, home, "forget archived");
 
+    // DMD-10: once forgotten, exact recall stops returning it.
+    let exact = run(project, home, &["recall", ARCHIVED_MARK, "--exact"]);
+    assert!(
+        exact.status.success(),
+        "recall --exact: {}",
+        describe(&exact)
+    );
+    assert!(
+        !String::from_utf8_lossy(&exact.stdout).contains(ARCHIVED_ID),
+        "{}",
+        String::from_utf8_lossy(&exact.stdout)
+    );
+
     let text = std::fs::read_to_string(&receipt).unwrap();
     assert!(!holds(text.as_bytes(), ARCHIVED_MARK), "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["event_id"], ARCHIVED_ID);
-    assert_eq!(v["removed"], false);
+    assert_eq!(v["removed"], true);
     let receipt_cleared: Vec<&str> = v["cleared"]
         .as_array()
         .unwrap()

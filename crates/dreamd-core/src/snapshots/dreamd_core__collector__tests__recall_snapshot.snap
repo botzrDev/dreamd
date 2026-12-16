@@ -1,6 +1,5 @@
 ---
 source: crates/dreamd-core/src/collector.rs
-assertion_line: 547
 expression: results
 ---
 [
@@ -17,6 +16,7 @@ expression: results
         bm25: <f64>,
         salience: <f64>,
         event_id: "",
+        archived: false,
     },
     RecallResult {
         score: <f64>,
@@ -31,6 +31,7 @@ expression: results
         bm25: <f64>,
         salience: <f64>,
         event_id: "",
+        archived: false,
     },
     RecallResult {
         score: <f64>,
@@ -45,5 +46,6 @@ expression: results
         bm25: <f64>,
         salience: <f64>,
         event_id: "",
+        archived: false,
     },
 ]

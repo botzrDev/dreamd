@@ -302,6 +302,7 @@ mod tests {
     ) -> RecallResult {
         let sal = salience(NOW_SEC, ts, pain, importance, recurrence);
         RecallResult {
+            archived: false,
             score: bm25 * sal,
             content: content.to_string(),
             timestamp_sec: ts as u64,

@@ -20,6 +20,7 @@ use super::super::types::RecallParams;
 /// (BZR-198). Kept out of `memory_store.rs` since it has exactly one caller:
 /// this handler. With no `exclude` and no `explain` the body is byte-identical
 /// to `recall_to_json`.
+#[allow(clippy::too_many_arguments)] // the recall inputs plus the mode (DMD-10)
 fn recall_to_json_excluding(
     reader: &RecallReader,
     root: &crate::layout::AgentRoot,
@@ -28,6 +29,7 @@ fn recall_to_json_excluding(
     exclusion: &RecallExclusion,
     now_sec: i64,
     min_trust: Option<crate::labels::Label>,
+    mode: crate::RecallMode,
 ) -> tantivy::Result<String> {
     let (query, explain, client) = (
         params.q.as_str(),
@@ -35,13 +37,15 @@ fn recall_to_json_excluding(
         params.client.as_deref(),
     );
     let (_, schema_fields) = crate::index::build_schema();
-    let results = crate::collector::recall_excluding(
+    let results = crate::collector::recall_in_mode(
         reader,
+        root,
         &schema_fields,
         query,
         crate::trust::filter::search_k(k as usize, min_trust),
         exclusion,
         now_sec,
+        mode,
     )?;
     // DMD-251: each hit's trust label, computed now and never stored. A
     // label never fails a recall: without its inputs the hits go out bare.
@@ -97,13 +101,17 @@ fn recall_to_json_excluding(
 /// * `min_trust` (optional) — a trust label name (DMD-130). Hits whose
 ///   label ranks below it are left out before top-k, and a top-level
 ///   `filtered: {count, reason, min_trust}` says how many.
+/// * `mode` (optional) — `exact` ranks by BM25 alone, with no recency term,
+///   and also searches the decay archive; an archived hit carries
+///   `archived: true` (DMD-10). `default` or absent: recall is unchanged.
 ///
 /// # Responses
 /// * `200` — `{"results":[{"id","score","bm25","salience","source","content","metadata":{…}}]}`,
 ///   plus `"citations":[…]` when `explain=1`
 /// * `400` — `q` missing, `k` not an unsigned integer, `k` over
-///   [`MAX_RECALL_K`] (`{"error": k_too_large_message()}`), or a
-///   `min_trust` that names no label
+///   [`MAX_RECALL_K`] (`{"error": k_too_large_message()}`), a
+///   `min_trust` that names no label, or a `mode` other than `default` or
+///   `exact`
 /// * `414` — `q` over [`MAX_RECALL_QUERY_BYTES`] once decoded (BZR-1301)
 /// * `500` — the index could not be opened or searched
 pub(crate) async fn get_recall(
@@ -136,6 +144,14 @@ pub(crate) async fn get_recall(
             Err(msg) => return error_400(&msg),
         },
         None => None,
+    };
+    // DMD-10: an unknown mode is refused before the search.
+    let mode = match params.mode.as_deref() {
+        Some(text) => match crate::RecallMode::parse(text) {
+            Ok(mode) => mode,
+            Err(msg) => return error_400(&msg),
+        },
+        None => crate::RecallMode::Default,
     };
     let now_sec = chrono::Utc::now().timestamp();
 
@@ -183,6 +199,7 @@ pub(crate) async fn get_recall(
         &exclusion,
         now_sec,
         min_trust,
+        mode,
     );
 
     match result {

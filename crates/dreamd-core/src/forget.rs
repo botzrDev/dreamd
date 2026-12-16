@@ -119,8 +119,11 @@ impl Place {
 /// Outcome of [`cascade`] or [`preview`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForgetReport {
-    /// The id was in the live log: [`cascade`] removed it, or [`preview`]
-    /// would.
+    /// The id was in the live log or the decay archive, and [`cascade`]
+    /// removed it from there, or [`preview`] would. Since exact recall reads
+    /// the archive (DMD-10), an archived event is a memory recall can return,
+    /// so clearing it is a removal. Copies elsewhere (the migrate backup,
+    /// branch objects) do not count.
     pub removed: bool,
     pub lesson: LessonEffect,
     /// The places in `.agent/` that [`cascade`] cleared, or that [`preview`]
@@ -228,9 +231,9 @@ fn cleared_places(
 ///
 /// An id in neither the live log nor a copy it can rewrite returns
 /// `removed: false` with nothing cleared, without opening a stage. A present
-/// id is removed even when `pinned` is set. An id found only in copies (for
-/// example, one decay already archived) has its copies cleared and
-/// `removed: false`. `now_sec` is caller-provided. The wall clock is read
+/// id is removed even when `pinned` is set. An id that decay archived has its
+/// archive lines cleared and `removed: true` (DMD-10). An id found only in
+/// other copies has them cleared and `removed: false`. `now_sec` is caller-provided. The wall clock is read
 /// only to tell whether an object no ref names is past
 /// [`crate::retention::OBJECT_GC_GRACE`].
 ///
@@ -316,10 +319,11 @@ pub fn cascade(
         before.clone()
     });
 
+    let cleared = cleared_places(in_log, lesson, &before, &left);
     Ok(ForgetReport {
-        removed: in_log,
+        removed: in_log || cleared.contains(&Place::DecayArchive),
         lesson,
-        cleared: cleared_places(in_log, lesson, &before, &left),
+        cleared,
         copies: before,
         left,
     })
@@ -357,10 +361,11 @@ pub fn preview(agent_root: &AgentRoot, id: &EventId) -> Result<ForgetReport, For
         LessonEffect::Untouched
     };
     let left = copies::would_stay(agent_root, &before);
+    let cleared = cleared_places(in_log, lesson, &before, &left);
     Ok(ForgetReport {
-        removed: in_log,
+        removed: in_log || cleared.contains(&Place::DecayArchive),
         lesson,
-        cleared: cleared_places(in_log, lesson, &before, &left),
+        cleared,
         copies: before,
         left,
     })
@@ -598,7 +603,8 @@ struct ReceiptOrphan<'a> {
 /// `event_id`, `removed`, `lesson`, `root` (the recomputed Merkle root from
 /// `provenance::verify`), and `orphans` (the orphan edges whose `from` is
 /// `event_id`, in report order). `removed` is `false` only when the id was
-/// not in the live log and only copies of it were cleared.
+/// in neither the live log nor the decay archive and only other copies of it
+/// were cleared (DMD-10).
 ///
 /// 1.1 adds `cleared`, the [`Place`] tokens of every place the forget
 /// cleared, and `remaining`, every place a copy is still kept
@@ -1393,13 +1399,38 @@ mod tests {
             serde_json::to_string(&learning('A', MARK, false)).unwrap()
         );
         fs::write(root.snapshot_file("2025-06-01"), archived).unwrap();
+        assert_eq!(exact_ids(&root, MARK), vec![eid('A').to_string()]);
 
         let report = cascade(&root, lock.ledger(), &eid('A'), NOW_SEC).unwrap();
 
-        assert!(!report.removed);
+        // DMD-10: exact recall reads the archive, so clearing it is a removal,
+        // and exact recall stops returning the event.
+        assert!(report.removed);
         assert_eq!(report.cleared, vec![Place::DecayArchive]);
         assert!(holding(&root, MARK).is_empty());
         assert_eq!(ids(&root), vec![eid('B').to_string()]);
+        assert!(exact_ids(&root, MARK).is_empty());
+    }
+
+    /// The ids exact recall returns for `query`, over an empty live index and
+    /// the decay archive of `root` (DMD-10).
+    fn exact_ids(root: &AgentRoot, query: &str) -> Vec<String> {
+        let (schema, fields) = crate::index::build_schema();
+        let index = tantivy::Index::create_in_ram(schema);
+        let reader = crate::RecallReader::open(&index, tantivy::ReloadPolicy::Manual).unwrap();
+        let archive = crate::ArchiveIndex::load(root, &fields).unwrap();
+        crate::recall_exact(
+            &reader,
+            &archive,
+            &fields,
+            query,
+            10,
+            &crate::collector::RecallExclusion::default(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.event_id)
+        .collect()
     }
 
     #[test]

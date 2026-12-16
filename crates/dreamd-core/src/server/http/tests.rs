@@ -5014,3 +5014,65 @@ async fn recall_min_trust_filters_and_counts() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("unknown label \\\"trusted\\\""), "{body}");
 }
+
+/// DMD-10: `mode=exact` also searches the decay archive and marks its hits
+/// `archived: true`; default recall does not see them and carries no
+/// `archived` key; an unknown mode is a 400.
+#[tokio::test]
+async fn recall_mode_exact_reads_the_decay_archive() {
+    let (dir, _root_str, router) = real_router_with_dir();
+    let root = dir.path();
+    let (status, body) = learn_for(&router, root, "omega10 live probe").await;
+    assert!(status.is_success(), "{body}");
+    recall_until_found(&router, root, "omega10").await;
+
+    // A note decay archived long ago, in the archive's own line format.
+    let agent = crate::layout::AgentRoot::new(root.to_path_buf());
+    std::fs::create_dir_all(agent.snapshots_dir()).unwrap();
+    let archived = AgentLearning {
+        schema_version: "1.0.0".to_string(),
+        id: dreamd_protocol::EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+        timestamp: chrono::DateTime::from_timestamp(1_600_000_000, 0).unwrap(),
+        pain: 5.0,
+        importance: 5.0,
+        pinned: false,
+        skill_action: "rust::test".to_string(),
+        source_harness: "claude-code".to_string(),
+        content: "omega10 archived probe".to_string(),
+    };
+    std::fs::write(
+        agent.snapshot_file("2020-12-13"),
+        format!("{}\n", serde_json::to_string(&archived).unwrap()),
+    )
+    .unwrap();
+
+    let get = |q: &'static str| {
+        let router = router.clone();
+        async move {
+            let (status, body) = request_for(&router, "GET", q, root, None).await;
+            let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            (status, json, body)
+        }
+    };
+
+    let (status, json, body) = get("/api/v1/recall?q=omega10&k=5").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json["results"].as_array().unwrap().len(), 1, "{json}");
+    assert!(!body.contains("archived"), "{body}");
+
+    let (status, json, _) = get("/api/v1/recall?q=omega10&k=5&mode=exact").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let hits = json["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{json}");
+    let old = hits
+        .iter()
+        .find(|h| h["id"] == "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        .unwrap_or_else(|| panic!("{json}"));
+    assert_eq!(old["archived"], true, "{json}");
+    assert_eq!(old["salience"], 1.0, "{json}");
+    assert!(hits.iter().all(|h| h["score"] == h["bm25"]), "{json}");
+
+    let (status, _, body) = get("/api/v1/recall?q=omega10&mode=fuzzy").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("\\\"default\\\" or \\\"exact\\\""), "{body}");
+}

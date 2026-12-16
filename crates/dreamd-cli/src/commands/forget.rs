@@ -47,7 +47,7 @@ use std::path::Path;
 
 use dreamd_core::copies::{self, DaemonLogHit, GitScan};
 use dreamd_core::forget::{
-    self, ForgetError, ForgetOutcome, ForgetReport, IndexOutcome, LessonEffect, Remaining,
+    self, ForgetError, ForgetOutcome, ForgetReport, IndexOutcome, LessonEffect, Place, Remaining,
 };
 use dreamd_core::verify::{self, Status, Verification};
 use dreamd_core::writer_lock::{WriterKind, WriterLock, WriterLockError};
@@ -548,7 +548,9 @@ fn touched_paths(root: &AgentRoot, report: &ForgetReport, index_present: bool) -
             .join("/")
     };
     let mut paths = Vec::new();
-    if report.removed {
+    // `removed` also covers an archived event (DMD-10); the live files are
+    // touched only when the live log held it.
+    if report.cleared.contains(&Place::LiveLog) {
         paths.push(rel(&root.episodic_jsonl()));
         if report.lesson != LessonEffect::Untouched {
             paths.push(rel(&root.lessons_md()));

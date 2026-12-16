@@ -776,22 +776,7 @@ pub(crate) fn add_document(
     fields: &SchemaFields,
     learning: &AgentLearning,
 ) -> Result<(), IndexError> {
-    let ts = learning.timestamp.timestamp() as u64;
-    let layer_str = Layer::Episodic.as_str().to_string();
-    let id_str = learning.id.as_str().to_string();
-    let doc = doc!(
-        fields.content => learning.content.clone(),
-        fields.timestamp_sec => ts,
-        fields.pain => learning.pain as f64,
-        fields.importance => learning.importance as f64,
-        fields.recurrence => 0u64,
-        fields.layer => layer_str,
-        fields.last_updated_sec => ts,
-        fields.cited_event_count => 0u64,
-        fields.event_id => id_str,
-        fields.skill_action => learning.skill_action.clone(),
-        fields.source_harness => learning.source_harness.clone(),
-    );
+    let doc = crate::index::episodic_document(fields, learning);
     writer.delete_term(tantivy::Term::from_field_text(
         fields.event_id,
         learning.id.as_str(),
