@@ -21,6 +21,10 @@ python3 scripts/benchmark/wastrue_bench.py --bakeoff
 
 The bake-off design note is a private Linear document. It is not in this repository. The commands above are the runnable contract.
 
+## Memory integrity benchmark
+
+`scripts/benchmark/integrity/` measures trace and remove (DMD-139): removal completeness after `dreamd forget`, provenance correctness of lessons, and held versus promoted under the opt-in lesson review. One command, `python3 scripts/benchmark/integrity/integrity_bench.py`; rules and predictions in its [`RULES.md`](./integrity/RULES.md), usage in its [README](./integrity/README.md).
+
 ## Recall latency summary
 
 `recall_summary.py` runs the Criterion recall bench (`cargo bench -p dreamd-core --bench recall`) and prints sample P50/P99 per corpus size; `--summarize DIR` reads existing samples without running cargo. Usage and method are in [`docs/benchmarks.md`](../../docs/benchmarks.md). Its unit tests are `python3 scripts/benchmark/test_recall_summary.py`.
