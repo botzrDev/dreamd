@@ -820,12 +820,29 @@ fn key_vendor(kind: genai::adapter::AdapterKind) -> Option<KeyProvider> {
     }
 }
 
+/// Install rustls's `ring` provider as the process default, once.
+///
+/// reqwest is built with `rustls-no-provider` (no aws-lc-rs, which kept the
+/// stripped binary near the NFR-2 size gate), so it panics when it builds a
+/// TLS client while no default provider is installed. Every genai client
+/// goes through [`GenaiBackend::new`], which calls this first. A provider
+/// some other code installed earlier is kept: `install_default` only fails
+/// when one is already set.
+pub(crate) fn install_tls_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 impl GenaiBackend {
     /// Build a client bound to `key`, honoring `config.provider` and
     /// `config.endpoint` when they are non-empty.
     pub fn new(key: &ResolvedKey, config: &Config) -> Self {
         use genai::resolver::{AuthData, Endpoint, ServiceTargetResolver};
         use genai::{ModelIden, ServiceTarget};
+
+        install_tls_provider();
 
         let mut builder = genai::Client::builder()
             .with_web_config(genai::WebConfig::default().with_timeout(REQUEST_TIMEOUT));
@@ -1412,6 +1429,35 @@ mod tests {
         assert!(
             got.is_empty(),
             "(iii) no request reaches the provider: {got:?}"
+        );
+    }
+
+    /// DMD-17 prep: reqwest is built with `rustls-no-provider`, so a client
+    /// that reaches TLS without an installed provider would panic. An `https`
+    /// endpoint must build the client and come back as an error (the fake
+    /// provider speaks plain HTTP, so the handshake fails), not a panic.
+    #[tokio::test]
+    async fn an_https_endpoint_uses_the_installed_tls_provider() {
+        let (port, _seen) = fake_provider().await;
+        let cfg = Config {
+            provider: "anthropic".to_string(),
+            endpoint: format!("https://127.0.0.1:{port}/v1/"),
+            ..Config::default()
+        };
+        let key = ResolvedKey {
+            provider: KeyProvider::Anthropic,
+            value: "fake-ant-tls".to_string(),
+            source: KeySource::Env,
+        };
+        let backend = GenaiBackend::new(&key, &cfg);
+        let err = backend
+            .complete(&cfg.model, "hello")
+            .await
+            .expect_err("a plain-HTTP server cannot finish a TLS handshake");
+        assert!(!err.to_string().contains("fake-ant-tls"), "{err}");
+        assert!(
+            rustls::crypto::CryptoProvider::get_default().is_some(),
+            "GenaiBackend::new installs a default TLS provider"
         );
     }
 

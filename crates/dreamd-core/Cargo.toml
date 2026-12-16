@@ -138,7 +138,17 @@ bytes = "1"
 # Transitive note: genai -> reqwest -> rustls-platform-verifier -> webpki-root-certs
 # is CDLA-Permissive-2.0, which needs the per-crate `deny.toml` exception
 # (permissive *data* license on the Mozilla CA bundle; reviewed).
-genai = "0.6"
+genai = { version = "0.6", default-features = false }
+# DMD-17 prep (1.7 size room): genai's default `rustls-tls` turns on
+# reqwest's `rustls`, which links aws-lc-rs (about 1.9 MB of the stripped
+# binary). dreamd makes one kind of outbound call (lesson composition over
+# HTTPS), so it uses rustls with the smaller `ring` provider instead:
+# reqwest's `rustls-no-provider` plus rustls's `ring`, and
+# `llm::install_tls_provider` installs it before genai builds its client.
+# Both versions are the ones genai already resolves (reqwest 0.13.4,
+# rustls 0.23.46); ring 0.17 is Apache-2.0 AND ISC, both allow-listed.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # AILAB-196: pre-call token estimator behind the `cost_cap_usd` gate.
 # `llm::estimate_prompt_cost` counts the composition prompt before the HTTP call
 # so an over-cap cycle degrades to the deterministic body instead of billing for
