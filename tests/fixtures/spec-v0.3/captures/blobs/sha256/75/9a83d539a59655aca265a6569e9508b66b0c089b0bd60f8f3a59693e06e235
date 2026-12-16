@@ -1,0 +1,11 @@
+running 3 tests
+test api::health ... ok
+test api::port ... FAILED
+test db::pool ... ok
+
+failures:
+---- api::port stdout ----
+thread 'api::port' panicked: expected 8080, got 8081
+Authorization: Bearer [REDACTED]
+
+test result: FAILED. 2 passed; 1 failed

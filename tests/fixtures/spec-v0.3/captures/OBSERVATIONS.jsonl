@@ -1,0 +1,2 @@
+{"schema_version":"1.0.0","id":"obs_01JFD3M2C8R4T6Y1V3K5N7P9QA","timestamp":"2026-12-16T18:03:41Z","source_harness":"claude-code","kind":"tool_output","label":"cargo test -p app","sha256":"759a83d539a59655aca265a6569e9508b66b0c089b0bd60f8f3a59693e06e235","bytes":252,"redactions":1}
+{"schema_version":"1.0.0","id":"obs_01JFD3M2C8R4T6Y1V3K5N7P9QB","timestamp":"2026-12-16T18:05:59Z","source_harness":"cursor","kind":"span","sha256":"ef2bc8c863787327252d42edb392ccc81a34b5fd90db65dcfec096151ee5d15b","bytes":73,"redactions":0}

@@ -10,6 +10,7 @@ tests/
     init*.golden.txt          # byte-exact stdout for `dreamd init` (cli tests), four files
     dream-cycle-snapshot/     # frozen JSONL corpus for insta snapshot tests
     demo-corpus/              # recall demo data + EXPECTED.md
+    spec-v0.3/                # one fixture per SPEC v0.3 draft field and record
 ```
 
 ## Fixture directories
@@ -21,6 +22,7 @@ tests/
 | `fixtures/init.quiet.golden.txt` | same | `--quiet` first run |
 | `fixtures/init.quiet.rerun.golden.txt` | same | `--quiet` re-run |
 | `fixtures/dream-cycle-snapshot/` | `dreamd-core/tests/dream_cycle_snapshot.rs`, unit tests in `dreamd-core/src/dream_cycle.rs` | Frozen episodic input — **do not edit** without updating snapshots + SPEC |
+| `fixtures/spec-v0.3/` | `dreamd-core/tests/spec_v03_fixtures.rs` | SPEC v0.3 draft: `x_source`, observation records, blobs; see `spec-v0.3/README.md` |
 | `fixtures/demo-corpus/` | `dreamd-core/tests/bm25_fastfield_integration.rs`, manual demo | Hand-authored recall corpus; see `demo-corpus/README.md` |
 
 ## Crate test READMEs
