@@ -259,6 +259,14 @@ dreamd recall "axum error" --explain   # table + per-hit salience factors
 dreamd blame "axum error"              # id, timestamp, skill_action, content, bm25, salience, total, layer
 ```
 
+Find an old detail that recency buries, including one the decay pruner archived after 90 days (1.7.0 and later):
+
+```bash
+dreamd recall "staging password rotation" --exact   # BM25 alone; archived hits read "(archived)"
+```
+
+MCP `search_nodes` takes `mode: "exact"` and `GET /api/v1/recall` takes `mode=exact` for the same ranking ([docs/http-api.md](./docs/http-api.md#exact-recall)).
+
 After section 4 the lesson shows up as its own row with an `lsn_evt_…` id and layer `semantic`, next to the episodic events it was promoted from.
 
 To keep a copy of memory before an experiment, commit `.agent/` and branch it with git. The `dreamd memory` commands were deprecated in 1.2.0 (there is no 1.1.0 tag) and will be removed in 2.0. They still run. [docs/branching-guide.md](./docs/branching-guide.md) describes them for an install that already uses them.

@@ -110,6 +110,7 @@ mod tests {
 
     fn hit(id: &str) -> RecallResult {
         RecallResult {
+            archived: false,
             score: 1.0,
             content: String::new(),
             timestamp_sec: 0,

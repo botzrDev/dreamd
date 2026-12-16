@@ -60,6 +60,10 @@ pub struct RecallParams {
     /// this one (DMD-130), and add a top-level `filtered` count. An unknown
     /// label name is a 400. Absent: recall is unchanged.
     pub min_trust: Option<String>,
+    /// `mode=exact`: rank by BM25 alone, with no recency term, and also
+    /// search the decay archive (DMD-10). `mode=default` or absent: recall is
+    /// unchanged. Any other value is a 400.
+    pub mode: Option<String>,
 }
 
 /// Default max results for recall when `k` is omitted (HTTP and MCP).
@@ -159,6 +163,10 @@ pub struct RecallResultJson {
     /// Absent only where no store is at hand to compute it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trust: Option<crate::trust::Trust>,
+    /// `true` when the hit came from the decay archive (exact recall only,
+    /// DMD-10). Absent otherwise, so default recall is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// Fastfield and recurrence-table metadata echoed beside each recall hit.

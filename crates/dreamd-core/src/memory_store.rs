@@ -210,6 +210,27 @@ pub trait MemoryStore: Send + Sync {
         }
     }
 
+    /// [`Self::recall_json_min`] in a recall `mode` (DMD-10). With
+    /// [`crate::RecallMode::Default`] it is [`Self::recall_json_min`].
+    /// [`crate::RecallMode::Exact`] ranks by BM25 alone and also searches
+    /// the decay archive; a store that cannot do that refuses it instead of
+    /// answering in the default mode.
+    async fn recall_json_mode(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+        min_trust: Option<crate::labels::Label>,
+        mode: crate::RecallMode,
+    ) -> Result<String, MemoryStoreError> {
+        match mode {
+            crate::RecallMode::Default => self.recall_json_min(query, k, caller, min_trust).await,
+            crate::RecallMode::Exact => Err(MemoryStoreError::invalid(
+                "mode=exact is not supported by this memory store",
+            )),
+        }
+    }
+
     /// Durably append one learning.
     async fn append(&self, req: AppendRequest) -> Result<LearnResponse, MemoryStoreError>;
 }
@@ -236,7 +257,9 @@ pub(crate) fn recall_to_json(
 ///
 /// `caller` names the registered client recalling (an id or a name); when it
 /// is an active client of `root`'s project, each hit's `relayed` is set for
-/// it (DMD-254).
+/// it (DMD-254). `mode` picks the ranking (DMD-10,
+/// [`crate::collector::recall_in_mode`]).
+#[allow(clippy::too_many_arguments)] // the recall inputs plus the mode (DMD-10)
 pub(crate) fn recall_to_json_trusted(
     reader: &RecallReader,
     root: &AgentRoot,
@@ -245,10 +268,20 @@ pub(crate) fn recall_to_json_trusted(
     now_sec: i64,
     caller: Option<&str>,
     min_trust: Option<crate::labels::Label>,
+    mode: crate::RecallMode,
 ) -> tantivy::Result<String> {
     let (_, schema_fields) = crate::index::build_schema();
     let search_k = crate::trust::filter::search_k(k as usize, min_trust);
-    let results = crate::recall(reader, &schema_fields, query, search_k, now_sec)?;
+    let results = crate::collector::recall_in_mode(
+        reader,
+        root,
+        &schema_fields,
+        query,
+        search_k,
+        &crate::collector::RecallExclusion::default(),
+        now_sec,
+        mode,
+    )?;
     // DMD-129: how many lessons are held for review, never served.
     let withheld = crate::review::withheld(root);
     let index = match crate::trust::cached(root, now_sec) {
@@ -365,6 +398,7 @@ impl InProcessStore {
         k: u32,
         caller: Option<&str>,
         min_trust: Option<crate::labels::Label>,
+        mode: crate::RecallMode,
     ) -> Result<String, MemoryStoreError> {
         let reader = if let Some(pinned) = &self.pinned {
             pinned.index.reader().clone()
@@ -389,7 +423,7 @@ impl InProcessStore {
             handle.reader().clone()
         };
         let now_sec = chrono::Utc::now().timestamp();
-        recall_to_json_trusted(&reader, root, query, k, now_sec, caller, min_trust)
+        recall_to_json_trusted(&reader, root, query, k, now_sec, caller, min_trust, mode)
             .map_err(|e| MemoryStoreError::invalid(format!("recall failed: {e}")))
     }
 }
@@ -415,6 +449,18 @@ impl MemoryStore for InProcessStore {
         k: u32,
         caller: Option<&str>,
         min_trust: Option<crate::labels::Label>,
+    ) -> Result<String, MemoryStoreError> {
+        self.recall_json_mode(query, k, caller, min_trust, crate::RecallMode::Default)
+            .await
+    }
+
+    async fn recall_json_mode(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+        min_trust: Option<crate::labels::Label>,
+        mode: crate::RecallMode,
     ) -> Result<String, MemoryStoreError> {
         // The same limits the daemon and its client apply (BZR-1301,
         // DRM-109), so one call gets one answer in both modes.
@@ -445,11 +491,11 @@ impl MemoryStore for InProcessStore {
                     .appended;
                 pinned.index.recall_flusher().commit_pending(appended).await;
             }
-            self.recall_local(root, query, k, caller, min_trust)
+            self.recall_local(root, query, k, caller, min_trust, mode)
         }
         #[cfg(not(unix))]
         {
-            let _ = (root, query, k, caller, min_trust);
+            let _ = (root, query, k, caller, min_trust, mode);
             Ok(EMPTY_RESULTS.to_string())
         }
     }
@@ -734,9 +780,30 @@ impl MemoryStore for DaemonStore {
         caller: Option<&str>,
         min_trust: Option<crate::labels::Label>,
     ) -> Result<String, MemoryStoreError> {
+        self.recall_json_mode(query, k, caller, min_trust, crate::RecallMode::Default)
+            .await
+    }
+
+    async fn recall_json_mode(
+        &self,
+        query: &str,
+        k: u32,
+        caller: Option<&str>,
+        min_trust: Option<crate::labels::Label>,
+        mode: crate::RecallMode,
+    ) -> Result<String, MemoryStoreError> {
         let (status, body) = self
             .send_for_project(
-                || build_recall_request_min(query, k, caller, min_trust, &self.agent_root_header),
+                || {
+                    build_recall_request_mode(
+                        query,
+                        k,
+                        caller,
+                        min_trust,
+                        mode,
+                        &self.agent_root_header,
+                    )
+                },
                 map_transport_error,
             )
             .await?;
@@ -823,11 +890,33 @@ pub(crate) fn build_recall_request_as(
 /// [`build_recall_request_as`] with `&min_trust=<label>` added when there is
 /// a minimum (DMD-130). With none the request is byte-identical to
 /// [`build_recall_request_as`].
+#[cfg(test)]
 pub(crate) fn build_recall_request_min(
     query: &str,
     k: u32,
     caller: Option<&str>,
     min_trust: Option<crate::labels::Label>,
+    agent_root_header: &str,
+) -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError> {
+    build_recall_request_mode(
+        query,
+        k,
+        caller,
+        min_trust,
+        crate::RecallMode::Default,
+        agent_root_header,
+    )
+}
+
+/// [`build_recall_request_min`] with `&mode=exact` added for exact recall
+/// (DMD-10). In the default mode the request is byte-identical to
+/// [`build_recall_request_min`].
+pub(crate) fn build_recall_request_mode(
+    query: &str,
+    k: u32,
+    caller: Option<&str>,
+    min_trust: Option<crate::labels::Label>,
+    mode: crate::RecallMode,
     agent_root_header: &str,
 ) -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError> {
     if let Some(msg) = crate::daemon_client::agent_root_header_refusal(agent_root_header) {
@@ -847,6 +936,9 @@ pub(crate) fn build_recall_request_min(
     if let Some(min) = min_trust {
         uri.push_str("&min_trust=");
         uri.push_str(min.as_str());
+    }
+    if mode == crate::RecallMode::Exact {
+        uri.push_str("&mode=exact");
     }
     hyper::Request::builder()
         .method(hyper::Method::GET)
@@ -1928,6 +2020,37 @@ mod tests {
         let parsed =
             crate::ingress::wire::RecallParams::from_query("q=tokio&min_trust=legacy").unwrap();
         assert_eq!(parsed.min_trust.as_deref(), Some("legacy"));
+    }
+
+    /// DMD-10: the daemon client sends `mode=exact` last; in the default mode
+    /// the request is the one it always was.
+    #[test]
+    fn build_recall_request_mode_adds_exact_only() {
+        let req = build_recall_request_mode(
+            "tokio",
+            5,
+            Some("cursor"),
+            Some(crate::labels::Label::LocalUnverified),
+            crate::RecallMode::Exact,
+            "/home/u/project",
+        )
+        .unwrap();
+        assert_eq!(
+            req.uri().to_string(),
+            "/api/v1/recall?q=tokio&k=5&client=cursor&min_trust=local_unverified&mode=exact"
+        );
+        let req = build_recall_request_mode(
+            "tokio",
+            5,
+            None,
+            None,
+            crate::RecallMode::Default,
+            "/home/u/project",
+        )
+        .unwrap();
+        assert_eq!(req.uri().to_string(), "/api/v1/recall?q=tokio&k=5");
+        let parsed = crate::ingress::wire::RecallParams::from_query("q=tokio&mode=exact").unwrap();
+        assert_eq!(parsed.mode.as_deref(), Some("exact"));
     }
 
     /// The `X-Agent-Root` a built request carries, as a string.

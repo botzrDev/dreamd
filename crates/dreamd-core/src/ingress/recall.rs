@@ -149,6 +149,7 @@ impl RecallIngress {
                 source_harness: r.source_harness,
             },
             trust: None,
+            archived: r.archived,
         }
     }
 }
@@ -162,6 +163,7 @@ mod tests {
     #[test]
     fn map_results_sets_source_and_metadata() {
         let resp = RecallIngress::map_results(vec![RecallResult {
+            archived: false,
             score: 1.5,
             bm25: 0.8,
             salience: 1.2,
@@ -190,6 +192,7 @@ mod tests {
     #[test]
     fn to_json_puts_the_stored_id_first() {
         let json = RecallIngress::to_json(vec![RecallResult {
+            archived: false,
             score: 1.5,
             bm25: 0.8,
             salience: 1.2,
@@ -269,6 +272,7 @@ mod tests {
 
     fn sample_result() -> RecallResult {
         RecallResult {
+            archived: false,
             score: 1.5,
             bm25: 0.8,
             salience: 1.2,

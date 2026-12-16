@@ -63,7 +63,10 @@ pub mod verify;
 pub mod wal;
 pub mod writer_lock;
 
-pub use collector::{recall, score_by_salience, RecallResult, SalienceCollector};
+pub use collector::{
+    recall, recall_exact, score_by_salience, ArchiveIndex, RecallMode, RecallResult,
+    SalienceCollector,
+};
 pub use migrate::{IdentityMigration, MigrateError, Migration, MigrationRegistry};
 pub use recurrence::{ClusterCounts, RecallReader};
 

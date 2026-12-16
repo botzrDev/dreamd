@@ -169,7 +169,11 @@ cluster-keyed delete removes the cluster's events. Lesson documents use an
 **Pins are the decay exemption.**
 `pinned` short-circuits decay. A dream cycle pins every record the lesson
 cites and does not clear pins. A cited exemplar does not age out. `dreamd
-archive --force-unpin <id>` is how a pin comes off.
+archive --force-unpin <id>` is how a pin comes off. Decayed events stay
+recallable: exact recall (`RecallMode::Exact`, DMD-10) indexes the decay archive in
+memory per query (`ArchiveIndex`) and never stores it, so the project index
+stays a function of the log. Exact mode is BM25 alone; never change the default
+formula for it.
 
 **JSONL readers skip bad lines; rewrites go through `patch_lines`.**
 A `\n`-terminated line that does not parse stays in the log and is skipped.

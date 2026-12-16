@@ -28,5 +28,8 @@ Options:
       --min-trust <MIN_TRUST>
           Leave out hits whose trust label ranks below this one: unknown, legacy, local_unverified, registered_client or daemon
 
+      --exact
+          Exact recall: rank by text match (BM25) alone, with no recency term, and also search notes that decay archived. An archived hit's id reads `(archived)` in the table
+
   -h, --help
           Print help

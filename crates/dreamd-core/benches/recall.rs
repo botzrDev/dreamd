@@ -4,10 +4,19 @@
 //! run without disk I/O and are fully hermetic. The same `build_schema()` /
 //! `recall()` path used by the production indexer ensures measurements reflect
 //! the real collector, not a stub.
+//!
+//! DMD-10: `recall_exact` measures exact recall over the n=10k live corpus
+//! plus a decay archive of `m` rows, indexed in memory on every query as
+//! `ArchiveIndex::load` does, so its time includes building the archive.
+//! Every corpus document has the same length and both query words, so under
+//! exact mode (BM25 alone) all of them tie, and the DRM-110 tie rule hydrates
+//! every tie at the `k` boundary: a worst case, not a typical store.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use dreamd_core::collector::RecallExclusion;
 use dreamd_core::index::{build_schema, Layer, SchemaFields};
-use dreamd_core::{recall, RecallReader};
+use dreamd_core::{recall, recall_exact, ArchiveIndex, RecallReader};
+use dreamd_protocol::{AgentLearning, EventId};
 use std::hint::black_box;
 use tantivy::{doc, IndexWriter, TantivyDocument};
 
@@ -67,5 +76,50 @@ fn bench_recall(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_recall);
+/// `m` archived rows, each older than the 90-day decay threshold.
+fn archive_rows(m: usize) -> Vec<AgentLearning> {
+    (0..m)
+        .map(|i| AgentLearning {
+            schema_version: "1.0.0".to_string(),
+            id: EventId::parse(&format!("evt_01ARZ3NDEKTSV4RRF{:09}", i)).unwrap(),
+            timestamp: chrono::DateTime::from_timestamp(NOW_SEC - 200 * 86_400 - i as i64, 0)
+                .unwrap(),
+            pain: ((i % 10) as f32 + 1.0),
+            importance: ((i % 10) as f32 + 1.0),
+            pinned: false,
+            skill_action: "rust::bench".to_string(),
+            source_harness: "bench".to_string(),
+            content: format!("rust error handling archived note {i}"),
+        })
+        .collect()
+}
+
+fn bench_recall_exact(c: &mut Criterion) {
+    let mut group = c.benchmark_group("recall_exact");
+    let (index, fields) = build_corpus(10_000);
+    let reader = RecallReader::open(&index, tantivy::ReloadPolicy::OnCommitWithDelay).unwrap();
+
+    for &m in &[0_usize, 1_000, 10_000] {
+        let rows = archive_rows(m);
+        group.bench_with_input(BenchmarkId::new("archive", m), &m, |b, _| {
+            b.iter(|| {
+                let archive = ArchiveIndex::build(&fields, rows.iter()).unwrap();
+                let results = recall_exact(
+                    black_box(&reader),
+                    &archive,
+                    black_box(&fields),
+                    black_box("rust error"),
+                    black_box(10),
+                    &RecallExclusion::default(),
+                )
+                .unwrap();
+                black_box(results);
+            });
+        });
+    }
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_recall, bench_recall_exact);
 criterion_main!(benches);

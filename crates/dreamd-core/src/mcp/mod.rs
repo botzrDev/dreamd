@@ -162,7 +162,7 @@ impl McpRunError {
 /// `not(unix)`); `tool_attr_descriptions_match_description_consts` asserts the
 /// generated `Tool.description` equals this const so the copies cannot drift.
 #[allow(dead_code)] // referenced by the drift test; the attributes need literals
-const SEARCH_NODES_DESCRIPTION: &str = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed.";
+const SEARCH_NODES_DESCRIPTION: &str = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true).";
 
 /// Companion to [`SEARCH_NODES_DESCRIPTION`] for the `append_node` tool. Names
 /// the real write target: `append_node` appends an episodic event to
@@ -186,6 +186,9 @@ pub struct SearchNodesParams {
     /// Optional minimum trust label: unknown, legacy, local_unverified, registered_client or daemon. Hits whose label ranks below it are left out, and the result's filtered object counts them. Omit it to get every hit.
     #[serde(default)]
     pub min_trust: Option<String>,
+    /// Optional ranking mode: default or exact. exact ranks by text match alone, with no recency term, and also searches notes that decay archived; those hits have archived: true. Omit it for the default ranking.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 /// Parameters for the `append_node` tool.
@@ -451,7 +454,7 @@ impl MemoryMcpServer {
     /// never opens an index per call (WEG-252).
     #[cfg(unix)]
     #[tool(
-        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed."
+        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true)."
     )]
     async fn search_nodes(
         &self,
@@ -467,9 +470,23 @@ impl MemoryMcpServer {
             .map(crate::trust::filter::parse_min_trust)
             .transpose()
             .map_err(crate::memory_store::MemoryStoreError::InvalidParams)?;
+        // DMD-10: an unknown mode is -32602 in both modes, like min_trust.
+        let mode = p
+            .mode
+            .as_deref()
+            .map(crate::RecallMode::parse)
+            .transpose()
+            .map_err(crate::memory_store::MemoryStoreError::InvalidParams)?
+            .unwrap_or_default();
         let json = self
             .store
-            .recall_json_min(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller, min_trust)
+            .recall_json_mode(
+                &p.query,
+                p.k.unwrap_or(DEFAULT_RECALL_K),
+                caller,
+                min_trust,
+                mode,
+            )
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
@@ -489,7 +506,7 @@ impl MemoryMcpServer {
     /// above and to [`SEARCH_NODES_DESCRIPTION`].
     #[cfg(not(unix))]
     #[tool(
-        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed."
+        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true)."
     )]
     async fn search_nodes(
         &self,
@@ -505,9 +522,23 @@ impl MemoryMcpServer {
             .map(crate::trust::filter::parse_min_trust)
             .transpose()
             .map_err(crate::memory_store::MemoryStoreError::InvalidParams)?;
+        // DMD-10: an unknown mode is -32602 in both modes, like min_trust.
+        let mode = p
+            .mode
+            .as_deref()
+            .map(crate::RecallMode::parse)
+            .transpose()
+            .map_err(crate::memory_store::MemoryStoreError::InvalidParams)?
+            .unwrap_or_default();
         let json = self
             .store
-            .recall_json_min(&p.query, p.k.unwrap_or(DEFAULT_RECALL_K), caller, min_trust)
+            .recall_json_mode(
+                &p.query,
+                p.k.unwrap_or(DEFAULT_RECALL_K),
+                caller,
+                min_trust,
+                mode,
+            )
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
@@ -1026,6 +1057,9 @@ mod tests {
             // BZR-1437: what a search sees of earlier appends, and its bound.
             "saved with append_node before the search is included",
             "more than one second",
+            // DMD-10: the exact mode and the archived mark.
+            "mode=exact",
+            "archived: true",
         ] {
             assert!(
                 SEARCH_NODES_DESCRIPTION.contains(needle),
@@ -1378,6 +1412,7 @@ mod tests {
                 query: "rust".to_string(),
                 k: Some(3),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -1415,6 +1450,7 @@ mod tests {
                     query: "rust".to_string(),
                     k: Some(3),
                     min_trust: None,
+                    mode: None,
                 }))
                 .await
                 .expect("search_nodes ok");
@@ -1494,6 +1530,7 @@ mod tests {
                 query: "rust tokio async".to_string(),
                 k: Some(5),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -1575,6 +1612,7 @@ mod tests {
                 query: "quokka".to_string(),
                 k: Some(5),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -1657,6 +1695,7 @@ mod tests {
                     query: "wombat".to_string(),
                     k: Some(5),
                     min_trust: None,
+                    mode: None,
                 }))
                 .await
                 .expect("search_nodes ok");
@@ -1688,6 +1727,7 @@ mod tests {
                     query: "wombat".to_string(),
                     k: Some(5),
                     min_trust: Some(min.to_string()),
+                    mode: None,
                 }))
                 .await
                 .expect("search_nodes ok");
@@ -1713,11 +1753,67 @@ mod tests {
                 query: "wombat".to_string(),
                 k: Some(5),
                 min_trust: Some("trusted".to_string()),
+                mode: None,
             }))
             .await
             .expect_err("unknown label refused");
         assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
         assert!(err.message.contains("unknown label \"trusted\""), "{err:?}");
+
+        // DMD-10: mode=exact reads the decay archive and marks its hits; an
+        // unknown mode is refused like an unknown label.
+        std::fs::create_dir_all(root.snapshots_dir()).unwrap();
+        let mut archived: AgentLearning = serde_json::from_value(serde_json::json!({
+            "schema_version": "1.0.0",
+            "id": "evt_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "timestamp": "2020-01-01T00:00:00Z",
+            "pain": 5.0,
+            "importance": 5.0,
+            "pinned": false,
+            "skill_action": "rust::mcp",
+            "source_harness": "claude-code",
+            "content": "x"
+        }))
+        .unwrap();
+        archived.content = "wombat archived burrow".to_string();
+        std::fs::write(
+            root.snapshot_file("2020-04-01"),
+            format!("{}\n", serde_json::to_string(&archived).unwrap()),
+        )
+        .unwrap();
+        for (mode, want) in [(None, false), (Some("exact"), true)] {
+            let result = server(None)
+                .search_nodes(Parameters(SearchNodesParams {
+                    query: "wombat".to_string(),
+                    k: Some(5),
+                    min_trust: None,
+                    mode: mode.map(str::to_string),
+                }))
+                .await
+                .expect("search_nodes ok");
+            let text = result
+                .content
+                .iter()
+                .find_map(|c| c.as_text().map(|t| t.text.clone()))
+                .expect("text");
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let found = parsed["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["id"] == "evt_01ARZ3NDEKTSV4RRFFQ69G5FAW" && h["archived"] == true);
+            assert_eq!(found, want, "mode={mode:?}: {parsed}");
+        }
+        let err = server(None)
+            .search_nodes(Parameters(SearchNodesParams {
+                query: "wombat".to_string(),
+                k: Some(5),
+                min_trust: None,
+                mode: Some("fuzzy".to_string()),
+            }))
+            .await
+            .expect_err("unknown mode refused");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
 
         // DMD-129: with the review on, search_nodes says how many lessons
         // are held for review.
@@ -1731,6 +1827,7 @@ mod tests {
                 query: "wombat".to_string(),
                 k: Some(5),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -2114,6 +2211,7 @@ mod tests {
                 query: "word ".repeat(20_480),
                 k: Some(3),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect_err("a query over the limit must be refused");
@@ -2125,6 +2223,7 @@ mod tests {
                 query: "a".repeat(MAX_RECALL_QUERY_BYTES),
                 k: Some(3),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("a query at the limit is searched");
@@ -2310,6 +2409,7 @@ mod tests {
                 query: "rust tokio async".to_string(),
                 k: Some(5),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -2586,6 +2686,7 @@ mod tests {
                 query: "anything".to_string(),
                 k: Some(3),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect_err("unregistered root must error");
@@ -2631,6 +2732,7 @@ mod tests {
                     query: "word ".repeat(20_480),
                     k: Some(3),
                     min_trust: None,
+                    mode: None,
                 }))
                 .await
                 .expect_err("a query over the limit must be refused");
@@ -2668,6 +2770,7 @@ mod tests {
                 query: "rust::tokio".to_string(),
                 k: Some(3),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("daemon mode takes a skill_action as the query");
@@ -2680,6 +2783,7 @@ mod tests {
                 query: "rust::tokio".to_string(),
                 k: Some(3),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("in process takes it too");
@@ -2717,6 +2821,7 @@ mod tests {
                     query: query.to_string(),
                     k: Some(3),
                     min_trust: None,
+                    mode: None,
                 }))
                 .await
         }
@@ -2870,6 +2975,7 @@ mod tests {
                 query: query.to_string(),
                 k: Some(k),
                 min_trust: None,
+                mode: None,
             }))
             .await
             .expect("search_nodes ok");
@@ -3233,6 +3339,7 @@ mod tests {
             query: "drm51".to_string(),
             k: Some(5),
             min_trust: None,
+            mode: None,
         };
 
         server

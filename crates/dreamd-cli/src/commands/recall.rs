@@ -206,8 +206,10 @@ pub fn render_report(results: &[RecallResult], now_sec: i64, explain: bool) -> S
         let age = age_days(now_sec, r.timestamp_sec);
         let content = content_cell(&r.content, CONTENT_WIDTH);
         out.push_str(&format!(
-            "| {rank} | {id} | {score:.4} | {bm25:.4} | {sal:.4} | {age:.1} | {pain:.1} | {rec} | {content} |\n",
+            "| {rank} | {id}{mark} | {score:.4} | {bm25:.4} | {sal:.4} | {age:.1} | {pain:.1} | {rec} | {content} |\n",
             id = r.event_id,
+            // DMD-10: only exact recall returns archived hits.
+            mark = if r.archived { " (archived)" } else { "" },
             score = r.score,
             bm25 = r.bm25,
             sal = r.salience,
@@ -261,7 +263,8 @@ pub fn render_report(results: &[RecallResult], now_sec: i64, explain: bool) -> S
 /// Discovers the store, opens the index read-only, runs the salience-scored
 /// recall, and writes the rendered report to `out`. Documents matching
 /// `exclusion` (`--without` / `--without-cluster`, BZR-194) are dropped before
-/// top-k. `now_sec` is the query
+/// top-k. `mode` is [`dreamd_core::RecallMode::Exact`] under `--exact`
+/// (DMD-10). `now_sec` is the query
 /// instant (wall clock at the call site) used to derive `age_days` and the
 /// salience decay. Errors are written to `err` as `dreamd: error — …` and
 /// returned typed for exit-code mapping in `cli::run`.
@@ -273,6 +276,7 @@ pub fn run(
     explain: bool,
     exclusion: &RecallExclusion,
     min_trust: Option<dreamd_core::labels::Label>,
+    mode: dreamd_core::RecallMode,
     now_sec: i64,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -319,8 +323,10 @@ pub fn run(
 
     let (_schema, fields) = dreamd_core::index::build_schema();
     let search_k = dreamd_core::trust::filter::search_k(k, min_trust);
-    let results = dreamd_core::collector::recall_excluding(
-        &reader, &fields, query, search_k, exclusion, now_sec,
+    // DMD-10: `--exact` ranks by BM25 alone and also searches the decay
+    // archive; the default is the recall it always was.
+    let results = dreamd_core::collector::recall_in_mode(
+        &reader, &root, &fields, query, search_k, exclusion, now_sec, mode,
     )
     .map_err(RecallError::Search)?;
     // DMD-130: with `--min-trust`, keep the first `k` hits at or above it.
@@ -392,6 +398,7 @@ mod tests {
     ) -> RecallResult {
         let sal = salience(NOW_SEC, ts, pain, importance, recurrence);
         RecallResult {
+            archived: false,
             score: bm25 * sal,
             content: content.to_string(),
             timestamp_sec: ts as u64,

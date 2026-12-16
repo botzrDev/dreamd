@@ -62,6 +62,10 @@ pub struct RecallResult {
     /// Empty string when the document predates the field or carries no id;
     /// surfaced as the `id` column by the `dreamd recall` formatter (WEG-51).
     pub event_id: String,
+    /// The hit came from the decay archive (`.agent/.dreamd/snapshots/`), not
+    /// the live index. Only exact recall reads the archive (DMD-10), so every
+    /// other recall leaves this `false`.
+    pub archived: bool,
 }
 
 /// Per-doc bookkeeping kept on the heap. Fast-field values are cached
@@ -226,6 +230,8 @@ pub struct SalienceSegmentCollector {
     importance_col: Column<f64>,
     recurrence: Arc<SegmentRecurrence>,
     now_sec: i64,
+    /// Exact recall (DMD-10): salience is 1, so the score is BM25 alone.
+    exact: bool,
 }
 
 impl SegmentCollector for SalienceSegmentCollector {
@@ -240,7 +246,11 @@ impl SegmentCollector for SalienceSegmentCollector {
         // Capture bm25 and salience before multiplying — after the product they are
         // unrecoverable (0*anything=0; needed for the --explain formatter).
         let bm25 = score as f64;
-        let sal = salience_with_context(self.now_sec, ts, p, imp, RecurrenceContext::recall(rec));
+        let sal = if self.exact {
+            1.0
+        } else {
+            salience_with_context(self.now_sec, ts, p, imp, RecurrenceContext::recall(rec))
+        };
         let final_score = bm25 * sal;
 
         let entry = ScoredDoc {
@@ -279,6 +289,7 @@ pub struct SalienceCollector {
     k: usize,
     now_sec: i64,
     recurrence: Arc<RecurrenceTables>,
+    exact: bool,
 }
 
 impl SalienceCollector {
@@ -289,6 +300,18 @@ impl SalienceCollector {
             k,
             now_sec,
             recurrence,
+            exact: false,
+        }
+    }
+
+    /// The collector exact recall uses (DMD-10): every hit's salience is 1,
+    /// so its score is its BM25 and its age does not count. No clock is read.
+    pub fn exact(k: usize, recurrence: Arc<RecurrenceTables>) -> Self {
+        Self {
+            k,
+            now_sec: 0,
+            recurrence,
+            exact: true,
         }
     }
 }
@@ -328,6 +351,7 @@ impl Collector for SalienceCollector {
             importance_col: ff.f64(IMPORTANCE_FIELD)?,
             recurrence,
             now_sec: self.now_sec,
+            exact: self.exact,
         })
     }
 
@@ -426,6 +450,7 @@ fn hydrate_addressed(
                 skill_action,
                 source_harness,
                 event_id,
+                archived: false,
             },
         ));
     }
@@ -506,6 +531,245 @@ pub fn recall_excluding(
 
     let bag = search(query_text, k)?;
     rank_missing_tokens(bag, query_text, k, search)
+}
+
+/// Which ranking a recall uses (DMD-10).
+///
+/// [`RecallMode::Default`] is the SPEC v0.2 formula, BM25 × salience, over
+/// the live index. [`RecallMode::Exact`] drops salience, so the score is BM25
+/// alone and an old match ranks with a fresh one, and it also searches the
+/// decay archive ([`ArchiveIndex`]). The formula itself does not change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RecallMode {
+    /// BM25 × salience over the live index.
+    #[default]
+    Default,
+    /// BM25 alone over the live index and the decay archive.
+    Exact,
+}
+
+impl RecallMode {
+    /// The wire token: `default` or `exact`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Exact => "exact",
+        }
+    }
+
+    /// Parse a wire token. Anything but `default` or `exact` is an error
+    /// whose message names both.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "default" => Ok(Self::Default),
+            "exact" => Ok(Self::Exact),
+            other => Err(format!(
+                "unknown recall mode {other:?}: use \"default\" or \"exact\""
+            )),
+        }
+    }
+}
+
+/// The decay archive as an in-memory index, for exact recall (DMD-10).
+///
+/// Built from every `.agent/.dreamd/snapshots/*.jsonl` file at the time of
+/// the query, one [`crate::index::episodic_document`] per archived record,
+/// so it is a function of the archive files and nothing is stored. An id the
+/// archive holds twice is indexed once (the first line). An empty archive
+/// builds no index, so exact recall on a store that never decayed anything
+/// costs one live search.
+pub struct ArchiveIndex {
+    reader: Option<RecallReader>,
+}
+
+impl ArchiveIndex {
+    /// Index `rows` in memory.
+    pub fn build<'a>(
+        fields: &SchemaFields,
+        rows: impl IntoIterator<Item = &'a dreamd_protocol::AgentLearning>,
+    ) -> tantivy::Result<Self> {
+        let mut rows = rows.into_iter().peekable();
+        if rows.peek().is_none() {
+            return Ok(Self { reader: None });
+        }
+        let (schema, _) = crate::index::build_schema();
+        let index = Index::create_in_ram(schema);
+        let mut writer: tantivy::IndexWriter<TantivyDocument> =
+            index.writer_with_num_threads(1, 15_000_000)?;
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            if seen.insert(row.id.as_str().to_string()) {
+                writer.add_document(crate::index::episodic_document(fields, row))?;
+            }
+        }
+        writer.commit()?;
+        let reader = RecallReader::open(&index, tantivy::ReloadPolicy::Manual)?;
+        Ok(Self {
+            reader: Some(reader),
+        })
+    }
+
+    /// Read the decay archive of `root` and index it. A missing archive
+    /// directory is an empty archive. Lines that do not parse are skipped, as
+    /// the live log's reader skips them.
+    pub fn load(root: &crate::layout::AgentRoot, fields: &SchemaFields) -> std::io::Result<Self> {
+        let mut rows = Vec::new();
+        match std::fs::read_dir(root.snapshots_dir()) {
+            Ok(entries) => {
+                let mut paths: Vec<std::path::PathBuf> = entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| x == "jsonl") && p.is_file())
+                    .collect();
+                paths.sort();
+                for path in paths {
+                    let bytes = std::fs::read(&path)?;
+                    rows.extend(
+                        crate::episodic::raw_lines(&bytes)
+                            .into_iter()
+                            .filter_map(|line| line.parsed),
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Self::build(fields, rows.iter()).map_err(std::io::Error::other)
+    }
+}
+
+/// BM25 statistics over the live index and the archive together, so a live
+/// hit and an archived hit with the same text and length score the same
+/// (DMD-10). With no archive they are the live index's own.
+struct CombinedStats<'a> {
+    live: &'a tantivy::Searcher,
+    archive: Option<&'a tantivy::Searcher>,
+}
+
+impl tantivy::query::Bm25StatisticsProvider for CombinedStats<'_> {
+    fn total_num_tokens(&self, field: tantivy::schema::Field) -> tantivy::Result<u64> {
+        let archive = match self.archive {
+            Some(a) => a.total_num_tokens(field)?,
+            None => 0,
+        };
+        Ok(self.live.total_num_tokens(field)? + archive)
+    }
+
+    fn total_num_docs(&self) -> tantivy::Result<u64> {
+        let archive = match self.archive {
+            Some(a) => a.total_num_docs()?,
+            None => 0,
+        };
+        Ok(self.live.total_num_docs()? + archive)
+    }
+
+    fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
+        let archive = match self.archive {
+            Some(a) => a.doc_freq(term)?,
+            None => 0,
+        };
+        Ok(self.live.doc_freq(term)? + archive)
+    }
+}
+
+/// Exact recall (DMD-10): BM25 alone, over the live index and the decay
+/// archive.
+///
+/// The query, the exclusion and the missing-token re-rank are
+/// [`recall_excluding`]'s. Each hit's `salience` is 1 and its `score` its
+/// BM25, computed with statistics over both indexes ([`CombinedStats`]), so
+/// two events with equal BM25 rank the same whatever their ages, and ties
+/// go by `event_id` as on every path (DRM-110).
+///
+/// An archived hit has `archived: true`, its original id, and `recurrence`
+/// 0. An archived id the live index still holds is left to its live hit.
+/// Reads no clock.
+pub fn recall_exact(
+    reader: &RecallReader,
+    archive: &ArchiveIndex,
+    fields: &SchemaFields,
+    query_text: &str,
+    k: usize,
+    exclusion: &RecallExclusion,
+) -> tantivy::Result<Vec<RecallResult>> {
+    let live = reader.searcher();
+    let live_recurrence = reader.recurrence(&live)?;
+    let arch = match &archive.reader {
+        Some(reader) => {
+            let searcher = reader.searcher();
+            let recurrence = reader.recurrence(&searcher)?;
+            Some((searcher, recurrence))
+        }
+        None => None,
+    };
+    let stats = CombinedStats {
+        live: &live,
+        archive: arch.as_ref().map(|(searcher, _)| searcher),
+    };
+    // Archived addresses are moved past the live segments, so the two
+    // indexes never share a `DocAddress` in `rank_missing_tokens`.
+    let offset = live.segment_readers().len() as u32;
+    let in_live = |id: &str| -> tantivy::Result<bool> {
+        let term = Term::from_field_text(fields.event_id, id);
+        let query = TermQuery::new(term, IndexRecordOption::Basic);
+        Ok(live.search(&query, &tantivy::collector::Count)? > 0)
+    };
+
+    let search = |text: &str, limit: usize| -> tantivy::Result<Vec<(DocAddress, RecallResult)>> {
+        let query = exclude(words_query(live.index(), fields, text)?, fields, exclusion);
+        let collector = SalienceCollector::exact(limit, Arc::clone(&live_recurrence));
+        let top = live.search_with_statistics_provider(&*query, &collector, &stats)?;
+        let mut hits = hydrate_addressed(&live, fields, top, limit)?;
+
+        let Some((arch, arch_recurrence)) = &arch else {
+            return Ok(hits);
+        };
+        let collector = SalienceCollector::exact(limit, Arc::clone(arch_recurrence));
+        let top = arch.search_with_statistics_provider(&*query, &collector, &stats)?;
+        for (address, mut hit) in hydrate_addressed(arch, fields, top, limit)? {
+            if in_live(&hit.event_id)? {
+                continue;
+            }
+            hit.archived = true;
+            hit.recurrence = 0;
+            let address = DocAddress::new(address.segment_ord + offset, address.doc_id);
+            hits.push((address, hit));
+        }
+        hits.sort_by(|a, b| recall_order(&a.1, &b.1));
+        hits.truncate(limit);
+        Ok(hits)
+    };
+
+    let bag = search(query_text, k)?;
+    rank_missing_tokens(bag, query_text, k, search)
+}
+
+/// Recall in `mode` (DMD-10): [`recall_excluding`] for
+/// [`RecallMode::Default`], and for [`RecallMode::Exact`] the decay archive of
+/// `root` read now ([`ArchiveIndex::load`]) and [`recall_exact`]. The one
+/// entry point the CLI, HTTP and MCP recall share, so the modes rank the
+/// same on every surface. An archive that cannot be read fails the exact
+/// recall rather than answer without it.
+#[allow(clippy::too_many_arguments)] // the recall inputs plus the mode
+pub fn recall_in_mode(
+    reader: &RecallReader,
+    root: &crate::layout::AgentRoot,
+    fields: &SchemaFields,
+    query_text: &str,
+    k: usize,
+    exclusion: &RecallExclusion,
+    now_sec: i64,
+    mode: RecallMode,
+) -> tantivy::Result<Vec<RecallResult>> {
+    match mode {
+        RecallMode::Default => recall_excluding(reader, fields, query_text, k, exclusion, now_sec),
+        RecallMode::Exact => {
+            let archive = ArchiveIndex::load(root, fields).map_err(|e| {
+                TantivyError::InternalError(format!("decay archive could not be read: {e}"))
+            })?;
+            recall_exact(reader, &archive, fields, query_text, k, exclusion)
+        }
+    }
 }
 
 /// The query for any recall text (DRM-108), built as Tantivy's parser builds
@@ -1309,6 +1573,7 @@ mod tests {
         (
             DocAddress::new(0, doc),
             RecallResult {
+                archived: false,
                 score: bm25 * salience,
                 bm25,
                 salience,
@@ -2223,3 +2488,7 @@ mod tests {
         assert_eq!(bits(&kept), bits(&without_a));
     }
 }
+
+#[cfg(test)]
+#[path = "collector_exact_tests.rs"]
+mod exact_tests;

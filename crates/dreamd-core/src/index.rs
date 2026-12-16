@@ -11,6 +11,7 @@
 //! so a stored score would be stale the moment it was written.
 
 use serde::{Deserialize, Serialize};
+use tantivy::doc;
 use tantivy::schema::{Field, Schema, FAST, INDEXED, STORED, STRING, TEXT};
 
 /// On-disk Tantivy index schema version (`index/MAJOR.MINOR`).
@@ -168,6 +169,30 @@ pub fn build_schema() -> (Schema, SchemaFields) {
             skill_action,
             source_harness,
         },
+    )
+}
+
+/// The episodic Tantivy document for `learning` (WEG-42). The indexer adds
+/// it to the project index, and exact recall (DMD-10) builds the decay
+/// archive's in-memory index from it, so both score the same text the same
+/// way. `recurrence` and `cited_event_count` are written as 0 (BZR-1242).
+pub fn episodic_document(
+    fields: &SchemaFields,
+    learning: &dreamd_protocol::AgentLearning,
+) -> tantivy::TantivyDocument {
+    let ts = learning.timestamp.timestamp() as u64;
+    doc!(
+        fields.content => learning.content.clone(),
+        fields.timestamp_sec => ts,
+        fields.pain => learning.pain as f64,
+        fields.importance => learning.importance as f64,
+        fields.recurrence => 0u64,
+        fields.layer => Layer::Episodic.as_str().to_string(),
+        fields.last_updated_sec => ts,
+        fields.cited_event_count => 0u64,
+        fields.event_id => learning.id.as_str().to_string(),
+        fields.skill_action => learning.skill_action.clone(),
+        fields.source_harness => learning.source_harness.clone(),
     )
 }
 
