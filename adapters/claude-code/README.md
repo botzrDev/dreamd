@@ -13,6 +13,8 @@ Scaffolds `.agent/` (via `init`), writes the dreamd entry into `~/.claude.json` 
 
 With `--scope project`, setup writes the project files instead, as before 1.5.0: the dreamd block into `.mcp.json` at the project root and the habit block into the project. Without an `AGENTS.md` at the project root, the block goes into `CLAUDE.md`. With one, the block goes into `AGENTS.md`: once a `CLAUDE.md` exists, Claude Code loads `AGENTS.md` only through a line `@AGENTS.md` in it. A missing `CLAUDE.md`, an empty one, or one that holds only a dreamd block becomes that one line. A `CLAUDE.md` that already imports `AGENTS.md` loses only its dreamd block. Any other `CLAUDE.md` keeps its block, `AGENTS.md` is not touched, and the card says how to load `AGENTS.md`. Add `--yes` for non-interactive shells. `npx -y dreamd-mcp init` is the scaffold-only primitive if you'd rather wire MCP by hand.
 
+Setup also adds a capture hook to the project's `.claude/settings.local.json` (gitignored, not shared): after each Bash, Edit, MultiEdit and Write call, Claude Code runs `dreamd capture --hook claude-code` in the background, which keeps the command's output or the edit's diff, redacted, in `.agent/captures/` on this machine. `dreamd recall --exact` and `search_nodes` with `mode: "exact"` find it later with tier `VERBATIM`. Your other hooks are kept. Skip it with `--no-capture-hook`; to remove it, delete the PostToolUse entry that runs `capture --hook claude-code`. What each tool stores and the size cap: [docs/cli.md](../../docs/cli.md#setup).
+
 ## 2. MCP config
 
 `setup --harness claude` already wrote the user-level config, so skip to step 3. Wire it by hand only if you ran `--no-write-mcp` / `--harness none`.
