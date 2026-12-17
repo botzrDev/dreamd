@@ -96,6 +96,7 @@ mod tests {
 
     fn record(id: &str) -> String {
         let l = AgentLearning {
+            x_source: None,
             schema_version: RECORD_SCHEMA_VERSION.to_string(),
             id: EventId::parse(id).unwrap(),
             timestamp: chrono::DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z")

@@ -808,6 +808,7 @@ mod tests {
     #[cfg(unix)]
     fn sample_learning() -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
             timestamp: DateTime::parse_from_rfc3339("2026-08-18T08:00:00Z")

@@ -1036,6 +1036,7 @@ mod tests {
 
     fn sample_learning() -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: placeholder_id(),
             timestamp: DateTime::parse_from_rfc3339("2026-05-13T12:00:00Z")

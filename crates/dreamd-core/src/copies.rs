@@ -834,6 +834,7 @@ mod tests {
 
     fn record(id: &str, content: &str) -> String {
         let ev = AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(id).unwrap(),
             timestamp: DateTime::<Utc>::from_timestamp(NOW - 3600, 0).unwrap(),

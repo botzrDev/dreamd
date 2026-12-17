@@ -230,6 +230,7 @@ fn the_signer_signs_with_rising_counters_and_skips_unknown_clients() {
 #[test]
 fn the_body_hash_ignores_client_auth_and_covers_everything_else() {
     let req = crate::ingress::LearnRequest {
+        x_source: None,
         pain: 5.0,
         importance: 5.0,
         pinned: false,

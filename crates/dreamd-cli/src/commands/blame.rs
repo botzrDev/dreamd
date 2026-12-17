@@ -25,12 +25,14 @@ use std::io::Write;
 use std::path::Path;
 
 use dreamd_core::server::INDEX_DIR_NAME;
+use dreamd_core::sources::Resolved;
 use dreamd_core::trust::Trust;
 use dreamd_core::{AgentRoot, LayoutError, RecallReader, RecallResult};
 use tantivy::{Index, ReloadPolicy};
 
 use crate::commands::recall::{
-    content_cell, escape_controls, explain_factors, truncate_content, RecallError,
+    content_cell, escape_controls, explain_factors, resolve_tiers, sources_block, tier_cell,
+    truncate_content, RecallError,
 };
 
 /// Max width of the rendered `content` cell, in characters. Blame's cap (80) is
@@ -39,11 +41,12 @@ const CONTENT_WIDTH: usize = 80;
 
 /// Header row of the blame table. The column order is a fixed output contract
 /// (BZR-193, `trust` appended by DMD-251):
-/// `id, timestamp, skill_action, content, bm25, salience, total, layer, trust`.
+/// `id, timestamp, skill_action, content, bm25, salience, total, layer, trust`,
+/// then `tier` (DMD-11).
 const HEADER_LINE: &str =
-    "| id | timestamp | skill_action | content | bm25 | salience | total | layer | trust |";
-/// GitHub-flavored-markdown separator row (nine columns).
-const SEPARATOR_LINE: &str = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+    "| id | timestamp | skill_action | content | bm25 | salience | total | layer | trust | tier |";
+/// GitHub-flavored-markdown separator row (ten columns).
+const SEPARATOR_LINE: &str = "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
 
 /// The `trust` cell: the label, and ` (stale)` while a forgotten source caps
 /// it. `-` when no label could be computed.
@@ -63,6 +66,7 @@ fn trust_cell(trust: Option<&Trust>) -> String {
 pub fn render_report(
     results: &[RecallResult],
     trust: &[Option<Trust>],
+    tiers: &[Option<Resolved>],
     now_sec: i64,
     explain: bool,
 ) -> String {
@@ -75,7 +79,7 @@ pub fn render_report(
     for (i, r) in results.iter().enumerate() {
         let content = content_cell(&r.content, CONTENT_WIDTH);
         out.push_str(&format!(
-            "| {id} | {ts} | {skill} | {content} | {bm25:.4} | {sal:.4} | {total:.4} | {layer} | {trust} |\n",
+            "| {id} | {ts} | {skill} | {content} | {bm25:.4} | {sal:.4} | {total:.4} | {layer} | {trust} | {tier} |\n",
             id = r.event_id,
             ts = r.timestamp_sec,
             skill = escape_controls(&r.skill_action),
@@ -84,12 +88,15 @@ pub fn render_report(
             total = r.score,
             layer = r.layer.as_str(),
             trust = trust_cell(trust.get(i).and_then(Option::as_ref)),
+            tier = tier_cell(tiers.get(i).and_then(Option::as_ref)),
         ));
     }
 
     if results.is_empty() {
         out.push_str("(0 hits)\n");
     }
+    let ids: Vec<&str> = results.iter().map(|r| r.event_id.as_str()).collect();
+    out.push_str(&sources_block(&ids, tiers));
 
     if explain {
         out.push('\n');
@@ -135,6 +142,7 @@ pub fn render_report(
 pub fn render_json(
     results: &[RecallResult],
     trust: &[Option<Trust>],
+    tiers: &[Option<Resolved>],
     now_sec: i64,
     explain: bool,
 ) -> String {
@@ -157,6 +165,14 @@ pub fn render_json(
                 obj.as_object_mut()
                     .expect("object literal is always a map")
                     .insert("trust".to_string(), serde_json::json!(t));
+            }
+            // DMD-11: the source tier, and the pointer when the event has one.
+            if let Some(t) = tiers.get(i).and_then(Option::as_ref) {
+                let map = obj.as_object_mut().expect("object literal is always a map");
+                map.insert("tier".to_string(), serde_json::json!(t.tier));
+                if let Some(p) = &t.pointer {
+                    map.insert("x_source".to_string(), serde_json::json!(p));
+                }
             }
             if explain {
                 let f = explain_factors(r, now_sec);
@@ -270,10 +286,19 @@ pub fn run(
             vec![None; results.len()]
         }
     };
+    let tiers = resolve_tiers(&root, &results, err)?;
     if json {
-        write!(out, "{}", render_json(&results, &trust, now_sec, explain))?;
+        write!(
+            out,
+            "{}",
+            render_json(&results, &trust, &tiers, now_sec, explain)
+        )?;
     } else {
-        write!(out, "{}", render_report(&results, &trust, now_sec, explain))?;
+        write!(
+            out,
+            "{}",
+            render_report(&results, &trust, &tiers, now_sec, explain)
+        )?;
     }
     Ok(())
 }
@@ -320,11 +345,11 @@ mod tests {
 
     #[test]
     fn table_header_matches_the_locked_blame_columns() {
-        let out = render_report(&[], &[], NOW_SEC, false);
+        let out = render_report(&[], &[], &[], NOW_SEC, false);
         let header = out.lines().next().expect("at least a header line");
         assert_eq!(
             header,
-            "| id | timestamp | skill_action | content | bm25 | salience | total | layer | trust |",
+            "| id | timestamp | skill_action | content | bm25 | salience | total | layer | trust | tier |",
             "the blame table must have these nine columns, in this order"
         );
     }
@@ -347,6 +372,7 @@ mod tests {
         let table = render_report(
             std::slice::from_ref(&r),
             &[Some(trust(false))],
+            &[],
             NOW_SEC,
             false,
         );
@@ -355,12 +381,13 @@ mod tests {
                 .lines()
                 .nth(2)
                 .unwrap()
-                .ends_with("| episodic | legacy |"),
+                .ends_with("| episodic | legacy | - |"),
             "{table}"
         );
         let table = render_report(
             std::slice::from_ref(&r),
             &[Some(trust(true))],
+            &[],
             NOW_SEC,
             false,
         );
@@ -369,13 +396,14 @@ mod tests {
                 .lines()
                 .nth(2)
                 .unwrap()
-                .ends_with("| legacy (stale) |"),
+                .ends_with("| legacy (stale) | - |"),
             "{table}"
         );
 
         let json = render_json(
             std::slice::from_ref(&r),
             &[Some(trust(true))],
+            &[],
             NOW_SEC,
             false,
         );
@@ -395,13 +423,13 @@ mod tests {
             })
         );
         // Without a computed label the JSON has no `trust` key.
-        let json = render_json(std::slice::from_ref(&r), &[], NOW_SEC, false);
+        let json = render_json(std::slice::from_ref(&r), &[], &[], NOW_SEC, false);
         assert!(!json.contains("\"trust\""));
     }
 
     #[test]
     fn empty_results_render_header_and_separator_and_zero_hits() {
-        let out = render_report(&[], &[], NOW_SEC, false);
+        let out = render_report(&[], &[], &[], NOW_SEC, false);
         let mut lines = out.lines();
         assert_eq!(lines.next(), Some(HEADER_LINE));
         let sep = lines.next().expect("separator row");
@@ -434,7 +462,7 @@ mod tests {
             3,
             2.0,
         )];
-        let out = render_report(&results, &[], NOW_SEC, false);
+        let out = render_report(&results, &[], &[], NOW_SEC, false);
         assert!(
             out.contains('…'),
             "clipped content must show an ellipsis; got: {out}"
@@ -456,7 +484,7 @@ mod tests {
             3,
             1.7,
         )];
-        let out = render_report(&results, &[], NOW_SEC, false);
+        let out = render_report(&results, &[], &[], NOW_SEC, false);
         let row = out.lines().nth(2).expect("one data row");
         let expected_total = format!("{:.4}", results[0].score);
         assert!(
@@ -476,7 +504,7 @@ mod tests {
             3,
             1.7,
         )];
-        let out = render_json(&results, &[], NOW_SEC, false);
+        let out = render_json(&results, &[], &[], NOW_SEC, false);
         assert!(out.ends_with('\n'), "json output ends with a newline");
         assert_eq!(out.matches('\n').count(), 1, "exactly one line");
 
@@ -509,7 +537,7 @@ mod tests {
             3,
             1.7,
         )];
-        let out = render_json(&results, &[], NOW_SEC, true);
+        let out = render_json(&results, &[], &[], NOW_SEC, true);
         let parsed: serde_json::Value = serde_json::from_str(out.trim_end()).unwrap();
         let hit = &parsed.as_array().unwrap()[0];
         let f = explain_factors(&results[0], NOW_SEC);
@@ -550,16 +578,16 @@ mod tests {
     fn blame_table_prints_control_pictures() {
         let r = control_result();
         let want = concat!(
-            "| id | timestamp | skill_action | content | bm25 | salience | total | layer | trust |\n",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
-            "| evt_01ARZ3NDEKTSV4RRFFQ69G5FAH | 1750000000 | rust::nul\u{2400}key | needle NUL\u{2400} ESC\u{241b}[31mred US\u{241f} DEL\u{2421} tab here pipe \\| end | 1.0000 | 1.0000 | 1.0000 | episodic | - |\n",
+            "| id | timestamp | skill_action | content | bm25 | salience | total | layer | trust | tier |\n",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+            "| evt_01ARZ3NDEKTSV4RRFFQ69G5FAH | 1750000000 | rust::nul\u{2400}key | needle NUL\u{2400} ESC\u{241b}[31mred US\u{241f} DEL\u{2421} tab here pipe \\| end | 1.0000 | 1.0000 | 1.0000 | episodic | - | - |\n",
         );
         assert_eq!(
-            render_report(std::slice::from_ref(&r), &[], NOW_SEC, false),
+            render_report(std::slice::from_ref(&r), &[], &[], NOW_SEC, false),
             want
         );
 
-        let explained = render_report(&[r], &[], NOW_SEC, true);
+        let explained = render_report(&[r], &[], &[], NOW_SEC, true);
         assert!(
             explained
                 .chars()
@@ -572,7 +600,7 @@ mod tests {
     /// stays raw, and no control picture appears. Passes on the base too.
     #[test]
     fn blame_json_keeps_the_stored_characters() {
-        let out = render_json(&[control_result()], &[], NOW_SEC, false);
+        let out = render_json(&[control_result()], &[], &[], NOW_SEC, false);
         let want = concat!(
             r#"[{"bm25":1.0,"content":"needle NUL\u0000 ESC\u001b[31mred US\u001f DEL"#,
             "\u{7f}",
@@ -603,7 +631,7 @@ mod tests {
             3,
             1.5,
         )];
-        let out = render_report(&results, &[], NOW_SEC, true);
+        let out = render_report(&results, &[], &[], NOW_SEC, true);
         assert!(
             out.starts_with(HEADER_LINE),
             "explain output still leads with the table"
@@ -632,7 +660,7 @@ mod tests {
             3,
             1.5,
         )];
-        let out = render_report(&results, &[], NOW_SEC, false);
+        let out = render_report(&results, &[], &[], NOW_SEC, false);
         assert!(!out.contains("exp(-age_days/14)"));
     }
 }

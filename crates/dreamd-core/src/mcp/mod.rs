@@ -162,7 +162,7 @@ impl McpRunError {
 /// `not(unix)`); `tool_attr_descriptions_match_description_consts` asserts the
 /// generated `Tool.description` equals this const so the copies cannot drift.
 #[allow(dead_code)] // referenced by the drift test; the attributes need literals
-const SEARCH_NODES_DESCRIPTION: &str = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true).";
+const SEARCH_NODES_DESCRIPTION: &str = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true). Each hit has a tier: CITED when its x_source pointer resolves to the cited lines (this does not prove the note matches them), INFERRED for a lesson, REPORTED otherwise.";
 
 /// Companion to [`SEARCH_NODES_DESCRIPTION`] for the `append_node` tool. Names
 /// the real write target: `append_node` appends an episodic event to
@@ -217,6 +217,9 @@ pub struct AppendNodeParams {
     /// Optional: where the content came from (user, model, tool_output, web,
     /// file, unknown). Recorded beside the trust label, never ranked.
     pub content_origin: Option<String>,
+    /// Optional pointer to the source this note was written from (SPEC v0.3 draft). Code: {"kind": "code", "commit": full commit id, "path": repo-relative path, "lines": "start-end", "sha256": SHA-256 of those lines' exact bytes at that commit}. Recall checks it: the hit reads tier CITED when the lines still hash the same at that commit, else REPORTED. CITED means the lines exist unchanged, not that the note's claim is true. A malformed pointer is refused.
+    #[serde(default)]
+    pub x_source: Option<serde_json::Value>,
 }
 
 // MCP server struct
@@ -454,7 +457,7 @@ impl MemoryMcpServer {
     /// never opens an index per call (WEG-252).
     #[cfg(unix)]
     #[tool(
-        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true)."
+        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true). Each hit has a tier: CITED when its x_source pointer resolves to the cited lines (this does not prove the note matches them), INFERRED for a lesson, REPORTED otherwise."
     )]
     async fn search_nodes(
         &self,
@@ -506,7 +509,7 @@ impl MemoryMcpServer {
     /// above and to [`SEARCH_NODES_DESCRIPTION`].
     #[cfg(not(unix))]
     #[tool(
-        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true)."
+        description = "Search memory (events + lessons) at the start of the current task -- use when: the user's request, recall, did we discuss, what did we decide, previously decided. Hits mix raw events (source=episodic, recent/specific) and consolidated lessons (source=semantic, recurring patterns), ranked together by BM25 × salience. There is no layer argument. Each hit has an id: an evt_ id for an event, an lsn_ id for a lesson. Factor citations are on GET /api/v1/recall?explain=1 only; this tool does not take explain. Pass the user's request or a few words from it. Any text works: punctuation, code and paths are split into words, and quotes, colons, AND/OR, + and - are not operators. Every memory saved with append_node before the search is included, unless indexing it takes more than one second; then the search answers from what is already indexed. Recent memories rank higher by default; pass mode=exact to rank by text match alone, so an old exact detail is not buried, and to also search notes decay archived (those hits have archived: true). Each hit has a tier: CITED when its x_source pointer resolves to the cited lines (this does not prove the note matches them), INFERRED for a lesson, REPORTED otherwise."
     )]
     async fn search_nodes(
         &self,
@@ -603,6 +606,7 @@ impl From<AppendNodeParams> for AppendRequest {
             trust_cap: p.trust_cap,
             content_origin: p.content_origin,
             client_auth: None,
+            x_source: p.x_source,
         }
     }
 }
@@ -1074,6 +1078,7 @@ mod tests {
     fn the_server_cap_only_lowers() {
         use crate::labels::Label;
         let req = |cap: Option<&str>| AppendRequest {
+            x_source: None,
             content: "c".into(),
             source_harness: "h".into(),
             skill_action: "rust::x".into(),
@@ -1491,6 +1496,7 @@ mod tests {
                 let raw_id = format!("evt_01ARZ3NDEKTSV4RRFFQ69G5FA{suffix}");
                 let id = EventId::parse(&raw_id).expect("valid event id");
                 let learning = AgentLearning {
+                    x_source: None,
                     schema_version: "1.0.0".to_string(),
                     id: id.clone(),
                     timestamp: DateTime::parse_from_rfc3339("2026-05-22T10:00:00Z")
@@ -1584,6 +1590,7 @@ mod tests {
 
         server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "quokka survives the idle pass".to_string(),
                 source_harness: "test-harness".to_string(),
                 skill_action: "rust::mcp".to_string(),
@@ -1635,6 +1642,108 @@ mod tests {
         runtime.shutdown().await;
     }
 
+    /// DMD-11: `append_node` stores a valid `x_source`, `search_nodes`
+    /// reports the hit CITED with its pointer, and a malformed pointer is
+    /// `-32602` with nothing written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn append_node_with_a_code_pointer_recalls_as_cited() {
+        use crate::server::tantivy_handle::IndexerMsg;
+        use crate::server::ProjectRuntime;
+        use rmcp::handler::server::wrapper::Parameters;
+        use tokio::sync::oneshot;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = setup_agent_root(dir.path());
+        let (commit, sha) = crate::sources::commit_server_rs(dir.path());
+        let runtime = ProjectRuntime::open(&root, WriterKind::Mcp).expect("open project runtime");
+        let server = MemoryMcpServer::with_coordinator_and_index(
+            root,
+            runtime.supervisor(),
+            Arc::clone(runtime.index()),
+        );
+        let pointer = serde_json::json!({
+            "kind": "code", "commit": commit, "path": "src/server.rs",
+            "lines": "4-5", "sha256": sha,
+        });
+        let params = |content: &str, x_source: Option<serde_json::Value>| AppendNodeParams {
+            x_source,
+            content: content.to_string(),
+            source_harness: "test-harness".to_string(),
+            skill_action: "rust::mcp".to_string(),
+            pain: Some(6.0),
+            importance: Some(7.0),
+            client_dedup_key: None,
+            trust_cap: None,
+            content_origin: None,
+        };
+
+        let err = server
+            .append_node(Parameters(params(
+                "upsilon bad pointer",
+                Some(serde_json::json!({"kind": "code", "commit": "abc"})),
+            )))
+            .await
+            .expect_err("a malformed pointer is refused");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
+        assert_eq!(err.message, crate::ingress::SOURCE_SHAPE_MESSAGE, "{err:?}");
+
+        // The pointer counts toward the 4 KiB line cap: a body that fits
+        // alone is refused with the existing message once it carries one.
+        let long = "w".repeat(3_750);
+        let err = server
+            .append_node(Parameters(params(&long, Some(pointer.clone()))))
+            .await
+            .expect_err("over the cap with the pointer");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{err:?}");
+        assert_eq!(
+            err.message,
+            crate::memory_store::learning_too_large_message(),
+            "{err:?}"
+        );
+        server
+            .append_node(Parameters(params(&long, None)))
+            .await
+            .expect("the same body without a pointer fits");
+
+        server
+            .append_node(Parameters(params("upsilon port", Some(pointer.clone()))))
+            .await
+            .expect("append_node ok");
+        let (ack_tx, ack_rx) = oneshot::channel();
+        runtime
+            .index()
+            .sender()
+            .send(IndexerMsg::Flush { ack: ack_tx })
+            .await
+            .expect("send flush");
+        ack_rx.await.expect("flush ack").expect("flush ok");
+        runtime.index().reader().reload().expect("reload reader");
+
+        let result = server
+            .search_nodes(Parameters(SearchNodesParams {
+                query: "upsilon".to_string(),
+                k: Some(5),
+                min_trust: None,
+                mode: None,
+            }))
+            .await
+            .expect("search_nodes ok");
+        let text = result
+            .content
+            .iter()
+            .find_map(|c| c.as_text().map(|t| t.text.clone()))
+            .expect("text content present");
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+        let results = parsed["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 1, "{parsed}");
+        assert_eq!(results[0]["tier"], "CITED", "{parsed}");
+        assert_eq!(results[0]["x_source"], pointer, "{parsed}");
+
+        drop(server);
+        runtime.shutdown().await;
+    }
+
     /// DMD-254: `search_nodes` recalls as the registered client the server
     /// signs as, so `trust.relayed` reads false for its own observations and
     /// true for another client's. With no client it is always false.
@@ -1663,6 +1772,7 @@ mod tests {
         };
         server(Some("claude-code"))
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "wombat relays its burrow plan".to_string(),
                 source_harness: "claude-code".to_string(),
                 skill_action: "rust::mcp".to_string(),
@@ -1852,6 +1962,7 @@ mod tests {
         let server = MemoryMcpServer::new();
         let result = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "test content".to_string(),
                 source_harness: "test".to_string(),
                 skill_action: "rust.test".to_string(),
@@ -1892,6 +2003,7 @@ mod tests {
             .with_client_signer(Some(signer));
         let unsigned = MemoryMcpServer::with_coordinator(root.clone(), supervisor.sender());
         let params = |harness: &str| AppendNodeParams {
+            x_source: None,
             content: "test content".to_string(),
             source_harness: harness.to_string(),
             skill_action: "rust::test".to_string(),
@@ -1959,6 +2071,7 @@ mod tests {
             tasks.push(tokio::spawn(async move {
                 server
                     .append_node(Parameters(AppendNodeParams {
+                        x_source: None,
                         content: format!("parallel signed append {i}"),
                         source_harness: "claude-code".to_string(),
                         skill_action: "rust::test".to_string(),
@@ -2002,6 +2115,7 @@ mod tests {
 
         let result = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "test content".to_string(),
                 source_harness: "test-harness".to_string(),
                 skill_action: "rust::test".to_string(),
@@ -2062,6 +2176,7 @@ mod tests {
         let secret = "AKIAIOSFODNN7EXAMPLE";
         server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: format!("key is {secret}"),
                 source_harness: "test-harness".to_string(),
                 skill_action: "rust::test".to_string(),
@@ -2107,6 +2222,7 @@ mod tests {
         // Dotted skill_action — rejected by the tightened charset.
         let dotted = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "c".to_string(),
                 source_harness: "test".to_string(),
                 skill_action: "BAD::UPPER.dots".to_string(),
@@ -2127,6 +2243,7 @@ mod tests {
         // Out-of-range pain — rejected before the unwrap_or default.
         let bad_pain = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "c".to_string(),
                 source_harness: "test".to_string(),
                 skill_action: "rust::tokio".to_string(),
@@ -2159,6 +2276,7 @@ mod tests {
 
         let err = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "x".repeat(5 * 1024),
                 source_harness: "test".to_string(),
                 skill_action: "rust::tokio".to_string(),
@@ -2261,6 +2379,7 @@ mod tests {
     #[tokio::test]
     async fn test_build_learn_request_sets_correct_method_content_type_and_header() {
         let params = AppendNodeParams {
+            x_source: None,
             content: "body content".to_string(),
             source_harness: "claude-code".to_string(),
             skill_action: "rust::cargo::test".to_string(),
@@ -2369,6 +2488,7 @@ mod tests {
             let tx = handle.sender();
             let id = EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FA0").expect("id");
             let learning = AgentLearning {
+                x_source: None,
                 schema_version: "1.0.0".to_string(),
                 id: id.clone(),
                 timestamp: DateTime::parse_from_rfc3339("2026-05-22T10:00:00Z")
@@ -2452,6 +2572,7 @@ mod tests {
         let server = MemoryMcpServer::with_remote(sock_path, canonical_str);
         let result = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "remote append content".to_string(),
                 source_harness: "test-harness".to_string(),
                 skill_action: "rust::remote".to_string(),
@@ -2523,6 +2644,7 @@ mod tests {
         let server = MemoryMcpServer::with_remote(sock_path, canonical_str);
         let err = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: "must not land".to_string(),
                 source_harness: "test-harness".to_string(),
                 skill_action: "BAD::UPPER.dots".to_string(),
@@ -2585,6 +2707,7 @@ mod tests {
         for pain in [1e9, 1e40] {
             let err = server
                 .append_node(Parameters(AppendNodeParams {
+                    x_source: None,
                     content: "must not land".to_string(),
                     source_harness: "test-harness".to_string(),
                     skill_action: "rust::tokio".to_string(),
@@ -2639,6 +2762,7 @@ mod tests {
         let server = MemoryMcpServer::with_remote(sock_path, canonical_str);
         server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: format!("key is {secret}"),
                 source_harness: "test-harness".to_string(),
                 skill_action: "rust::remote".to_string(),
@@ -2858,6 +2982,7 @@ mod tests {
             append_to_log(
                 root,
                 &AgentLearning {
+                    x_source: None,
                     schema_version: "1.0.0".to_string(),
                     id,
                     timestamp: DateTime::parse_from_rfc3339("2026-05-22T10:00:00Z")
@@ -2948,6 +3073,7 @@ mod tests {
 
         let result = server
             .append_node(Parameters(AppendNodeParams {
+                x_source: None,
                 content: content.to_string(),
                 source_harness: "test-harness".to_string(),
                 skill_action: "rust::bzr1437".to_string(),
@@ -3326,6 +3452,7 @@ mod tests {
             Arc::clone(runtime.index()),
         );
         let append = |content: &str| AppendNodeParams {
+            x_source: None,
             content: content.to_string(),
             source_harness: "test-harness".to_string(),
             skill_action: "rust::mcp".to_string(),

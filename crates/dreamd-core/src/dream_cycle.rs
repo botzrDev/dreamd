@@ -2736,6 +2736,7 @@ mod tests {
 
     fn gate_member(tail: &str) -> dreamd_protocol::AgentLearning {
         dreamd_protocol::AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: dreamd_protocol::EventId::parse(&format!("evt_01ARZ3NDEKTSV4RRFFQ69G5{tail}"))
                 .unwrap(),

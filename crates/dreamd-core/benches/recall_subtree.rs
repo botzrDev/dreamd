@@ -10,6 +10,12 @@
 //!   before measurement. The gate is a 10k P50 under 1 ms.
 //! - `recurrence_cold`: a fresh `RecurrenceWarmer` builds the table for the
 //!   whole searcher. Informational: the cost of a first warm.
+//! - `recall_tiers` (DMD-11): what each recall adds to compute the source
+//!   tiers of its `k = 10` hits, from the cached source index: `none` when no
+//!   hit has a pointer, `cited` when every hit has a code pointer that
+//!   resolves, each a different span (one repository open, ten tree reads
+//!   and span hashes). Add it to
+//!   `recall_subtree` for the cost of a recall with tiers.
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use dreamd_core::index::{build_schema, Layer, SchemaFields};
@@ -134,5 +140,76 @@ fn bench_recurrence_cold(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_recall_subtree, bench_recurrence_cold);
+/// A git project with one committed file and a log of ten events; with
+/// `pointers`, each cites its own two lines of that file.
+fn tier_store(pointers: bool) -> (tempfile::TempDir, dreamd_core::AgentRoot, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    let body: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(dir.path().join("lib.rs"), &body).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(std::path::Path::new("lib.rs")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::now("b", "b@example.invalid").unwrap();
+    let commit = repo
+        .commit(Some("HEAD"), &sig, &sig, "bench", &tree, &[])
+        .unwrap()
+        .to_string();
+    let root = dreamd_core::AgentRoot::new(dir.path());
+    std::fs::create_dir_all(root.episodic_dir()).unwrap();
+    let mut log = String::new();
+    let mut ids = Vec::new();
+    for i in 0..10 {
+        let id = format!("evt_01ARZ3NDEKTSV4RRFFQ69G5F{i:02}");
+        let sha = dreamd_core::sources::sha256_hex(
+            dreamd_core::sources::span(body.as_bytes(), (i + 1, i + 2)).unwrap(),
+        );
+        let (a, z) = (i + 1, i + 2);
+        let pointer = if pointers {
+            format!(
+                r#","x_source":{{"kind":"code","commit":"{commit}","path":"lib.rs","lines":"{a}-{z}","sha256":"{sha}"}}"#
+            )
+        } else {
+            String::new()
+        };
+        log.push_str(&format!(
+            r#"{{"schema_version":"1.0.0","id":"{id}","timestamp":"2026-01-01T00:00:00Z","pain":5,"importance":5,"pinned":false,"skill_action":"rust::bench","source_harness":"bench","content":"bench {i}"{pointer}}}"#
+        ));
+        log.push('\n');
+        ids.push(id);
+    }
+    std::fs::write(root.episodic_jsonl(), log).unwrap();
+    (dir, root, ids)
+}
+
+fn bench_recall_tiers(c: &mut Criterion) {
+    let mut group = c.benchmark_group("recall_tiers");
+    for (name, pointers) in [("none", false), ("cited", true)] {
+        let (_dir, root, ids) = tier_store(pointers);
+        let resolved = dreamd_core::sources::cached(&root)
+            .unwrap()
+            .resolve(ids.iter().map(String::as_str));
+        let want = if pointers {
+            dreamd_core::sources::Tier::Cited
+        } else {
+            dreamd_core::sources::Tier::Reported
+        };
+        assert!(resolved.iter().all(|r| r.tier == want), "{resolved:?}");
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let index = dreamd_core::sources::cached(black_box(&root)).unwrap();
+                black_box(index.resolve(ids.iter().map(String::as_str)));
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_recall_subtree,
+    bench_recurrence_cold,
+    bench_recall_tiers
+);
 criterion_main!(benches);

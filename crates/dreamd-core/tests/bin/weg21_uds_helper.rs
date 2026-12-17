@@ -184,6 +184,7 @@ fn run_client(socket_path: PathBuf) -> ExitCode {
     // coordinator overwrites it.
     let placeholder = EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
     let learning = AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id: placeholder,
         timestamp: chrono::Utc::now(),

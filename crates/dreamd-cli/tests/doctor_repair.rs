@@ -30,6 +30,7 @@ fn seed_store(root: &Path) {
         std::fs::create_dir_all(root.join(".agent").join(sub)).unwrap();
     }
     let record = AgentLearning {
+        x_source: None,
         schema_version: RECORD_SCHEMA_VERSION.to_string(),
         id: EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
         timestamp: DateTime::<Utc>::from_timestamp(1751500800, 0).unwrap(),

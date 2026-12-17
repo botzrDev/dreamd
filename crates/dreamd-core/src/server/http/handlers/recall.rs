@@ -73,10 +73,20 @@ fn recall_to_json_excluding(
     };
     // DMD-129: how many lessons are held for review, never served.
     let withheld = crate::review::withheld(root);
+    // DMD-11: each hit's source tier, computed now and never stored. A
+    // tier never fails a recall: without the log the hits go out bare.
+    let sources = match crate::sources::cached(root) {
+        Ok(sources) => Some(sources),
+        Err(e) => {
+            tracing::warn!(error = %e, "recall: source tiers could not be computed");
+            None
+        }
+    };
     Ok(RecallIngress::to_json_full(
         results,
         explain.then_some(now_sec),
         trust.as_deref(),
+        sources.as_deref(),
         caller,
         withheld,
         filtered,

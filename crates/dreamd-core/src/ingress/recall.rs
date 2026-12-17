@@ -23,6 +23,20 @@ impl RecallIngress {
         resp
     }
 
+    /// Set each hit's `tier` and `x_source` from `sources` (DMD-11). The
+    /// hits, their order and every other field stay as they are.
+    pub fn with_sources(
+        mut resp: RecallResponse,
+        sources: &crate::sources::SourceIndex,
+    ) -> RecallResponse {
+        let resolved = sources.resolve(resp.results.iter().map(|h| h.id.as_str()));
+        for (hit, r) in resp.results.iter_mut().zip(resolved) {
+            hit.tier = Some(r.tier);
+            hit.x_source = r.pointer;
+        }
+        resp
+    }
+
     /// [`Self::to_json`] with each hit's `trust` from `index`, as `caller`
     /// sees it.
     pub fn to_json_trusted(
@@ -63,11 +77,14 @@ impl RecallIngress {
     /// The recall body with every optional part: `citations` when
     /// `explain_at` is the recall's clock reading, each hit's `trust` from
     /// `index` as `caller` sees it, the `withheld` count (DMD-129) and the
-    /// `filtered` count of a `min_trust` recall (DMD-130).
+    /// `filtered` count of a `min_trust` recall (DMD-130), and each hit's
+    /// `tier` and `x_source` from `sources` (DMD-11).
+    #[allow(clippy::too_many_arguments)]
     pub fn to_json_full(
         results: Vec<RecallResult>,
         explain_at: Option<i64>,
         index: Option<&crate::trust::TrustIndex>,
+        sources: Option<&crate::sources::SourceIndex>,
         caller: Option<&str>,
         withheld: Option<crate::review::Withheld>,
         filtered: Option<crate::trust::filter::Filtered>,
@@ -81,6 +98,9 @@ impl RecallIngress {
         let mut resp = Self::map_results(results);
         if let Some(index) = index {
             resp = Self::with_trust(resp, index, caller);
+        }
+        if let Some(sources) = sources {
+            resp = Self::with_sources(resp, sources);
         }
         resp.citations = citations;
         resp.withheld = withheld;
@@ -149,6 +169,8 @@ impl RecallIngress {
                 source_harness: r.source_harness,
             },
             trust: None,
+            tier: None,
+            x_source: None,
             archived: r.archived,
         }
     }

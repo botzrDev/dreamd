@@ -639,6 +639,7 @@ mod tests {
 
     fn learning(suffix: char, content: &str) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: eid(suffix),
             timestamp: DateTime::from_timestamp(NOW_SEC, 0).unwrap(),

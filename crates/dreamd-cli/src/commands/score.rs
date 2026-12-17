@@ -22,7 +22,7 @@ use dreamd_core::server::INDEX_DIR_NAME;
 use dreamd_core::{AgentRoot, LayoutError, RecallReader};
 use tantivy::{Index, ReloadPolicy};
 
-use crate::commands::recall::render_report;
+use crate::commands::recall::{render_report, resolve_tiers};
 
 /// Why a `dreamd score` run failed.
 #[derive(Debug)]
@@ -113,7 +113,8 @@ pub fn run(
     let results =
         dreamd_core::score_by_salience(&reader, &fields, n, now_sec).map_err(ScoreError::Search)?;
 
-    write!(out, "{}", render_report(&results, now_sec, explain))?;
+    let tiers = resolve_tiers(&root, &results, err)?;
+    write!(out, "{}", render_report(&results, &tiers, now_sec, explain))?;
     Ok(())
 }
 

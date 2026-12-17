@@ -28,6 +28,7 @@ fn make_learning(n: u8, content: &str) -> AgentLearning {
     let c = char::from(CROCKFORD[n as usize % 32]);
     let raw = format!("evt_01ARZ3NDEKTSV4RRFFQ69G5FA{c}");
     AgentLearning {
+        x_source: None,
         schema_version: "1.0.0".to_string(),
         id: EventId::parse(&raw).expect("valid EventId"),
         timestamp: DateTime::from_timestamp(NOW_SEC, 0).expect("valid ts"),

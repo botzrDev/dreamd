@@ -831,6 +831,7 @@ mod tests {
         let mut writer = index.writer(15_000_000).unwrap();
         let id = "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
         let learning = AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(id).unwrap(),
             timestamp: DateTime::from_timestamp(1_780_000_000, 0).unwrap(),
@@ -877,6 +878,7 @@ mod tests {
             Arc::clone(&mark),
         );
         let learning = |tail: char| AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse(&format!("evt_01ARZ3NDEKTSV4RRFFQ69G5FA{tail}")).unwrap(),
             timestamp: DateTime::from_timestamp(1_780_000_000, 0).unwrap(),
@@ -937,6 +939,7 @@ mod tests {
             Arc::clone(&mark),
         );
         let a = AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FAA").unwrap(),
             timestamp: DateTime::from_timestamp(1_780_000_000, 0).unwrap(),

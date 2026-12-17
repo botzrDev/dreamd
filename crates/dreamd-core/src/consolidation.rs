@@ -717,6 +717,7 @@ mod tests {
 
     fn make_event(id: u32, skill_action: &str, pinned: bool) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: test_id(id),
             timestamp: fixed_ts(),
@@ -731,6 +732,7 @@ mod tests {
 
     fn make_event_at(id: u32, skill_action: &str, ts: i64) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: test_id(id),
             timestamp: DateTime::from_timestamp(ts, 0).unwrap(),

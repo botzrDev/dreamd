@@ -176,6 +176,7 @@ mod tests {
 
     fn sample_learning(id: EventId, skill: &str, content: &str) -> AgentLearning {
         AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id,
             timestamp: DateTime::parse_from_rfc3339("2026-05-14T08:00:00Z")

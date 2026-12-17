@@ -878,6 +878,7 @@ mod tests {
         let (root, _g) = store("wl-legacy");
         // One indexed event, so the index holds segment files a rebuild renames.
         let event = dreamd_protocol::AgentLearning {
+            x_source: None,
             schema_version: "1.0.0".to_string(),
             id: dreamd_protocol::EventId::parse("evt_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
             timestamp: chrono::DateTime::from_timestamp(1_780_000_000, 0).unwrap(),
