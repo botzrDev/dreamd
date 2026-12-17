@@ -95,6 +95,12 @@ test('forget -> dreamd forget (BZR-151: not routed to mcp)', () => {
     ['forget', 'evt_01ARZ3NDEKTSV4RRFFQ69G5FAV'],
   );
 });
+test('capture -> dreamd capture (DMD-101: not routed to mcp)', () => {
+  assert.deepStrictEqual(
+    resolveDreamdArgs(['capture', '--kind', 'diff', '--label', 'git diff']),
+    ['capture', '--kind', 'diff', '--label', 'git diff'],
+  );
+});
 test('vectors -> dreamd vectors (BZR-181: not routed to mcp)', () => {
   assert.deepStrictEqual(resolveDreamdArgs(['vectors', 'enable']), ['vectors', 'enable']);
 });

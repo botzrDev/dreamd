@@ -45,11 +45,17 @@ both opt-in, and no write is refused for a label. No taint or one gate exists, a
 Recall tiers (DMD-11, `sources.rs`) are computed at recall and never stored: CITED when an
 event's `x_source` pointer resolves (git commit, or HEAD when the commit is gone; or a blob in
 `.agent/captures/blobs/`), INFERRED for a lesson, REPORTED otherwise. They change no score or
-order. CITED proves the cited lines exist unchanged, not that the note matches them. VERBATIM
-does not exist until capture (DMD-101) ships.
+order. CITED proves the cited lines exist unchanged, not that the note matches them.
+`dreamd capture` (DMD-101, `captures.rs`) stores redacted tool output in `.agent/captures/`
+(gitignored, local): a blob per distinct bytes plus a line in `OBSERVATIONS.jsonl`. It is the
+one writer that does not take the writer lock: it takes `captures/.lock`, which `forget` of an
+`obs_` id also takes, and nothing else reads or writes that store. Exact recall indexes blobs
+in memory in 4 KiB chunks (`ArchiveIndex`); an observation hit is VERBATIM while its blob is
+intact, REPORTED otherwise. Default recall, the dream cycle, decay and the project index never
+see observations.
 `review.rs`'s `Held` is not `dream_cycle::LessonHold` (DRM-115, "lesson kept" for a hand-edited
 `LESSONS.md`); keep the two apart.
-Do not document taint, the VERBATIM tier, one gate or "the Memory" as if they shipped. Do not claim
+Do not document taint, one gate or "the Memory" as if they shipped. Do not claim
 momo `MemoryRegion` objects. Do not describe a larger product, kernel, or sibling
 repository that dreamd belongs to in this repository's docs, README, or llms files
 (ruled 2026-11-04).

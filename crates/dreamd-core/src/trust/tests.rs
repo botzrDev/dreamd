@@ -865,6 +865,7 @@ fn recall_json_carries_observers_depth_and_relayed() {
     s.inputs("cyc_2", &lsn('B'), &[&eid('B'), &lsn('A')]);
     let hit = |id: String, layer: Layer| crate::RecallResult {
         archived: false,
+        lines: None,
         score: 1.0,
         bm25: 1.0,
         salience: 1.0,
@@ -948,6 +949,7 @@ fn min_trust_filter_keeps_rank_order_and_counts_the_drops_before_the_last_kept()
     let index = TrustIndex::load(&s.root, NOW).unwrap();
     let hit = |c: char| RecallResult {
         archived: false,
+        lines: None,
         score: 1.0,
         content: String::new(),
         timestamp_sec: 0,

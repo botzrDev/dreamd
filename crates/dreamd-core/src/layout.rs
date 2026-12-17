@@ -521,12 +521,14 @@ impl DaemonHome {
 
 /// Snippet appended to a project's `.gitignore` by `dreamd init`.
 ///
-/// Only `.dreamd/` is ignored. Episodic, semantic, and personal content are
-/// meant to be committed so memory travels with the repo. The leading `/`
+/// Only `.dreamd/` and `captures/` are ignored. `.dreamd/` is derived state;
+/// `captures/` holds captured tool output, which stays on the machine that
+/// captured it (DMD-101, SPEC v0.3). Episodic, semantic, and personal content
+/// are meant to be committed so memory travels with the repo. The leading `/`
 /// anchors the pattern at the repo root — a project store is, by definition,
 /// at the repo root, so the pattern must not match a nested
 /// `something/.agent/.dreamd/` the user might create elsewhere in the tree.
-pub const GITIGNORE_SNIPPET: &str = "/.agent/.dreamd/\n";
+pub const GITIGNORE_SNIPPET: &str = "/.agent/.dreamd/\n/.agent/captures/\n";
 
 /// Byte-exact contents of `working/WORKSPACE.md` as scaffolded by `dreamd init`
 /// and re-written by `dreamd reset workspace`. One definition
@@ -828,6 +830,8 @@ mod tests {
         // Anchored at repo root with leading `/` so it never matches a nested
         // `something/.agent/.dreamd/` the user might create elsewhere.
         assert!(GITIGNORE_SNIPPET.contains("/.agent/.dreamd/"));
+        // DMD-101: captured bytes stay on this machine.
+        assert!(GITIGNORE_SNIPPET.lines().any(|l| l == "/.agent/captures/"));
         assert!(GITIGNORE_SNIPPET
             .lines()
             .all(|l| l.is_empty() || l.starts_with('/')));

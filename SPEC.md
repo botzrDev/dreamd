@@ -161,7 +161,7 @@ Captured content (tool output, diffs, transcript spans) is kept apart from agent
   blobs/sha256/<2 hex>/<62 hex>      # captured bytes, named by their SHA-256
 ```
 
-`captures/` is local to the machine that captured, and MUST be gitignored, by its own line (`/.agent/captures/`). In the reference implementation `dreamd init` will write that line once capture ships. It is not derived state: deleting it loses the only copy of what was captured. (`git clean -fdX` removes every ignored path, this one included.) Moving blobs to another machine is an export (1.8, not in this draft).
+`captures/` is local to the machine that captured, and MUST be gitignored, by its own line (`/.agent/captures/`). In the reference implementation `dreamd init` and `dreamd setup` write that line, and capture also writes `captures/.gitignore` (`*`) so a store made before 1.7.0 keeps its captures out of git. It is not derived state: deleting it loses the only copy of what was captured. (`git clean -fdX` removes every ignored path, this one included.) Moving blobs to another machine is an export (1.8, not in this draft).
 
 **Blobs.** A blob file holds the captured bytes after redaction, and its name is the SHA-256 of exactly those bytes. A blob is written once (to a temporary name in the same directory, then renamed) and never changed. Two captures of the same bytes share one blob. Every blob is named by at least one observation record. Before a reader treats a blob as source, it MUST hash the bytes it read and compare them with the name.
 

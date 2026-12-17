@@ -8,7 +8,8 @@ use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetReques
 use tower_http::trace::TraceLayer;
 
 use super::handlers::{
-    get_health, get_preferences, get_recall, get_salience, post_dream, post_learn, post_migrate,
+    get_health, get_preferences, get_recall, get_salience, post_capture, post_dream, post_learn,
+    post_migrate, CAPTURE_BODY_LIMIT,
 };
 use super::state::AppState;
 use crate::daemon_client::{version_mismatch_message, VERSION_HEADER};
@@ -40,6 +41,11 @@ pub(crate) struct ProjectTokenChecked;
 pub fn build_router(state: AppState) -> axum::Router {
     let router = axum::Router::new()
         .route("/api/v1/learn", axum::routing::post(post_learn))
+        .route(
+            "/api/v1/capture",
+            axum::routing::post(post_capture)
+                .layer(axum::extract::DefaultBodyLimit::max(CAPTURE_BODY_LIMIT)),
+        )
         .route("/api/v1/recall", axum::routing::get(get_recall))
         .route("/api/v1/preferences", axum::routing::get(get_preferences))
         .route("/api/v1/health", axum::routing::get(get_health))

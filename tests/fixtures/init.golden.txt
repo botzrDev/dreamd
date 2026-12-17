@@ -3,7 +3,7 @@ created .agent/episodic/
 created .agent/semantic/
 created .agent/personal/
 initialized .agent/.dreamd/state.json
-appended .gitignore (1 entry: .agent/.dreamd/)
+appended .gitignore (2 entries: .agent/.dreamd/, .agent/captures/)
 registered .agent/ in ~/.agent/registry.toml
 
 dreamd: first run — memory stays local. No network calls

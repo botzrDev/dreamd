@@ -1,5 +1,6 @@
 //! HTTP request handlers for `/api/v1/*` endpoints.
 
+mod capture;
 mod dream;
 mod health;
 mod learn;
@@ -8,6 +9,7 @@ mod preferences;
 mod recall;
 mod salience;
 
+pub(crate) use capture::{post_capture, CAPTURE_BODY_LIMIT};
 pub(crate) use dream::post_dream;
 pub(crate) use health::get_health;
 pub(crate) use learn::post_learn;

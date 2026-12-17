@@ -219,6 +219,12 @@ pub fn redact(input: &str, enabled: bool) -> String {
     out
 }
 
+/// Always redact `input` and return how many spans were replaced. Capture
+/// uses it (DMD-101): its redaction cannot be turned off. Does not log.
+pub fn redact_counted(input: &str) -> (String, usize) {
+    apply(input)
+}
+
 /// Whether `redact(input, true)` would change `input`. Does not log; `dreamd
 /// doctor` calls it once per stored record.
 pub fn would_redact(input: &str) -> bool {

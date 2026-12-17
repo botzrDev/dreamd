@@ -323,6 +323,7 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 - An archived hit keeps its original `evt_…` id, has `"archived": true` and `metadata.recurrence` 0. An id the live index still holds is answered by its live hit only.
 - `exclude`, `min_trust`, `client` and `explain` work as in the default mode.
 - `dreamd forget <id>` reaches the archive: it removes the event's archive lines, prints `removed=true`, and exact recall stops returning it.
+- **Since 1.7.0 (DMD-101):** captured observations are searched too (see [`POST /api/v1/capture`](#post-apiv1capture)). Each one's blob is indexed in line-aligned chunks of at most 4 KiB, so a detail deep in a long output is found. A hit has the observation's `obs_…` id, the matching chunk's text as `content`, `source` `episodic`, `metadata.skill_action` `capture::<kind>`, and an `x_source` blob pointer whose `lines` are the chunk's lines. An observation whose blob is missing is indexed by its label only. Default recall never returns an observation.
 
 The archive is under the gitignored `.agent/.dreamd/`, so it is local to the machine that archived it, and `git clean -fdX` deletes it. The default formula does not change.
 
@@ -335,8 +336,9 @@ The archive is under the gitignored `.agent/.dreamd/`, so it is local to the mac
 | `CITED` | The event has a code pointer, the repository has its commit, that commit has the path, and the SHA-256 of the cited lines matches. When the commit object is gone (a squash-merged branch that was deleted, then collected), the same check runs against `HEAD`'s commit. A blob pointer is `CITED` when `.agent/captures/blobs/` holds the blob, its bytes hash to its name, and it has the cited lines |
 | `REPORTED` | No pointer, or one that does not resolve: the commit and `HEAD` both lack the path or the lines, the hash differs, the store is not in a git repository, or the blob is missing |
 | `INFERRED` | A lesson (`lsn_…`), whatever its sources are |
+| `VERBATIM` | **Since 1.7.0 (DMD-101).** A captured observation (`obs_…`, exact recall only) whose blob is in `.agent/captures/blobs/`, hashes to its name, and has the chunk's lines. The same observation reads `REPORTED` once its blob is gone or changed |
 
-**What `CITED` does not prove.** It proves the cited lines exist and are unchanged at that commit. It does not check that the note says what the lines say: a note that says "the port is 8080" and cites a line that sets 8081 is `CITED`. Read the cited lines before you rely on the note's claim. `VERBATIM` (captured bytes) comes with `dreamd capture`.
+**What `CITED` does not prove.** It proves the cited lines exist and are unchanged at that commit. It does not check that the note says what the lines say: a note that says "the port is 8080" and cites a line that sets 8081 is `CITED`. Read the cited lines before you rely on the note's claim. `VERBATIM` means the bytes are the ones captured, after capture redaction; it says nothing about whether the captured tool was right.
 
 `dreamd recall` and `dreamd blame` show the tier in a `tier` column, and list each hit's pointer under the table (`sources:`); `dreamd blame --json` has `tier` and `x_source` keys. MCP `search_nodes` returns the same body as this endpoint.
 
@@ -418,6 +420,43 @@ curl --unix-socket ~/.agent/dreamd.sock \
 **Read-after-write:** A recall finds every learning whose `POST /api/v1/learn` returned before the recall was sent. When the index has not committed one of them, the recall asks the indexer to commit first and waits at most one second; a coverage pass or a long backlog can hold the indexer that long, and past it the recall searches the last commit. A recall with nothing pending sends no commit request and does not wait. Without a recall, appends commit on the 5-second cadence. A saturated coordinator → indexer channel no longer costs you the record — the coordinator awaits that send, so the update queues instead of being dropped and becomes searchable once the indexer drains. It does cost latency: while the coordinator is parked, in-flight learns wait in its own 256-slot channel with no per-request timeout, and only sustained overload past that inbox trips the 100 ms `COORDINATOR_SEND_TIMEOUT` into a `503` (HTTP only — the in-process `dreamd mcp` path has no such timeout and waits). If the daemon crashes between JSONL `sync_data` and the next Tantivy commit, recall may lag until the next coverage pass (the next open, or a resync). See [`GET /api/v1/health`](#get-apiv1health).
 
 ---
+
+### `POST /api/v1/capture`
+
+**Since 1.7.0 (DMD-101).** Store captured bytes (tool output, a diff, a transcript span) as an observation. `dreamd capture` sends this when a daemon is live and otherwise does the same work in its own process. The daemon runs it on a blocking thread and takes only the capture store's own lock (`.agent/captures/.lock`), never the writer lock, so concurrent captures all land.
+
+#### Request headers
+
+Same as `POST /api/v1/learn`: `X-Agent-Root`, the project token, `Content-Type: application/json`.
+
+#### Request body
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `content` | string | Yes | The captured text, at most 32 MiB. Redacted with the 14 learn patterns before anything is hashed or written; this cannot be turned off |
+| `kind` | string | Yes | `tool_output`, `diff`, `transcript` or `span` |
+| `label` | string | No | A short description, such as the command. Redacted, and cut to 256 bytes |
+| `source_harness` | string | Yes | Caller-asserted, not empty |
+
+The route reads a body of up to 96 MiB (JSON escaping included); every other route keeps axum's default.
+
+#### Response
+
+`201 Created` with the stored record, the line appended to `.agent/captures/OBSERVATIONS.jsonl`:
+
+```json
+{"schema_version":"1.0.0","id":"obs_01JFD3M2C8R4T6Y1V3K5N7P9QA","timestamp":"2026-12-17T02:00:00Z","source_harness":"claude-code","kind":"tool_output","label":"cargo test","sha256":"<64 hex>","bytes":18234,"redactions":1}
+```
+
+The blob is `.agent/captures/blobs/sha256/<first 2 hex>/<other 62 hex>`, written once per distinct bytes. `.agent/captures/` is gitignored (`dreamd init` adds `/.agent/captures/`, and the directory holds a `.gitignore` of `*`), so captures stay on the machine that made them. Deleting it loses them.
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Unknown `kind`, empty `source_harness`, or a body that is not the JSON above |
+| `413 Payload Too Large` | `content` over 32 MiB |
+| `500 Internal Server Error` | The store could not be written |
+
+`dreamd forget <obs id>` removes a record, and its blob unless another record names the same bytes (`removed=true blob=deleted`, or `blob=kept_shared`). It needs no stopped daemon. `--proof` does not cover observations yet.
 
 ### `GET /api/v1/health`
 

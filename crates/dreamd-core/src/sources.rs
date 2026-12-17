@@ -12,6 +12,8 @@
 //!   commit has the path, and the SHA-256 of the cited lines matches. A blob
 //!   pointer resolves when `.agent/captures/blobs/` holds the blob, its
 //!   bytes hash to its name, and it has the cited lines.
+//! - A captured observation (`obs_` id, DMD-101) is VERBATIM when its blob
+//!   is present and hashes to its name, and REPORTED when it is not.
 //! - Any other event is REPORTED: no pointer, a pointer that does not
 //!   resolve, or an id the store no longer holds.
 //!
@@ -40,7 +42,7 @@ use crate::layout::AgentRoot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Tier {
-    /// Captured bytes, unchanged since capture (arrives with `dreamd capture`).
+    /// Captured bytes, unchanged since capture (`dreamd capture`, DMD-101).
     Verbatim,
     /// The cited span exists and is unchanged. The claim is not checked.
     Cited,
@@ -73,6 +75,8 @@ pub struct Resolved {
 #[derive(Debug, Default)]
 pub struct SourceIndex {
     pointers: HashMap<String, SourcePointer>,
+    /// Each captured observation's blob, by `obs_` id (DMD-101).
+    observations: HashMap<String, String>,
     project_root: PathBuf,
     blobs_dir: PathBuf,
 }
@@ -91,8 +95,13 @@ impl SourceIndex {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+        let observations = crate::captures::read_observations(root)?
+            .into_iter()
+            .map(|o| (o.id, o.sha256))
+            .collect();
         Ok(Self {
             pointers,
+            observations,
             project_root: root.project_root().to_path_buf(),
             blobs_dir: blobs_dir(root),
         })
@@ -106,9 +115,40 @@ impl SourceIndex {
     /// The tier of each id, in order. Opens the project's git repository at
     /// most once, and only when some id has a code pointer.
     pub fn resolve<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Vec<Resolved> {
+        self.resolve_hits(ids.into_iter().map(|id| (id, None)))
+    }
+
+    /// [`Self::resolve`] for hits that may be observation chunks (DMD-101):
+    /// each id comes with the lines its chunk spans. An observation hit is
+    /// VERBATIM when its blob is present, hashes to its name and has those
+    /// lines, and REPORTED otherwise; its pointer is the blob and the lines.
+    pub fn resolve_hits<'a>(
+        &self,
+        hits: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Vec<Resolved> {
         let mut resolver = Resolver::new(&self.project_root, &self.blobs_dir);
-        ids.into_iter()
-            .map(|id| {
+        hits.into_iter()
+            .map(|(id, lines)| {
+                if id.starts_with("obs_") {
+                    let Some(sha) = self.observations.get(id) else {
+                        return Resolved {
+                            tier: Tier::Reported,
+                            pointer: None,
+                        };
+                    };
+                    let pointer = SourcePointer::Blob {
+                        sha256: sha.clone(),
+                        lines: lines.map(str::to_string),
+                    };
+                    return Resolved {
+                        tier: if resolver.resolves(&pointer) {
+                            Tier::Verbatim
+                        } else {
+                            Tier::Reported
+                        },
+                        pointer: Some(pointer),
+                    };
+                }
                 if id.starts_with("lsn_") {
                     return Resolved {
                         tier: Tier::Inferred,
@@ -311,7 +351,11 @@ fn stamp(path: &Path) -> Stamp {
 }
 
 fn stamps(root: &AgentRoot) -> Vec<(PathBuf, Stamp)> {
-    let mut out = vec![(root.episodic_jsonl(), stamp(&root.episodic_jsonl()))];
+    let obs = crate::captures::observations_jsonl(root);
+    let mut out = vec![
+        (root.episodic_jsonl(), stamp(&root.episodic_jsonl())),
+        (obs.clone(), stamp(&obs)),
+    ];
     for path in archive_files(root).unwrap_or_default() {
         let s = stamp(&path);
         out.push((path, s));

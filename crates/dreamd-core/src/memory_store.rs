@@ -853,6 +853,51 @@ impl MemoryStore for DaemonStore {
     }
 }
 
+impl DaemonStore {
+    /// Send one capture to the daemon (`POST /api/v1/capture`, DMD-101),
+    /// which stores it with the same code an in-process capture runs.
+    pub async fn capture(
+        &self,
+        body: &crate::captures::CaptureBody,
+    ) -> Result<crate::captures::Observation, MemoryStoreError> {
+        let (status, resp) = self
+            .send_for_project(
+                || build_capture_request(body, &self.agent_root_header),
+                append_transport_error,
+            )
+            .await?;
+        if status.is_success() {
+            serde_json::from_slice(&resp).map_err(|e| {
+                MemoryStoreError::internal(format!("daemon capture response parse failed: {e}"))
+            })
+        } else {
+            Err(map_remote_status_error(status, &resp, &self.not_registered))
+        }
+    }
+}
+
+/// Build `POST /api/v1/capture` with `X-Agent-Root` and a JSON
+/// [`crate::captures::CaptureBody`]. A root ending in a space or tab is
+/// refused first, as for learn (DRM-161).
+pub(crate) fn build_capture_request(
+    body: &crate::captures::CaptureBody,
+    agent_root_header: &str,
+) -> Result<hyper::Request<Full<Bytes>>, MemoryStoreError> {
+    if let Some(msg) = crate::daemon_client::agent_root_header_refusal(agent_root_header) {
+        return Err(MemoryStoreError::invalid(msg));
+    }
+    let bytes = serde_json::to_vec(body)
+        .map_err(|e| MemoryStoreError::internal(format!("serialize capture failed: {e}")))?;
+    hyper::Request::builder()
+        .method(hyper::Method::POST)
+        .uri("/api/v1/capture")
+        .header(hyper::header::HOST, "localhost")
+        .header("x-agent-root", agent_root_header)
+        .header(hyper::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(bytes)))
+        .map_err(|e| MemoryStoreError::internal(format!("build capture request failed: {e}")))
+}
+
 /// Percent-encode a query-string value (RFC 3986 unreserved set passes
 /// through; everything else becomes `%XX`). Inlined rather than pulling a
 /// URL-encoding crate: the daemon proxy depends only on hyper, http-body-util

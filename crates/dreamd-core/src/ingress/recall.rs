@@ -29,7 +29,11 @@ impl RecallIngress {
         mut resp: RecallResponse,
         sources: &crate::sources::SourceIndex,
     ) -> RecallResponse {
-        let resolved = sources.resolve(resp.results.iter().map(|h| h.id.as_str()));
+        let resolved = sources.resolve_hits(
+            resp.results
+                .iter()
+                .map(|h| (h.id.as_str(), h.lines.as_deref())),
+        );
         for (hit, r) in resp.results.iter_mut().zip(resolved) {
             hit.tier = Some(r.tier);
             hit.x_source = r.pointer;
@@ -172,6 +176,7 @@ impl RecallIngress {
             tier: None,
             x_source: None,
             archived: r.archived,
+            lines: r.lines,
         }
     }
 }
@@ -186,6 +191,7 @@ mod tests {
     fn map_results_sets_source_and_metadata() {
         let resp = RecallIngress::map_results(vec![RecallResult {
             archived: false,
+            lines: None,
             score: 1.5,
             bm25: 0.8,
             salience: 1.2,
@@ -215,6 +221,7 @@ mod tests {
     fn to_json_puts_the_stored_id_first() {
         let json = RecallIngress::to_json(vec![RecallResult {
             archived: false,
+            lines: None,
             score: 1.5,
             bm25: 0.8,
             salience: 1.2,
@@ -295,6 +302,7 @@ mod tests {
     fn sample_result() -> RecallResult {
         RecallResult {
             archived: false,
+            lines: None,
             score: 1.5,
             bm25: 0.8,
             salience: 1.2,

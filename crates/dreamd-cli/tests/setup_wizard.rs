@@ -600,7 +600,7 @@ fn card_names_every_file_setup_wrote() {
     let stdout = stdout_of(&first);
     for row in [
         "  registered   ~/.agent/registry.toml\n",
-        "  gitignore    .gitignore  (+ /.agent/.dreamd/)\n",
+        "  gitignore    .gitignore  (+ /.agent/.dreamd/ /.agent/captures/)\n",
         "  wired        .mcp.json  (dreamd \u{2192} npx -y dreamd-mcp)\n",
         "  wired        .cursor/mcp.json  (dreamd \u{2192} npx -y dreamd-mcp)\n",
         "  habit        CLAUDE.md  (dreamd block)\n",
