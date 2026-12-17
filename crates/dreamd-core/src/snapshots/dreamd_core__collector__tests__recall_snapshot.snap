@@ -17,6 +17,7 @@ expression: results
         salience: <f64>,
         event_id: "",
         archived: false,
+        lines: None,
     },
     RecallResult {
         score: <f64>,
@@ -32,6 +33,7 @@ expression: results
         salience: <f64>,
         event_id: "",
         archived: false,
+        lines: None,
     },
     RecallResult {
         score: <f64>,
@@ -47,5 +49,6 @@ expression: results
         salience: <f64>,
         event_id: "",
         archived: false,
+        lines: None,
     },
 ]

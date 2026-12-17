@@ -70,6 +70,7 @@ pub use collector::{
 pub use migrate::{IdentityMigration, MigrateError, Migration, MigrationRegistry};
 pub use recurrence::{ClusterCounts, RecallReader};
 
+pub mod captures;
 pub mod server;
 pub mod snapshot;
 pub mod sources;

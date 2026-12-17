@@ -83,6 +83,21 @@ pub struct UndoCycleArgs {
     pub dry_run: bool,
 }
 
+/// Arguments for the `dreamd capture` subcommand (DMD-101).
+#[derive(Args, Debug)]
+pub struct CaptureArgs {
+    /// What the bytes are: tool_output, diff, transcript or span.
+    #[arg(long, default_value = "tool_output", value_parser = ["tool_output", "diff", "transcript", "span"])]
+    pub kind: String,
+    /// A short description, such as the command that ran. Redacted, and cut
+    /// to 256 bytes.
+    #[arg(long)]
+    pub label: Option<String>,
+    /// The harness that produced the bytes (caller-asserted).
+    #[arg(long, default_value = "cli")]
+    pub harness: String,
+}
+
 /// Arguments for the `dreamd forget` subcommand (BZR-151).
 #[derive(Args, Debug)]
 pub struct ForgetArgs {
@@ -302,6 +317,24 @@ pub enum Command {
     /// Stop a live `dreamd watch` first; the command refuses while the daemon
     /// is running.
     Forget(ForgetArgs),
+    /// Store stdin as a captured observation: tool output, a diff, a transcript span.
+    ///
+    /// The bytes are redacted first (always; the 14 learn patterns, whatever
+    /// `redaction` says in config.toml), then stored in
+    /// `.agent/captures/blobs/` under their SHA-256, and one record is
+    /// appended to `.agent/captures/OBSERVATIONS.jsonl`. The same bytes
+    /// twice share one blob. `.agent/captures/` stays on this machine: it is
+    /// gitignored and never committed.
+    ///
+    /// With a live `dreamd watch` the daemon stores it; otherwise this
+    /// process does. No writer lock is taken, so parallel captures all land.
+    /// Bytes that are not UTF-8, or more than 32 MiB, are refused and nothing
+    /// is written.
+    ///
+    /// `dreamd recall --exact` finds captured text, chunk by chunk, and each
+    /// hit names its lines and reads VERBATIM while the blob is intact.
+    /// `dreamd forget <obs id>` removes a capture.
+    Capture(CaptureArgs),
     /// Start or inspect a holdout pilot: lessons for new clusters are served or held back at random, 1:1.
     ///
     /// `start` writes `.agent/.dreamd/holdout/pilot.json` and prints the
@@ -1317,6 +1350,30 @@ fn run_undo_cycle(args: UndoCycleArgs) -> ExitCode {
         Err(commands::undo_cycle::UndoCliError::NotFound) => ExitCode::from(2),
         Err(e) => {
             eprintln!("dreamd: error — {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_capture(args: CaptureArgs) -> ExitCode {
+    let cwd = match current_dir_or_exit() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut out = crate::pipe::stdout();
+    let mut err = crate::pipe::stderr();
+    match commands::capture::run(
+        &cwd,
+        std::io::stdin().lock(),
+        &args.kind,
+        args.label,
+        &args.harness,
+        &mut out,
+        &mut err,
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            let _ = writeln!(err, "dreamd: error — {e}");
             ExitCode::from(1)
         }
     }
@@ -2574,6 +2631,7 @@ pub fn run() -> ExitCode {
         Command::Doctor(args) => run_doctor(args),
         Command::Dream(args) => run_dream(args),
         Command::Forget(args) => run_forget(args),
+        Command::Capture(args) => run_capture(args),
         Command::Holdout(args) => run_holdout(args),
         Command::Init(args) => run_init(args),
         Command::Mcp(args) => run_mcp(args),

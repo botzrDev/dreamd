@@ -5187,3 +5187,83 @@ async fn learn_refuses_a_malformed_pointer() {
     let log = std::fs::read_to_string(AgentRoot::new(root).episodic_jsonl()).unwrap_or_default();
     assert!(!log.contains("tau11"), "{log}");
 }
+
+/// DMD-101: `POST /api/v1/capture` stores the bytes; exact recall over HTTP
+/// returns the chunk that holds a detail, VERBATIM, with a blob pointer that
+/// names its lines; default recall returns no observation; a bad kind is a
+/// 400 and writes nothing.
+#[tokio::test]
+async fn capture_then_exact_recall_reads_verbatim() {
+    let (dir, _root_str, router) = real_router_with_dir();
+    let root = dir.path();
+    let (status, out) = learn_for(&router, root, "tau101 a note").await;
+    assert!(status.is_success(), "{out}");
+    recall_until_found(&router, root, "tau101").await;
+
+    let mut content = String::new();
+    for i in 1..=200 {
+        if i == 150 {
+            content.push_str("panic: tau101 detail deep in the output\n");
+        } else {
+            content.push_str(&format!(
+                "line {i} of a long tool output with padding words\n"
+            ));
+        }
+    }
+    let body = serde_json::json!({
+        "content": content, "kind": "tool_output",
+        "label": "cargo run", "source_harness": "claude-code",
+    });
+    let (status, out) = request_for(&router, "POST", "/api/v1/capture", root, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+    let obs: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let id = obs["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("obs_"), "{obs}");
+    assert_eq!(
+        obs["sha256"],
+        crate::sources::sha256_hex(content.as_bytes())
+    );
+
+    let bad = serde_json::json!({
+        "content": "x", "kind": "photo", "source_harness": "claude-code",
+    });
+    let (status, out) = request_for(&router, "POST", "/api/v1/capture", root, Some(bad)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let agent = AgentRoot::new(root);
+    assert_eq!(crate::captures::read_observations(&agent).unwrap().len(), 1);
+
+    let (status, out) =
+        request_for(&router, "GET", "/api/v1/recall?q=tau101&k=5", root, None).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert!(!out.contains("obs_"), "{out}");
+
+    let (status, out) = request_for(
+        &router,
+        "GET",
+        "/api/v1/recall?q=tau101&k=5&mode=exact",
+        root,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let hit = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["id"] == id.as_str())
+        .unwrap_or_else(|| panic!("{json}"))
+        .clone();
+    assert_eq!(hit["tier"], "VERBATIM", "{hit}");
+    assert_eq!(hit["x_source"]["kind"], "blob", "{hit}");
+    assert_eq!(hit["x_source"]["sha256"], obs["sha256"], "{hit}");
+    let lines = hit["x_source"]["lines"].as_str().unwrap();
+    let (s, e) = lines.split_once('-').unwrap();
+    let (s, e): (usize, usize) = (s.parse().unwrap(), e.parse().unwrap());
+    assert!(s <= 150 && 150 <= e, "{lines}");
+    assert!(
+        hit["content"].as_str().unwrap().contains("tau101 detail"),
+        "{hit}"
+    );
+    assert!(hit.get("archived").is_none(), "{hit}");
+}

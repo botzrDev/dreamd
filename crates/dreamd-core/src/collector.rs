@@ -66,6 +66,10 @@ pub struct RecallResult {
     /// the live index. Only exact recall reads the archive (DMD-10), so every
     /// other recall leaves this `false`.
     pub archived: bool,
+    /// For a hit on a captured observation (`obs_` id, DMD-101): the lines
+    /// of its blob that the matching chunk spans, `"<start>-<end>"`. Only
+    /// exact recall reads observations, so every other hit leaves it `None`.
+    pub lines: Option<String>,
 }
 
 /// Per-doc bookkeeping kept on the heap. Fast-field values are cached
@@ -193,8 +197,9 @@ impl RecallExclusion {
         self.ids.is_empty() && self.cluster_prefixes.is_empty()
     }
 
-    /// The reference rule the query clauses implement.
-    #[cfg(test)]
+    /// The reference rule the query clauses implement. Exact recall also
+    /// applies it to observation hits, whose index id carries the chunk's
+    /// lines and so never matches an id clause (DMD-101).
     fn excludes(&self, event_id: &str, skill_action: &str) -> bool {
         self.ids.iter().any(|id| id == event_id)
             || self
@@ -451,6 +456,7 @@ fn hydrate_addressed(
                 source_harness,
                 event_id,
                 archived: false,
+                lines: None,
             },
         ));
     }
@@ -583,14 +589,27 @@ pub struct ArchiveIndex {
     reader: Option<RecallReader>,
 }
 
+/// The separator between an observation id and its chunk's lines in the
+/// in-memory index's `event_id` (DMD-101). Never in an `evt_` or `obs_` id.
+const CHUNK_SEP: char = '#';
+
 impl ArchiveIndex {
     /// Index `rows` in memory.
     pub fn build<'a>(
         fields: &SchemaFields,
         rows: impl IntoIterator<Item = &'a dreamd_protocol::AgentLearning>,
     ) -> tantivy::Result<Self> {
+        Self::build_with(fields, rows, Vec::new())
+    }
+
+    /// [`Self::build`] plus ready-made documents (observation chunks).
+    fn build_with<'a>(
+        fields: &SchemaFields,
+        rows: impl IntoIterator<Item = &'a dreamd_protocol::AgentLearning>,
+        extra: Vec<TantivyDocument>,
+    ) -> tantivy::Result<Self> {
         let mut rows = rows.into_iter().peekable();
-        if rows.peek().is_none() {
+        if rows.peek().is_none() && extra.is_empty() {
             return Ok(Self { reader: None });
         }
         let (schema, _) = crate::index::build_schema();
@@ -603,6 +622,9 @@ impl ArchiveIndex {
                 writer.add_document(crate::index::episodic_document(fields, row))?;
             }
         }
+        for doc in extra {
+            writer.add_document(doc)?;
+        }
         writer.commit()?;
         let reader = RecallReader::open(&index, tantivy::ReloadPolicy::Manual)?;
         Ok(Self {
@@ -613,6 +635,12 @@ impl ArchiveIndex {
     /// Read the decay archive of `root` and index it. A missing archive
     /// directory is an empty archive. Lines that do not parse are skipped, as
     /// the live log's reader skips them.
+    ///
+    /// Captured observations (DMD-101) are indexed beside it: each one's
+    /// blob in line-aligned chunks ([`crate::captures::chunks`]), so a detail
+    /// deep in a long output is found and its hit names the chunk's lines.
+    /// An observation whose blob is missing, changed or not UTF-8 is indexed
+    /// by its label alone, so it can still be found and reads REPORTED.
     pub fn load(root: &crate::layout::AgentRoot, fields: &SchemaFields) -> std::io::Result<Self> {
         let mut rows = Vec::new();
         match std::fs::read_dir(root.snapshots_dir()) {
@@ -634,7 +662,69 @@ impl ArchiveIndex {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        Self::build(fields, rows.iter()).map_err(std::io::Error::other)
+        let mut extra = Vec::new();
+        for obs in crate::captures::read_observations(root)? {
+            let text =
+                crate::captures::verified_blob(root, &obs).and_then(|b| String::from_utf8(b).ok());
+            match text {
+                Some(text) => {
+                    for chunk in crate::captures::chunks(&text) {
+                        let id = format!("{}{CHUNK_SEP}{}", obs.id, chunk.lines);
+                        extra.push(crate::index::observation_document(
+                            fields, &obs, &id, chunk.text,
+                        ));
+                    }
+                }
+                None => {
+                    let label = obs.label.clone().unwrap_or_default();
+                    extra.push(crate::index::observation_document(
+                        fields, &obs, &obs.id, &label,
+                    ));
+                }
+            }
+        }
+        Self::build_with(fields, rows.iter(), extra).map_err(std::io::Error::other)
+    }
+
+    /// [`Self::load`], from memory while no file it read changed: the
+    /// observation store and every decay archive file are compared by size
+    /// and modification time. A blob deleted by hand is not noticed until
+    /// one of them changes; its hits then still read REPORTED, because the
+    /// tier checks the blob at recall.
+    pub fn cached(
+        root: &crate::layout::AgentRoot,
+        fields: &SchemaFields,
+    ) -> std::io::Result<Arc<Self>> {
+        type Stamp = Option<(u64, Option<std::time::SystemTime>)>;
+        type Cache = std::sync::Mutex<
+            std::collections::HashMap<std::path::PathBuf, (Vec<Stamp>, Arc<ArchiveIndex>)>,
+        >;
+        static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+        let stamp = |p: &std::path::Path| -> Stamp {
+            std::fs::metadata(p)
+                .ok()
+                .map(|m| (m.len(), m.modified().ok()))
+        };
+        let mut files = vec![crate::captures::observations_jsonl(root)];
+        if let Ok(entries) = std::fs::read_dir(root.snapshots_dir()) {
+            let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            paths.sort();
+            files.extend(paths);
+        }
+        let stamps: Vec<Stamp> = files.iter().map(|p| stamp(p)).collect();
+        let key = root.agent_dir();
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some((seen, index)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            if *seen == stamps {
+                return Ok(Arc::clone(index));
+            }
+        }
+        let index = Arc::new(Self::load(root, fields)?);
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (stamps, Arc::clone(&index)));
+        Ok(index)
     }
 }
 
@@ -727,11 +817,22 @@ pub fn recall_exact(
         let collector = SalienceCollector::exact(limit, Arc::clone(arch_recurrence));
         let top = arch.search_with_statistics_provider(&*query, &collector, &stats)?;
         for (address, mut hit) in hydrate_addressed(arch, fields, top, limit)? {
-            if in_live(&hit.event_id)? {
-                continue;
-            }
-            hit.archived = true;
             hit.recurrence = 0;
+            if hit.event_id.starts_with("obs_") {
+                // A captured observation (DMD-101): not an archived event.
+                if let Some((id, lines)) = hit.event_id.split_once(CHUNK_SEP) {
+                    hit.lines = Some(lines.to_string());
+                    hit.event_id = id.to_string();
+                }
+                if exclusion.excludes(&hit.event_id, &hit.skill_action) {
+                    continue;
+                }
+            } else {
+                if in_live(&hit.event_id)? {
+                    continue;
+                }
+                hit.archived = true;
+            }
             let address = DocAddress::new(address.segment_ord + offset, address.doc_id);
             hits.push((address, hit));
         }
@@ -764,7 +865,7 @@ pub fn recall_in_mode(
     match mode {
         RecallMode::Default => recall_excluding(reader, fields, query_text, k, exclusion, now_sec),
         RecallMode::Exact => {
-            let archive = ArchiveIndex::load(root, fields).map_err(|e| {
+            let archive = ArchiveIndex::cached(root, fields).map_err(|e| {
                 TantivyError::InternalError(format!("decay archive could not be read: {e}"))
             })?;
             recall_exact(reader, &archive, fields, query_text, k, exclusion)
@@ -1574,6 +1675,7 @@ mod tests {
             DocAddress::new(0, doc),
             RecallResult {
                 archived: false,
+                lines: None,
                 score: bm25 * salience,
                 bm25,
                 salience,

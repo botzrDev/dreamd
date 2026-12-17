@@ -177,6 +177,10 @@ pub struct RecallResultJson {
     /// DMD-10). Absent otherwise, so default recall is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// The chunk's lines for an observation hit (DMD-101). Not serialized:
+    /// the hit's `x_source` names them.
+    #[serde(skip)]
+    pub lines: Option<String>,
 }
 
 /// Fastfield and recurrence-table metadata echoed beside each recall hit.

@@ -163,6 +163,9 @@ pub fn run(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<(), ForgetCliError> {
+    if id.starts_with("obs_") {
+        return run_observation(cwd, id, dry_run, proof, out, err);
+    }
     let Ok(event_id) = EventId::parse(id) else {
         writeln!(err, "dreamd: error — {id:?} is not an event id")?;
         return Err(ForgetCliError::BadId(id.to_string()));
@@ -691,6 +694,61 @@ fn refresh_index(
         phases.map_err(index_err)?;
         drained.map_err(index_err)
     })
+}
+
+/// `dreamd forget obs_<ULID>` (DMD-101): remove a captured observation's
+/// record, and its blob unless another record names the same bytes.
+///
+/// stdout: `removed=<bool> blob=<deleted|kept_shared|missing>` (dry run:
+/// `would_remove=` and the blob's fate), then `not_checked:`, the places
+/// outside the store this command never reads. The store has its own lock,
+/// so a live daemon need not stop. Observations are never in the project
+/// index, the ledger or git (`.agent/captures/` is gitignored), so there is
+/// nothing to prune there; exact recall builds its observation index from
+/// the store and sees the removal on the next query. `--proof` is refused:
+/// the receipt format covers events only.
+fn run_observation(
+    cwd: &Path,
+    id: &str,
+    dry_run: bool,
+    proof: Option<&Path>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<(), ForgetCliError> {
+    let ulid = &id["obs_".len()..];
+    let crockford = |c: char| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c);
+    if ulid.len() != 26 || !ulid.chars().all(crockford) || !ulid.starts_with(|c| c <= '7') {
+        writeln!(err, "dreamd: error — {id:?} is not an observation id")?;
+        return Err(ForgetCliError::BadId(id.to_string()));
+    }
+    if proof.is_some() {
+        writeln!(
+            err,
+            "dreamd: error — --proof writes a receipt for an event; it does not cover a captured observation yet"
+        )?;
+        return Err(ForgetCliError::BadId(id.to_string()));
+    }
+    let root = match AgentRoot::discover(cwd) {
+        Ok(r) => r,
+        Err(LayoutError::NotFound) => {
+            writeln!(
+                err,
+                "dreamd: error — no .agent/ directory found. Run `dreamd init` first."
+            )?;
+            return Err(ForgetCliError::NotFound);
+        }
+    };
+    let result = dreamd_core::captures::forget(&root, id, dry_run)?;
+    let verb = if dry_run { "would_remove" } else { "removed" };
+    match result.blob {
+        Some(fate) => writeln!(out, "{verb}={} blob={}", result.removed, fate.as_str())?,
+        None => writeln!(out, "{verb}={}", result.removed)?,
+    }
+    writeln!(
+        out,
+        "not_checked: other_clones backups exported_bundles mcp_client_transcripts"
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

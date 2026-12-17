@@ -161,7 +161,11 @@ pub fn resolve_tiers(
 ) -> std::io::Result<Vec<Option<Resolved>>> {
     Ok(match dreamd_core::sources::cached(root) {
         Ok(index) => index
-            .resolve(results.iter().map(|r| r.event_id.as_str()))
+            .resolve_hits(
+                results
+                    .iter()
+                    .map(|r| (r.event_id.as_str(), r.lines.as_deref())),
+            )
             .into_iter()
             .map(Some)
             .collect(),
@@ -374,6 +378,15 @@ pub fn run(
     };
 
     let index_dir = root.dreamd_dir().join(INDEX_DIR_NAME);
+    // DMD-101: a store that has only captures, and no index yet, still
+    // answers an exact recall: the live side is an empty index in memory.
+    if !index_dir.exists() && mode == dreamd_core::RecallMode::Exact {
+        let (schema, _) = dreamd_core::index::build_schema();
+        let index = Index::create_in_ram(schema);
+        return finish(
+            &root, &index, query, k, explain, exclusion, min_trust, mode, now_sec, out, err,
+        );
+    }
     if !index_dir.exists() {
         let hint = format!(
             "index not found at {} — append some learnings (or run the daemon once) so \
@@ -399,8 +412,30 @@ pub fn run(
             return Err(RecallError::IndexUnavailable(hint));
         }
     };
+    finish(
+        &root, &index, query, k, explain, exclusion, min_trust, mode, now_sec, out, err,
+    )
+}
+
+/// Search `index` and print the report: the part of [`run`] after the index
+/// is open.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    root: &AgentRoot,
+    index: &Index,
+    query: &str,
+    k: usize,
+    explain: bool,
+    exclusion: &RecallExclusion,
+    min_trust: Option<dreamd_core::labels::Label>,
+    mode: dreamd_core::RecallMode,
+    now_sec: i64,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), RecallError> {
+    let root = root.clone();
     let reader =
-        RecallReader::open(&index, ReloadPolicy::OnCommitWithDelay).map_err(RecallError::Search)?;
+        RecallReader::open(index, ReloadPolicy::OnCommitWithDelay).map_err(RecallError::Search)?;
 
     let (_schema, fields) = dreamd_core::index::build_schema();
     let search_k = dreamd_core::trust::filter::search_k(k, min_trust);
@@ -481,6 +516,7 @@ mod tests {
         let sal = salience(NOW_SEC, ts, pain, importance, recurrence);
         RecallResult {
             archived: false,
+            lines: None,
             score: bm25 * sal,
             content: content.to_string(),
             timestamp_sec: ts as u64,

@@ -1101,7 +1101,8 @@ fn write_undo_line(out: &mut dyn Write, line: &str) -> std::io::Result<()> {
 /// registered. It names deleting `.agent/` only when this run created it.
 fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<()> {
     let scaffolded = card.init == InitOutcome::Scaffolded;
-    let gitignore_entry = GITIGNORE_SNIPPET.trim_end();
+    let gitignore_lines: Vec<&str> = GITIGNORE_SNIPPET.lines().collect();
+    let gitignore_entry = gitignore_lines.join(" ");
 
     // Blank line first: the card must not run into init's scaffold output.
     writeln!(out)?;
@@ -1245,7 +1246,10 @@ fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<(
     if scaffolded {
         write_undo_line(
             out,
-            &format!("Remove the {gitignore_entry} line from .gitignore."),
+            &format!(
+                "Remove the {} lines from .gitignore.",
+                gitignore_lines.join(" and ")
+            ),
         )?;
     }
     write_undo_line(out, &undo_registry_line(card.launcher, card.started_daemon))?;
@@ -2251,7 +2255,7 @@ mod tests {
                 "\n",
                 "  scaffolded   .agent/\n",
                 "  registered   ~/.agent/registry.toml\n",
-                "  gitignore    .gitignore  (+ /.agent/.dreamd/)\n",
+                "  gitignore    .gitignore  (+ /.agent/.dreamd/ /.agent/captures/)\n",
                 "  wired        .mcp.json  (dreamd \u{2192} npx -y dreamd-mcp)\n",
                 "  habit        CLAUDE.md  (dreamd block)\n",
                 "  daemon       not running \u{2014} start it with: dreamd watch\n",
@@ -2263,7 +2267,7 @@ mod tests {
                 "  Undo:\n",
                 "        Remove the \"dreamd\" block from .mcp.json.\n",
                 "        Remove the dreamd block (<!-- dreamd:start --> to <!-- dreamd:end -->) from CLAUDE.md.\n",
-                "        Remove the /.agent/.dreamd/ line from .gitignore.\n",
+                "        Remove the /.agent/.dreamd/ and /.agent/captures/ lines from .gitignore.\n",
                 "        Run `dreamd init --uninstall-project` to remove the registry entry.\n",
                 "        Delete .agent/ last: it holds this project's memory.\n",
                 "        Re-run with --no-write-mcp to skip the MCP config writes.\n",
@@ -2297,7 +2301,7 @@ mod tests {
                 "\n",
                 "  scaffolded   .agent/\n",
                 "  registered   ~/.agent/registry.toml\n",
-                "  gitignore    .gitignore  (+ /.agent/.dreamd/)\n",
+                "  gitignore    .gitignore  (+ /.agent/.dreamd/ /.agent/captures/)\n",
                 "  habit        CLAUDE.md  (dreamd block)\n",
                 "  daemon       not running \u{2014} start it with: dreamd watch\n",
                 "\n",
@@ -2309,7 +2313,7 @@ mod tests {
                 "\n",
                 "  Undo:\n",
                 "        Remove the dreamd block (<!-- dreamd:start --> to <!-- dreamd:end -->) from CLAUDE.md.\n",
-                "        Remove the /.agent/.dreamd/ line from .gitignore.\n",
+                "        Remove the /.agent/.dreamd/ and /.agent/captures/ lines from .gitignore.\n",
                 "        Run `dreamd init --uninstall-project` to remove the registry entry.\n",
                 "        Delete .agent/ last: it holds this project's memory.\n",
                 "\n",
@@ -2339,7 +2343,7 @@ mod tests {
                 "\n",
                 "  scaffolded   .agent/\n",
                 "  registered   ~/.agent/registry.toml\n",
-                "  gitignore    .gitignore  (+ /.agent/.dreamd/)\n",
+                "  gitignore    .gitignore  (+ /.agent/.dreamd/ /.agent/captures/)\n",
                 "  wired        .mcp.json  (dreamd \u{2192} npx -y dreamd-mcp)\n",
                 "  wired        .cursor/mcp.json  (dreamd \u{2192} npx -y dreamd-mcp)\n",
                 "  habit        CLAUDE.md  (dreamd block)\n",
@@ -2354,7 +2358,7 @@ mod tests {
                 "        Remove the \"dreamd\" block from .mcp.json and .cursor/mcp.json.\n",
                 "        Remove the dreamd block (<!-- dreamd:start --> to <!-- dreamd:end -->) from CLAUDE.md.\n",
                 "        Delete .cursor/rules/dreamd-recall.mdc.\n",
-                "        Remove the /.agent/.dreamd/ line from .gitignore.\n",
+                "        Remove the /.agent/.dreamd/ and /.agent/captures/ lines from .gitignore.\n",
                 "        Run `npx -y dreamd-mcp init --uninstall-project` to remove the registry entry.\n",
                 "        Delete .agent/ last: it holds this project's memory.\n",
                 "        Re-run with --no-write-mcp to skip the MCP config writes.\n",
@@ -2972,7 +2976,7 @@ mod tests {
             let mut want = vec!["        Remove the \"dreamd\" block from .mcp.json."];
             want.extend_from_slice(habit_undo);
             want.extend([
-                "        Remove the /.agent/.dreamd/ line from .gitignore.",
+                "        Remove the /.agent/.dreamd/ and /.agent/captures/ lines from .gitignore.",
                 "        Run `dreamd init --uninstall-project` to remove the registry entry.",
                 "        Delete .agent/ last: it holds this project's memory.",
                 "        Re-run with --no-write-mcp to skip the MCP config writes.",

@@ -196,6 +196,34 @@ pub fn episodic_document(
     )
 }
 
+/// The in-memory document for one chunk of a captured observation (DMD-101).
+///
+/// `event_id` is the observation id, or the id and the chunk's lines joined
+/// by `#`, which exact recall splits apart again. Never written to the
+/// project index: only [`crate::collector::ArchiveIndex`] holds these.
+/// `pain` and `importance` are 0, which exact recall does not read.
+pub fn observation_document(
+    fields: &SchemaFields,
+    obs: &crate::captures::Observation,
+    event_id: &str,
+    text: &str,
+) -> tantivy::TantivyDocument {
+    let ts = obs.timestamp.timestamp().max(0) as u64;
+    doc!(
+        fields.content => text.to_string(),
+        fields.timestamp_sec => ts,
+        fields.pain => 0.0f64,
+        fields.importance => 0.0f64,
+        fields.recurrence => 0u64,
+        fields.layer => Layer::Episodic.as_str().to_string(),
+        fields.last_updated_sec => ts,
+        fields.cited_event_count => 0u64,
+        fields.event_id => event_id.to_string(),
+        fields.skill_action => format!("capture::{}", obs.kind),
+        fields.source_harness => obs.source_harness.clone(),
+    )
+}
+
 /// On-disk manifest for a per-project Tantivy index.
 ///
 /// This module defines the type and constants only. `TantivyIndexHandle::open`

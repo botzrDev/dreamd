@@ -225,7 +225,10 @@ pub fn run(
     // window.  Safe to retry on rerun.
     append_gitignore(&project_root.join(".gitignore"))?;
     if !quiet {
-        writeln!(out, "appended .gitignore (1 entry: .agent/.dreamd/)")?;
+        writeln!(
+            out,
+            "appended .gitignore (2 entries: .agent/.dreamd/, .agent/captures/)"
+        )?;
         // Tilde form is intentional (human-readable; resolved path may differ).
         writeln!(out, "registered .agent/ in ~/.agent/registry.toml")?;
         writeln!(out)?;

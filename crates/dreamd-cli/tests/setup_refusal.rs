@@ -237,7 +237,7 @@ fn force_after_a_refusal_lists_every_undo_step() {
         .map(str::trim)
         .collect();
     for step in [
-        "Remove the /.agent/.dreamd/ line from .gitignore.",
+        "Remove the /.agent/.dreamd/ and /.agent/captures/ lines from .gitignore.",
         "Delete .agent/ last: it holds this project's memory.",
     ] {
         assert!(undo.contains(&step), "Undo: must list {step:?}: {undo:#?}");
