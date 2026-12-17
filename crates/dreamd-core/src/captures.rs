@@ -164,6 +164,18 @@ pub fn blob_path(root: &AgentRoot, sha256: &str) -> PathBuf {
         .join(&sha256[2..])
 }
 
+/// Create `.agent/captures/` with its self-ignoring `.gitignore`, and
+/// return it.
+pub fn ensure_captures_dir(root: &AgentRoot) -> std::io::Result<PathBuf> {
+    let dir = captures_dir(root);
+    std::fs::create_dir_all(&dir)?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, SELF_IGNORE)?;
+    }
+    Ok(dir)
+}
+
 fn lock_path(root: &AgentRoot) -> PathBuf {
     captures_dir(root).join(".lock")
 }
@@ -226,12 +238,7 @@ pub fn capture(
     let mut line = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
     line.push(b'\n');
 
-    let dir = captures_dir(root);
-    std::fs::create_dir_all(&dir)?;
-    let ignore = dir.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(&ignore, SELF_IGNORE)?;
-    }
+    ensure_captures_dir(root)?;
     let _guard = crate::io::lock_exclusive(&lock_path(root))?;
     write_blob(&blob_path(root, &record.sha256), &bytes)?;
     let mut f = std::fs::OpenOptions::new()

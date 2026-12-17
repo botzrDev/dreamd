@@ -52,7 +52,9 @@ one writer that does not take the writer lock: it takes `captures/.lock`, which 
 `obs_` id also takes, and nothing else reads or writes that store. Exact recall indexes blobs
 in memory in 4 KiB chunks (`ArchiveIndex`); an observation hit is VERBATIM while its blob is
 intact, REPORTED otherwise. Default recall, the dream cycle, decay and the project index never
-see observations.
+see observations. `dreamd setup` puts a Claude Code PostToolUse hook in the project's
+`.claude/settings.local.json` (DMD-105, `setup_hook.rs`) that runs `dreamd capture --hook
+claude-code`; that mode always exits 0 and logs to `captures/hook.log`.
 `review.rs`'s `Held` is not `dream_cycle::LessonHold` (DRM-115, "lesson kept" for a hand-edited
 `LESSONS.md`); keep the two apart.
 Do not document taint, one gate or "the Memory" as if they shipped. Do not claim

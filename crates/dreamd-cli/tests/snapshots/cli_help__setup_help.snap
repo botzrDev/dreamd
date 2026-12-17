@@ -28,6 +28,9 @@ Options:
       --no-write-mcp
           Do not write any harness MCP config
 
+      --no-capture-hook
+          Do not install the Claude Code capture hook. By default, with a Claude Code harness, setup adds a PostToolUse hook to this project's .claude/settings.local.json that stores Bash output and Edit, MultiEdit and Write diffs with `dreamd capture` (local, redacted, in .agent/captures/)
+
       --force
           Replace an existing `mcpServers.dreamd` entry that does not run `npx -y dreamd-mcp`. Other MCP servers are preserved. Does not override a config file that is not valid JSON
 

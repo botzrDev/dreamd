@@ -26,6 +26,7 @@ use const_format::concatcp;
 use dreamd_core::{AgentRoot, DaemonHome, GITIGNORE_SNIPPET};
 
 use super::init::{self, find_project_root, InitError, InitOutcome};
+use super::setup_hook;
 use super::setup_mcp::{self, Action, McpError, TargetPlan};
 
 /// Floating-pin MCP server block printed as copy-paste guidance. `npx -y`
@@ -278,6 +279,9 @@ pub struct SetupRequest<'a> {
     /// How dreamd was launched, which decides the command every hint names.
     /// `cli.rs` reads it from `DREAMD_LAUNCHER`.
     pub launcher: Launcher,
+    /// `false` with `--no-capture-hook`: do not install the Claude Code
+    /// capture hook (DMD-105). Only Claude Code harnesses get one.
+    pub capture_hook: bool,
 }
 
 /// `dreamd setup` entry point. Order: resolve project root → prompt (TTY, no
@@ -383,6 +387,7 @@ pub fn run(
         }
         plan_mcp(req, &project_root, out, err)?;
         write_habit_plan(req, &project_root, out)?;
+        write_hook_plan(req, &project_root, out, err)?;
         writeln!(out, "dry-run: no changes made")?;
         // A dry run is a plan, not a completed setup — the success card would
         // be a lie here, so the plan keeps the next-steps list.
@@ -397,6 +402,7 @@ pub fn run(
         let init_outcome = init::run(req.cwd, &DaemonHome::new(req.daemon_home), false, out, err)?;
         let wired = apply_mcp(&wiring, out, err)?;
         let habits = install_habit(&project_root, req.harness, req.scope, req.user_home)?;
+        let hook = install_hook(req, &project_root, err)?;
         // After the config is on disk, and before `watch` takes the log: a
         // sentence typed here is appended through the coordinator, then the
         // card tells them the words to ask next. `--yes` never reads stdin.
@@ -444,6 +450,7 @@ pub fn run(
             init: init_outcome,
             wired: &wired,
             habits: &habits,
+            hook,
             harness: req.harness,
             scope: req.scope,
             project_root: &project_root,
@@ -1034,6 +1041,8 @@ struct Card<'a> {
     init: InitOutcome,
     wired: &'a [&'static str],
     habits: &'a [Habit],
+    /// The Claude Code capture hook, when this run has one (DMD-105).
+    hook: Option<HookRow>,
     harness: Harness,
     /// Where the MCP config and the Claude Code block went (DMD-73).
     scope: Scope,
@@ -1140,6 +1149,9 @@ fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<(
     for habit in card.habits {
         write_card_row(out, "habit", habit_row(*habit))?;
     }
+    if let Some(hook) = card.hook {
+        write_card_row(out, "hook", &hook_row(hook))?;
+    }
     let daemon = if card.daemon_live {
         "running".to_string()
     } else {
@@ -1242,6 +1254,11 @@ fn write_success_card(card: &Card<'_>, out: &mut dyn Write) -> std::io::Result<(
     }
     for line in card.habits.iter().filter_map(|habit| habit_undo(*habit)) {
         write_undo_line(out, &line)?;
+    }
+    if let Some(hook) = card.hook {
+        for line in hook_undo(hook) {
+            write_undo_line(out, &line)?;
+        }
     }
     if scaffolded {
         write_undo_line(
@@ -1693,6 +1710,110 @@ fn write_habit_plan(
         writeln!(out, "dry-run: would write {CURSOR_RULE}")?;
     }
     Ok(())
+}
+
+/// The capture hook on the success card (DMD-105).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HookRow {
+    /// The settings file already held exactly this hook.
+    already: bool,
+    /// This run added [`setup_hook::GITIGNORE_LINE`] to `.gitignore`.
+    gitignore_added: bool,
+}
+
+/// Whether this run installs the capture hook: a Claude Code harness, and no
+/// `--no-capture-hook`. The hook is per project at either scope, because
+/// captures go to this project's `.agent/captures/`.
+fn wants_hook(req: &SetupRequest<'_>) -> bool {
+    req.capture_hook && habit_targets(req.harness).0
+}
+
+fn hook_row(hook: HookRow) -> String {
+    let what = "(Bash, Edit, MultiEdit, Write \u{2192} dreamd capture)";
+    if hook.already {
+        format!("{}  {what}  (already there)", setup_hook::SETTINGS_LOCAL)
+    } else {
+        format!("{}  {what}", setup_hook::SETTINGS_LOCAL)
+    }
+}
+
+fn hook_undo(hook: HookRow) -> Vec<String> {
+    let mut lines = Vec::with_capacity(2);
+    if !hook.already {
+        lines.push(format!(
+            "Remove the PostToolUse hook that runs `{}` from {}.",
+            setup_hook::HOOK_MARK,
+            setup_hook::SETTINGS_LOCAL
+        ));
+    }
+    if hook.gitignore_added {
+        lines.push(format!(
+            "Remove the {} line from .gitignore.",
+            setup_hook::GITIGNORE_LINE
+        ));
+    }
+    lines
+}
+
+/// The skip line when the settings file cannot take the hook. Setup goes on:
+/// the hook is an extra, and the user's file is left as it was.
+fn hook_skipped_line(reason: &str) -> String {
+    format!(
+        "capture hook: skipped \u{2014} {reason}. Fix the file and re-run setup, or pass --no-capture-hook."
+    )
+}
+
+fn write_hook_plan(
+    req: &SetupRequest<'_>,
+    project_root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> std::io::Result<()> {
+    if !wants_hook(req) {
+        return Ok(());
+    }
+    match setup_hook::plan_at(project_root, req.launcher) {
+        Ok(plan) => {
+            let line = match plan.action {
+                setup_hook::HookAction::Add => "would add the dreamd capture hook (PostToolUse) to",
+                setup_hook::HookAction::Update => "would update the dreamd capture hook command in",
+                setup_hook::HookAction::Unchanged => "the capture hook is already in",
+            };
+            writeln!(out, "dry-run: {line} {}", setup_hook::SETTINGS_LOCAL)?;
+            if plan.adds_gitignore_line() {
+                writeln!(
+                    out,
+                    "dry-run: would add {} to .gitignore",
+                    setup_hook::GITIGNORE_LINE
+                )?;
+            }
+        }
+        Err(reason) => writeln!(err, "{}", hook_skipped_line(&reason))?,
+    }
+    Ok(())
+}
+
+/// Merge the capture hook into `.claude/settings.local.json` (DMD-105).
+fn install_hook(
+    req: &SetupRequest<'_>,
+    project_root: &Path,
+    err: &mut dyn Write,
+) -> std::io::Result<Option<HookRow>> {
+    if !wants_hook(req) {
+        return Ok(None);
+    }
+    let plan = match setup_hook::plan_at(project_root, req.launcher) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            writeln!(err, "{}", hook_skipped_line(&reason))?;
+            return Ok(None);
+        }
+    };
+    plan.apply()?;
+    Ok(Some(HookRow {
+        already: plan.action == setup_hook::HookAction::Unchanged,
+        gitignore_added: plan.adds_gitignore_line(),
+    }))
 }
 
 /// Write the habit files for `harness`. Claude Code gets the marked block in
@@ -2194,6 +2315,7 @@ mod tests {
             init,
             wired,
             habits,
+            hook: None,
             harness,
             scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),
@@ -2491,6 +2613,7 @@ mod tests {
             yes: true,
             interactive: Interactive::default(),
             launcher,
+            capture_hook: true,
         };
         let mut out = Vec::new();
         write_next_steps(&req, dir, &mut out).expect("next steps on an in-memory io");
@@ -2658,6 +2781,7 @@ mod tests {
             init: InitOutcome::Scaffolded,
             wired: &[".mcp.json"],
             habits: &[HABIT_CLAUDE],
+            hook: None,
             harness: Harness::Claude,
             scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),
@@ -2694,6 +2818,7 @@ mod tests {
                 init: InitOutcome::Scaffolded,
                 wired: &[".mcp.json"],
                 habits: &[HABIT_CLAUDE],
+                hook: None,
                 harness: Harness::Claude,
                 scope: Scope::Project,
                 project_root: Path::new(CARD_ROOT),
@@ -2771,6 +2896,7 @@ mod tests {
             init: InitOutcome::Scaffolded,
             wired: &[".mcp.json"],
             habits: &[HABIT_CLAUDE],
+            hook: None,
             harness: Harness::Claude,
             scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),
@@ -3014,6 +3140,7 @@ mod tests {
             yes: true,
             interactive: Interactive::default(),
             launcher: Launcher::Binary,
+            capture_hook: true,
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -3141,6 +3268,7 @@ mod tests {
             init: InitOutcome::Scaffolded,
             wired: &[],
             habits: &[],
+            hook: None,
             harness: Harness::None,
             scope: Scope::Project,
             project_root: Path::new(CARD_ROOT),

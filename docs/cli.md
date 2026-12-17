@@ -77,12 +77,26 @@ Cursor may start a server from `~/.cursor/mcp.json` outside the project. When th
 
 Like `init`, it refuses with exit 2 when the project root's `.agent/` would be the daemon home `~/.agent/`, before any prompt, plan line or write, `--dry-run` included. Run it in a project folder below your home directory.
 
+With a Claude Code harness (`claude` or `both`), setup also installs a capture hook (DMD-105), at either scope: one PostToolUse entry in the project's `.claude/settings.local.json`, matcher `Bash|Edit|MultiEdit|Write`, command `dreamd capture --hook claude-code` (`npx -y dreamd-mcp capture --hook claude-code` when setup ran through npx), with `"async": true` so it never slows the agent. Every other key and hook in the file is kept; the file is rewritten as two-space JSON. A rerun leaves it byte for byte, and `--dry-run` only names it. The local file, not `.claude/settings.json`, because a committed hook would run for teammates without dreamd; setup adds `/.claude/settings.local.json` to `.gitignore` when no line ignores it. A settings file that is not valid JSON is left alone, with a `capture hook: skipped` line on stderr, and setup finishes. The card lists the hook and its Undo line. `--no-capture-hook` skips it.
+
+What the hook stores, in `.agent/captures/` (local, gitignored, redacted with the 14 learn patterns; see `dreamd capture`):
+
+| Tool | Kind | What is stored | Label |
+|---|---|---|---|
+| Bash | `tool_output` | `tool_response`'s `stdout`, then `stderr` under a `[stderr]` line | `$ ` and the command's first line |
+| Edit | `diff` | `---`/`+++` header, then `old_string` as `-` lines and `new_string` as `+` lines | `Edit` and the path, relative to the session's `cwd` |
+| MultiEdit | `diff` | one `@@ edit N @@` hunk per edit | `MultiEdit` and the path |
+| Write | `diff` | `content` as `+` lines (the old file is not in the hook input) | `Write` and the path |
+
+Other tools are not captured, and an empty output stores nothing. A capture is at most 32 MiB: longer content is cut at the last line that fits, and the label ends `(truncated)`. The hook prints nothing and always exits 0, because Claude Code shows any other exit to the user; a problem (input that is not JSON, a failed write) is appended to `.agent/captures/hook.log` (renamed to `hook.log.1` past 1 MiB). With no `.agent/` above the session's folder it does nothing. Each call is its own process; with or without a daemon, parallel tool calls all land, because a capture takes only the capture store's lock.
+
 | Flag | Effect |
 |---|---|
 | `-y`, `--yes` | Accept defaults. Required when stdin is not a tty, except with `--dry-run`. |
 | `--harness claude\|cursor\|both\|none` | Which harness to wire. Default `both`. |
 | `--scope user\|project` | Where to wire it. Default `user`: `~/.claude.json`, `~/.cursor/mcp.json` and `~/.claude/CLAUDE.md`. `project`: `.mcp.json`, `.cursor/mcp.json` and the block in `AGENTS.md` or `CLAUDE.md`. |
 | `--no-write-mcp` | Write no MCP config. The habit files for `--harness` (the dreamd block in `~/.claude/CLAUDE.md`, or in `CLAUDE.md` or `AGENTS.md` with `--scope project`, and the Cursor rule) are still written. For the store and `.gitignore` only, like `dreamd init`, use `--harness none`. |
+| `--no-capture-hook` | Do not install the Claude Code capture hook. |
 | `--force` | Replace an existing `mcpServers.dreamd` entry that does not run `npx -y dreamd-mcp`. |
 | `--start-watch` | Start the daemon in the background after scaffolding. When this run starts it, the card's Undo lines name `dreamd uninstall --keep-caches`, which stops it and removes the registry entry, before the line that deletes `.agent/`. |
 | `--no-start-watch` | Print the `dreamd watch` command instead (the default). |

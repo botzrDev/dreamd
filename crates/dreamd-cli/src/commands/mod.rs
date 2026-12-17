@@ -31,6 +31,7 @@ pub mod salience;
 pub mod score;
 pub mod service;
 pub mod setup;
+pub mod setup_hook;
 pub mod setup_mcp;
 pub mod status;
 pub mod undo_cycle;

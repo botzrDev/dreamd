@@ -96,6 +96,12 @@ pub struct CaptureArgs {
     /// The harness that produced the bytes (caller-asserted).
     #[arg(long, default_value = "cli")]
     pub harness: String,
+    /// Read a harness hook's JSON input on stdin instead of raw bytes, and
+    /// always exit 0, logging problems to .agent/captures/hook.log.
+    /// `claude-code` takes a PostToolUse input: Bash output, and Edit,
+    /// MultiEdit and Write diffs. `dreamd setup` installs this hook.
+    #[arg(long, value_name = "HARNESS", value_parser = ["claude-code"], conflicts_with_all = ["label", "harness"])]
+    pub hook: Option<String>,
 }
 
 /// Arguments for the `dreamd forget` subcommand (BZR-151).
@@ -974,6 +980,13 @@ pub struct SetupArgs {
     /// Do not write any harness MCP config.
     #[arg(long)]
     pub no_write_mcp: bool,
+    /// Do not install the Claude Code capture hook. By default, with a
+    /// Claude Code harness, setup adds a PostToolUse hook to this project's
+    /// .claude/settings.local.json that stores Bash output and Edit, MultiEdit
+    /// and Write diffs with `dreamd capture` (local, redacted, in
+    /// .agent/captures/).
+    #[arg(long)]
+    pub no_capture_hook: bool,
     /// Replace an existing `mcpServers.dreamd` entry that does not run
     /// `npx -y dreamd-mcp`. Other MCP servers are preserved. Does not override
     /// a config file that is not valid JSON.
@@ -1356,6 +1369,14 @@ fn run_undo_cycle(args: UndoCycleArgs) -> ExitCode {
 }
 
 fn run_capture(args: CaptureArgs) -> ExitCode {
+    // A hook always exits 0 (DMD-105): Claude Code shows any other code to
+    // the user. `run_hook` logs its own failures.
+    if args.hook.is_some() {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let project_dir = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+        commands::capture::run_hook(&cwd, project_dir.as_deref(), std::io::stdin().lock());
+        return ExitCode::SUCCESS;
+    }
     let cwd = match current_dir_or_exit() {
         Ok(p) => p,
         Err(code) => return code,
@@ -2161,6 +2182,7 @@ fn run_setup(args: SetupArgs, interactive: commands::setup::Interactive) -> Exit
         launcher: commands::setup::Launcher::from_env_value(
             std::env::var("DREAMD_LAUNCHER").ok().as_deref(),
         ),
+        capture_hook: !args.no_capture_hook,
     };
     match commands::setup::run(&req, &mut out, &mut err) {
         Ok(()) => ExitCode::SUCCESS,
