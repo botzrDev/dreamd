@@ -5266,4 +5266,35 @@ async fn capture_then_exact_recall_reads_verbatim() {
         "{hit}"
     );
     assert!(hit.get("archived").is_none(), "{hit}");
+    assert!(hit.get("truncated").is_none(), "{hit}");
+
+    // DMD-262: a capture the caller marks as part of an output keeps the
+    // mark on its record and on its recall hit.
+    let part = serde_json::json!({
+        "content": "head of tau262 output\n", "kind": "tool_output",
+        "source_harness": "claude-code",
+        "truncated": {"by": "claude-code", "original_bytes": 36900},
+    });
+    let (status, out) = request_for(&router, "POST", "/api/v1/capture", root, Some(part)).await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+    let part: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(part["truncated"]["by"], "claude-code", "{part}");
+    let (status, out) = request_for(
+        &router,
+        "GET",
+        "/api/v1/recall?q=tau262&k=5&mode=exact",
+        root,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let hit = &json["results"][0];
+    assert_eq!(hit["id"], part["id"], "{json}");
+    assert_eq!(hit["tier"], "VERBATIM", "{hit}");
+    assert_eq!(
+        hit["truncated"],
+        serde_json::json!({"by": "claude-code", "original_bytes": 36900}),
+        "{hit}"
+    );
 }

@@ -37,6 +37,7 @@ impl RecallIngress {
         for (hit, r) in resp.results.iter_mut().zip(resolved) {
             hit.tier = Some(r.tier);
             hit.x_source = r.pointer;
+            hit.truncated = r.truncated;
         }
         resp
     }
@@ -175,6 +176,7 @@ impl RecallIngress {
             trust: None,
             tier: None,
             x_source: None,
+            truncated: None,
             archived: r.archived,
             lines: r.lines,
         }

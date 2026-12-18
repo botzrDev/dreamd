@@ -54,6 +54,23 @@ pub const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
 /// The longest chunk of blob text exact recall indexes, in bytes.
 pub const CHUNK_BYTES: usize = 4096;
 
+/// The longest `truncated.by` kept, in bytes.
+pub const MAX_TRUNCATED_BY_BYTES: usize = 64;
+
+/// A record's mark that the stored bytes are only part of the output
+/// (DMD-262). A receipt for a truncated capture shows the bytes that were
+/// kept, never the whole output, and recall says so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Truncated {
+    /// Who cut the output: the harness that handed over only part of it
+    /// (`claude-code`), or `dreamd` for its own [`MAX_CAPTURE_BYTES`] cap.
+    pub by: String,
+    /// The output's full length in bytes as the cutter reported it, before
+    /// redaction. Absent when it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_bytes: Option<u64>,
+}
+
 /// One line of `OBSERVATIONS.jsonl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
@@ -71,6 +88,10 @@ pub struct Observation {
     pub bytes: u64,
     /// How many spans redaction replaced.
     pub redactions: u64,
+    /// Present when the stored bytes are only part of the output
+    /// (DMD-262). Absent for a whole capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<Truncated>,
 }
 
 /// What [`capture`] stores.
@@ -80,6 +101,8 @@ pub struct CaptureRequest {
     pub kind: String,
     pub label: Option<String>,
     pub source_harness: String,
+    /// The caller knows the content is only part of the output.
+    pub truncated: Option<Truncated>,
 }
 
 /// `POST /api/v1/capture`'s body: what a client sends a live daemon.
@@ -90,6 +113,9 @@ pub struct CaptureBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub source_harness: String,
+    /// Since 1.7.0 (DMD-262): the content is only part of the output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<Truncated>,
 }
 
 impl From<CaptureBody> for CaptureRequest {
@@ -99,6 +125,7 @@ impl From<CaptureBody> for CaptureRequest {
             kind: b.kind,
             label: b.label,
             source_harness: b.source_harness,
+            truncated: b.truncated,
         }
     }
 }
@@ -114,6 +141,8 @@ pub enum CaptureError {
     UnknownKind(String),
     /// `source_harness` is empty.
     NoHarness,
+    /// `truncated.by` is empty.
+    NoTruncatedBy,
     Io(std::io::Error),
 }
 
@@ -133,6 +162,7 @@ impl std::fmt::Display for CaptureError {
                 "unknown capture kind {k:?}: use tool_output, diff, transcript or span"
             ),
             Self::NoHarness => write!(f, "source_harness must not be empty"),
+            Self::NoTruncatedBy => write!(f, "truncated.by must not be empty"),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -186,10 +216,14 @@ fn lock_path(root: &AgentRoot) -> PathBuf {
 const SELF_IGNORE: &[u8] = b"# dreamd: captured bytes stay on this machine (SPEC v0.3)\n*\n";
 
 fn cut_label(label: &str) -> String {
-    if label.len() <= MAX_LABEL_BYTES {
+    cut_to(label, MAX_LABEL_BYTES)
+}
+
+fn cut_to(label: &str, max: usize) -> String {
+    if label.len() <= max {
         return label.to_string();
     }
-    let mut end = MAX_LABEL_BYTES;
+    let mut end = max;
     while !label.is_char_boundary(end) {
         end -= 1;
     }
@@ -212,6 +246,17 @@ pub fn capture(
     if req.source_harness.trim().is_empty() {
         return Err(CaptureError::NoHarness);
     }
+    let truncated = match req.truncated {
+        None => None,
+        Some(t) if t.by.trim().is_empty() => return Err(CaptureError::NoTruncatedBy),
+        Some(t) => Some(Truncated {
+            by: cut_to(
+                &crate::redaction::redact_counted(&t.by).0,
+                MAX_TRUNCATED_BY_BYTES,
+            ),
+            original_bytes: t.original_bytes,
+        }),
+    };
     let text = String::from_utf8(req.content).map_err(|_| CaptureError::NotUtf8)?;
     let (text, mut hits) = crate::redaction::redact_counted(&text);
     let label = match req.label.as_deref() {
@@ -234,6 +279,7 @@ pub fn capture(
         sha256,
         bytes: bytes.len() as u64,
         redactions: hits as u64,
+        truncated,
     };
     let mut line = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
     line.push(b'\n');

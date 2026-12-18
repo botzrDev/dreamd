@@ -192,6 +192,7 @@ Captured content (tool output, diffs, transcript spans) is kept apart from agent
 | `sha256` | string | The blob this record names. |
 | `bytes` | number | The blob's length in bytes. |
 | `redactions` | number | How many spans capture redaction replaced. |
+| `truncated` | object | Optional. Present when the blob holds only part of the output: `by` names who cut it (a harness such as `claude-code`, or the writer's own size cap) and `original_bytes`, optional, is the full length the cutter reported. A writer MUST set it whenever it knows the bytes it stores are not the whole output. A reader that returns the observation SHOULD carry it with the hit, so a receipt is never read as the whole output. Absent for a whole capture. |
 
 Readers MUST ignore unknown fields and MUST skip a line they cannot parse, as for the episodic log. The store is append-only: the only change to an existing line is its removal by `forget`.
 

@@ -173,6 +173,9 @@ pub fn render_json(
                 if let Some(p) = &t.pointer {
                     map.insert("x_source".to_string(), serde_json::json!(p));
                 }
+                if let Some(cut) = &t.truncated {
+                    map.insert("truncated".to_string(), serde_json::json!(cut));
+                }
             }
             if explain {
                 let f = explain_factors(r, now_sec);

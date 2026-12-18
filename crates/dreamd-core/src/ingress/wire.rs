@@ -173,6 +173,11 @@ pub struct RecallResultJson {
     /// Absent when the event has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub x_source: Option<dreamd_protocol::SourcePointer>,
+    /// For an observation hit whose stored bytes are only part of the
+    /// output (DMD-262): who cut it and, when known, its full length.
+    /// Absent for every other hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<crate::captures::Truncated>,
     /// `true` when the hit came from the decay archive (exact recall only,
     /// DMD-10). Absent otherwise, so default recall is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

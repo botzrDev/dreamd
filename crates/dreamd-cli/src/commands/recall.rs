@@ -127,6 +127,22 @@ pub fn pointer_text(p: &dreamd_protocol::SourcePointer) -> String {
     }
 }
 
+/// ` (partial: cut by <who>[, <n> bytes in full])` after an observation's
+/// pointer whose record says only part of the output was stored (DMD-262);
+/// empty otherwise.
+pub fn truncated_note(t: Option<&dreamd_core::captures::Truncated>) -> String {
+    match t {
+        None => String::new(),
+        Some(t) => match t.original_bytes {
+            Some(n) => format!(
+                " (partial: cut by {}, {n} bytes in full)",
+                escape_controls(&t.by)
+            ),
+            None => format!(" (partial: cut by {})", escape_controls(&t.by)),
+        },
+    }
+}
+
 /// The `sources:` block after a table (DMD-11): one line per hit that has a
 /// pointer, `[#rank] <id> <TIER> <pointer>`. Empty when no hit has one, so
 /// a store with no pointers prints the table it always did.
@@ -143,10 +159,11 @@ pub fn sources_block(ids: &[&str], tiers: &[Option<Resolved>]) -> String {
             out.push_str("\nsources:\n");
         }
         out.push_str(&format!(
-            "[#{}] {id} {} {}\n",
+            "[#{}] {id} {} {}{}\n",
             i + 1,
             r.tier.as_str(),
-            pointer_text(p)
+            pointer_text(p),
+            truncated_note(r.truncated.as_ref())
         ));
     }
     out

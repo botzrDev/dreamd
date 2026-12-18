@@ -69,14 +69,18 @@ impl Tier {
 pub struct Resolved {
     pub tier: Tier,
     pub pointer: Option<SourcePointer>,
+    /// For an observation hit whose record says its bytes are only part of
+    /// the output (DMD-262). `None` for every other hit.
+    pub truncated: Option<crate::captures::Truncated>,
 }
 
 /// Every event in the log or the decay archive that carries a pointer.
 #[derive(Debug, Default)]
 pub struct SourceIndex {
     pointers: HashMap<String, SourcePointer>,
-    /// Each captured observation's blob, by `obs_` id (DMD-101).
-    observations: HashMap<String, String>,
+    /// Each captured observation's blob, and its truncation mark, by `obs_`
+    /// id (DMD-101, DMD-262).
+    observations: HashMap<String, (String, Option<crate::captures::Truncated>)>,
     project_root: PathBuf,
     blobs_dir: PathBuf,
 }
@@ -97,7 +101,7 @@ impl SourceIndex {
         }
         let observations = crate::captures::read_observations(root)?
             .into_iter()
-            .map(|o| (o.id, o.sha256))
+            .map(|o| (o.id, (o.sha256, o.truncated)))
             .collect();
         Ok(Self {
             pointers,
@@ -130,10 +134,11 @@ impl SourceIndex {
         hits.into_iter()
             .map(|(id, lines)| {
                 if id.starts_with("obs_") {
-                    let Some(sha) = self.observations.get(id) else {
+                    let Some((sha, truncated)) = self.observations.get(id) else {
                         return Resolved {
                             tier: Tier::Reported,
                             pointer: None,
+                            truncated: None,
                         };
                     };
                     let pointer = SourcePointer::Blob {
@@ -147,18 +152,21 @@ impl SourceIndex {
                             Tier::Reported
                         },
                         pointer: Some(pointer),
+                        truncated: truncated.clone(),
                     };
                 }
                 if id.starts_with("lsn_") {
                     return Resolved {
                         tier: Tier::Inferred,
                         pointer: None,
+                        truncated: None,
                     };
                 }
                 match self.pointers.get(id) {
                     None => Resolved {
                         tier: Tier::Reported,
                         pointer: None,
+                        truncated: None,
                     },
                     Some(p) => Resolved {
                         tier: if resolver.resolves(p) {
@@ -167,6 +175,7 @@ impl SourceIndex {
                             Tier::Reported
                         },
                         pointer: Some(p.clone()),
+                        truncated: None,
                     },
                 }
             })
