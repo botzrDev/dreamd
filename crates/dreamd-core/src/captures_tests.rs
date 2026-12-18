@@ -19,6 +19,7 @@ fn req(content: &[u8]) -> CaptureRequest {
         kind: "tool_output".into(),
         label: Some("cargo test".into()),
         source_harness: "claude-code".into(),
+        truncated: None,
     }
 }
 
@@ -261,4 +262,55 @@ fn forget_reports_a_blob_already_gone() {
         forget(&root, &a.id, false).unwrap().blob,
         Some(BlobFate::Missing)
     );
+}
+
+// DMD-262: a record says when its bytes are only part of the output.
+
+#[test]
+fn a_whole_capture_has_no_truncated_key() {
+    let (_d, root) = store();
+    let obs = capture(&root, req(b"whole\n"), now()).unwrap();
+    assert_eq!(obs.truncated, None);
+    let line = fs::read_to_string(observations_jsonl(&root)).unwrap();
+    assert!(!line.contains("truncated"), "{line}");
+}
+
+#[test]
+fn a_truncated_capture_keeps_its_mark_on_the_record() {
+    let (_d, root) = store();
+    let mut r = req(b"head of a long output\n");
+    r.truncated = Some(Truncated {
+        by: "claude-code".into(),
+        original_bytes: Some(36_900),
+    });
+    let obs = capture(&root, r, now()).unwrap();
+    let line = fs::read_to_string(observations_jsonl(&root)).unwrap();
+    assert!(
+        line.contains(r#""truncated":{"by":"claude-code","original_bytes":36900}"#),
+        "{line}"
+    );
+    assert_eq!(read_observations(&root).unwrap(), vec![obs.clone()]);
+    assert_eq!(obs.truncated.unwrap().original_bytes, Some(36_900));
+}
+
+#[test]
+fn an_empty_truncated_by_is_refused() {
+    let (_d, root) = store();
+    let mut r = req(b"x\n");
+    r.truncated = Some(Truncated {
+        by: " ".into(),
+        original_bytes: None,
+    });
+    assert!(matches!(
+        capture(&root, r, now()),
+        Err(CaptureError::NoTruncatedBy)
+    ));
+    assert!(!observations_jsonl(&root).exists());
+}
+
+#[test]
+fn a_record_without_the_key_still_parses() {
+    let line = br#"{"schema_version":"1.0.0","id":"obs_01KCQ7Z5R0000000000000000","timestamp":"2026-12-17T02:00:00Z","source_harness":"claude-code","kind":"tool_output","sha256":"00","bytes":1,"redactions":0}"#;
+    let obs: Observation = serde_json::from_slice(line).unwrap();
+    assert_eq!(obs.truncated, None);
 }

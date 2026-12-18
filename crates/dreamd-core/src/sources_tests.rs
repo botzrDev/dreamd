@@ -96,6 +96,7 @@ fn a_valid_code_pointer_is_cited_and_returned() {
     assert_eq!(
         got,
         vec![Resolved {
+            truncated: None,
             tier: Tier::Cited,
             pointer: Some(p)
         }]
@@ -169,6 +170,7 @@ fn a_lesson_is_inferred() {
     assert_eq!(
         SourceIndex::load(&root).unwrap().resolve([id.as_str()])[0],
         Resolved {
+            truncated: None,
             tier: Tier::Inferred,
             pointer: None
         }
@@ -331,4 +333,33 @@ fn the_fixture_pointer_hashes_as_the_spec_fixture_says() {
         sha256_hex(span(&bytes, (4, 5)).unwrap()),
         "baa238fa829dbfa6d0a2ed85567dc8f446e4e3b8f0b5ba4e44c0d06566e99757"
     );
+}
+
+#[test]
+fn an_observation_hit_carries_its_truncated_mark() {
+    use crate::captures::{capture, CaptureRequest, Truncated};
+    let (_d, root, _) = project();
+    let req = |content: &[u8], truncated: Option<Truncated>| CaptureRequest {
+        content: content.to_vec(),
+        kind: "tool_output".into(),
+        label: None,
+        source_harness: "claude-code".into(),
+        truncated,
+    };
+    let cut = Truncated {
+        by: "claude-code".into(),
+        original_bytes: Some(36_900),
+    };
+    let now = "2026-12-17T02:00:00Z".parse().unwrap();
+    let part = capture(&root, req(b"part\n", Some(cut.clone())), now).unwrap();
+    let whole = capture(&root, req(b"whole\n", None), now).unwrap();
+    let index = SourceIndex::load(&root).unwrap();
+    let r = index.resolve_hits([
+        (part.id.as_str(), Some("1-1")),
+        (whole.id.as_str(), Some("1-1")),
+    ]);
+    assert_eq!(r[0].tier, Tier::Verbatim);
+    assert_eq!(r[0].truncated, Some(cut));
+    assert_eq!(r[1].tier, Tier::Verbatim);
+    assert_eq!(r[1].truncated, None);
 }

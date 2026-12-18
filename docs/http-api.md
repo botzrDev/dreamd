@@ -323,7 +323,7 @@ BM25 lexical search with query-time salience scoring. Returns ranked matches fro
 - An archived hit keeps its original `evt_…` id, has `"archived": true` and `metadata.recurrence` 0. An id the live index still holds is answered by its live hit only.
 - `exclude`, `min_trust`, `client` and `explain` work as in the default mode.
 - `dreamd forget <id>` reaches the archive: it removes the event's archive lines, prints `removed=true`, and exact recall stops returning it.
-- **Since 1.7.0 (DMD-101):** captured observations are searched too (see [`POST /api/v1/capture`](#post-apiv1capture)). Each one's blob is indexed in line-aligned chunks of at most 4 KiB, so a detail deep in a long output is found. A hit has the observation's `obs_…` id, the matching chunk's text as `content`, `source` `episodic`, `metadata.skill_action` `capture::<kind>`, and an `x_source` blob pointer whose `lines` are the chunk's lines. An observation whose blob is missing is indexed by its label only. Default recall never returns an observation.
+- **Since 1.7.0 (DMD-101):** captured observations are searched too (see [`POST /api/v1/capture`](#post-apiv1capture)). Each one's blob is indexed in line-aligned chunks of at most 4 KiB, so a detail deep in a long output is found. A hit has the observation's `obs_…` id, the matching chunk's text as `content`, `source` `episodic`, `metadata.skill_action` `capture::<kind>`, and an `x_source` blob pointer whose `lines` are the chunk's lines. An observation whose blob is missing is indexed by its label only. Default recall never returns an observation. **Since 1.7.0 (DMD-262):** a hit whose record says the blob holds only part of the output carries `"truncated": {"by": …, "original_bytes": …}`, and `dreamd recall` and `dreamd blame` add `(partial: cut by <who>, <n> bytes in full)` to its `sources:` line. Any other hit has no `truncated` key.
 
 The archive is under the gitignored `.agent/.dreamd/`, so it is local to the machine that archived it, and `git clean -fdX` deletes it. The default formula does not change.
 
@@ -437,6 +437,7 @@ Same as `POST /api/v1/learn`: `X-Agent-Root`, the project token, `Content-Type: 
 | `kind` | string | Yes | `tool_output`, `diff`, `transcript` or `span` |
 | `label` | string | No | A short description, such as the command. Redacted, and cut to 256 bytes |
 | `source_harness` | string | Yes | Caller-asserted, not empty |
+| `truncated` | object | No | Since 1.7.0 (DMD-262). Send it when `content` is only part of the output: `{"by": "<who cut it>", "original_bytes": <full length, optional>}`. Stored on the record and returned on its recall hits. An empty `by` is a `400` |
 
 The route reads a body of up to 96 MiB (JSON escaping included); every other route keeps axum's default.
 
