@@ -1,5 +1,18 @@
 # Upgrading dreamd
 
+## From 1.6.x to 1.7.0
+
+Nothing in your store changes: the record schema stays `1.0.0`, there is no migration and no index rebuild.
+
+1. Replace a running daemon: `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch` if you use the daemon (and the `service install` and `service restart` commands `update` prints if a `dreamd service` unit runs it). Reload your MCP harness.
+2. To capture tool output from Claude Code, run `npx -y dreamd-mcp setup` once more in each project. It adds an async PostToolUse hook to the project's `.claude/settings.local.json`, keeps every other hook there, and adds `/.agent/captures/` and `/.claude/settings.local.json` to `.gitignore`. Pass `--no-capture-hook` to leave the hook out.
+
+Captures stay on the machine that made them: `.agent/captures/` is gitignored and never committed. Before you go back to 1.6.x, remove the hook (the setup card prints its Undo line), because 1.6.x has no `capture` command. Known limits on Windows are listed under 1.7.0 in [CHANGELOG.md](../CHANGELOG.md).
+
+## From 1.5.x to 1.6.x
+
+See the "Upgrading from 1.5.x" paragraph under 1.6.0 in [CHANGELOG.md](../CHANGELOG.md#160---2026-12-13). Scripts that call the HTTP API need the project token, and there is no going back to 1.5.x on a store 1.6.0 has written.
+
 ## From 1.4.x
 
 Nothing in your store changes: the record schema (`1.0.0`) and the index schema are the same, so there is no migration and no index rebuild.

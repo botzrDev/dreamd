@@ -248,7 +248,7 @@ A label says which channel a memory came through, not that it is true. A minimum
 
 `dreamd doctor --trust` lists the lessons whose live sources all come from one observer ([below](#dreamd-doctor---trust)), so a team can see where one agent repeating itself looks like broad support.
 
-**Note for the 2.0 recall tiers.** The four tiers (VERBATIM, CITED, REPORTED, INFERRED) are a 2.0 plan and do not exist in the code. Once they ship, a relayed hit with no source of the caller's own is capped at REPORTED. Until then `relayed` and `depth` carry that meaning.
+**Note on recall tiers and relayed hits.** Since 1.7.0 every hit carries a tier computed at recall (VERBATIM, CITED, REPORTED, INFERRED; see [http-api.md](./http-api.md#source-tiers)). The tier does not yet look at the trust label: a relayed hit with no source of the caller's own is not capped at REPORTED. That cap is a 2.0 plan. Until then `relayed` and `depth` carry that meaning. `CITED` proves the cited lines exist unchanged at that commit, not that the note says what they say.
 
 The join is the minimum over ranks, so it is idempotent, commutative and associative, and monotone: adding a source can only lower a label, never raise it. dreamd keeps the last computed view per project in memory and recomputes it when the log, ledger, label file, removal records or `LESSONS.md` change. With defaults, recall returns the same hits in the same order as before; only the `trust` object is added. A label never fails a recall: if its inputs cannot be read, the hits are returned without `trust` and a warning is logged.
 

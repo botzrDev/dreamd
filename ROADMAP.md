@@ -133,6 +133,30 @@ BM25 × salience.
   reported. A SIGTERM to `npm exec` for `npx -y dreamd-mcp watch` also stops
   the native daemon.
 
+## Shipped in v1.7.0
+
+Source receipts. Ask about something from three months ago and get the bytes it
+came from. Default recall is unchanged: BM25 × salience, same hits, same order.
+
+- **Exact recall.** `dreamd recall --exact`, `mode: "exact"` on MCP
+  `search_nodes` and `mode=exact` on HTTP rank by BM25 alone, so an old detail
+  is not buried by its age, and also search the decay archive and captured
+  tool output.
+- **Capture.** `dreamd capture` keeps redacted tool output as a content-hashed
+  blob plus an observation record in `.agent/captures/`, which stays on the
+  machine and is never committed. `dreamd setup` installs a Claude Code hook
+  that captures Bash output and file edits as the agent works. A long output
+  Claude Code cut short is stored whole from the copy it saves, or marked as
+  partial when that copy can't be read.
+- **Source pointers and recall tiers.** A note can carry an `x_source` pointer
+  to the code lines or the blob it came from. Every hit gets a tier computed at
+  recall: VERBATIM for captured bytes whose blob is intact, CITED when a
+  pointer resolves, INFERRED for a lesson, REPORTED otherwise. CITED proves the
+  cited lines exist unchanged, not that the note says what they say.
+- **SPEC v0.3 draft** for pointers, observations, tiers and the forget rule.
+- **A smaller binary** (about 1.9 MB), with rustls on the `ring` provider.
+- **Fixes**, listed in [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Shipped in v1.6.0
 
 Trust labels. Every memory says which channel it came through, and a team can
@@ -209,10 +233,9 @@ The trust baseline. Recall is unchanged: BM25 × salience.
 
 ## Next
 
-- **Source receipts** (1.7): exact recall, capture hooks and a source store,
-  so a memory can point at the bytes it came from.
-- **A memory integrity benchmark**: removal completeness, provenance
-  correctness, and held versus promoted lessons.
+- **Capture gaps found on Windows** (1.7.x): capture Claude Code's PowerShell
+  tool, and fix the Windows MCP connection.
+- **Outcome trace** (1.8): name the lessons behind a failed task.
 - Hardening and fixes from design partners.
 - **An OpenCode adapter** only if a design partner needs it.
 
@@ -241,8 +264,9 @@ The trust baseline. Recall is unchanged: BM25 × salience.
   (one signed bundle to hand over) in v1.4.6. Still to come: a standalone
   verifier crate and a WASM build.
 - **Trust tiers (target: 2.0).** Trust labels, the opt-in review and the
-  recall filter shipped in v1.6.0. Still to come: the recall tiers (VERBATIM,
-  CITED, REPORTED, INFERRED) and one gate that every change goes through.
+  recall filter shipped in v1.6.0, and the four recall tiers (VERBATIM, CITED,
+  REPORTED, INFERRED) in v1.7.0. Still to come: capping what a relayed memory
+  can claim, and one gate that every change goes through.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy
   while they run on your own hardware, so your memory never leaves the
   building. Not offered yet.
@@ -258,9 +282,10 @@ index document and lesson, and from v1.6.0 it carries a **trust label**: label
 evidence recorded when each event is written, joined along provenance edges at
 recall. Two opt-in consumers read it: the lesson review and the minimum-trust
 filter on recall. dreamd traces and removes; it never refuses a write because
-of a label. Next is one gate that every change goes through, so a rule can act
-on a label in one place, and recall tiers that say how directly a memory is
-backed by its source.
+of a label. From v1.7.0 every recall hit also carries a tier that says how
+directly it is backed by its source. Next is one gate that every change goes
+through, so a rule can act on a label in one place, and a cap on the tier a
+relayed memory can claim.
 
 ## Principles that won't change
 
