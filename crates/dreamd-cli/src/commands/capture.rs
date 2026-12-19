@@ -14,7 +14,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-use dreamd_core::captures::{self, CaptureBody, CaptureError};
+use dreamd_core::captures::{self, CaptureBody, CaptureError, Truncated};
 use dreamd_core::AgentRoot;
 
 /// Why `dreamd capture` stored nothing.
@@ -65,6 +65,7 @@ pub fn run(
         kind: kind.to_string(),
         label,
         source_harness: harness.to_string(),
+        truncated: None,
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -102,6 +103,10 @@ pub struct HookCapture {
     pub kind: &'static str,
     pub label: String,
     pub content: String,
+    /// Set when only part of the output is stored (DMD-262).
+    pub truncated: Option<Truncated>,
+    /// What the hook log should say about how the content was got.
+    pub notes: Vec<String>,
 }
 
 /// Map a Claude Code PostToolUse input to a capture, or `None` for a tool
@@ -109,13 +114,20 @@ pub struct HookCapture {
 ///
 /// * Bash: the output from `tool_response` (`stdout`, then `stderr` under a
 ///   `[stderr]` line; a plain string is taken as it is; any other object is
-///   stored as JSON), labelled with the command. Kind `tool_output`.
+///   stored as JSON), labelled with the command. Kind `tool_output`. When
+///   Claude Code cut the output it hands the hook (over its 30,000 character
+///   default, `bashOutputMaxChars`), it saves the whole output to a file and
+///   names it in `persistedOutputPath`, with `persistedOutputSize` in bytes
+///   (DMD-262). That file is stored instead, when it is inside this session's
+///   `tool-results` directory and has the reported size. Otherwise the part
+///   in `stdout` is stored and the record is marked `truncated`.
 /// * Edit, MultiEdit, Write: a diff built from `tool_input`, because their
 ///   `tool_response` does not carry the text. Write has no old text, so every
 ///   line is an addition. Kind `diff`, labelled with the tool and path.
 ///
 /// Content over [`captures::MAX_CAPTURE_BYTES`] is cut at a line (or char)
-/// boundary and the label says `(truncated)`.
+/// boundary, the label says `(truncated)` and the record is marked
+/// `truncated` by `dreamd`.
 pub fn claude_code_capture(input: &serde_json::Value) -> Option<HookCapture> {
     let tool = input.get("tool_name")?.as_str()?;
     let tool_input = input.get("tool_input");
@@ -125,6 +137,11 @@ pub fn claude_code_capture(input: &serde_json::Value) -> Option<HookCapture> {
             .map(str::to_string)
     };
     let cwd = input.get("cwd").and_then(serde_json::Value::as_str);
+    let mut truncated = None;
+    let mut notes = Vec::new();
+    // The output's full length when it came from a saved file, which may be
+    // longer than the bytes read from it.
+    let mut known_len = None;
     let (kind, label, content) = match tool {
         "Bash" => {
             let response = input.get("tool_response")?;
@@ -137,7 +154,27 @@ pub fn claude_code_capture(input: &serde_json::Value) -> Option<HookCapture> {
                     serde_json::to_string_pretty(response).ok()?
                 }
                 serde_json::Value::Object(_) => {
-                    let stdout = str_at(Some(response), "stdout").unwrap_or_default();
+                    let mut stdout = str_at(Some(response), "stdout").unwrap_or_default();
+                    if let Some(path) = str_at(Some(response), "persistedOutputPath") {
+                        let size = response
+                            .get("persistedOutputSize")
+                            .and_then(serde_json::Value::as_u64);
+                        match read_persisted(input, &path, size) {
+                            Ok((full, len)) => {
+                                stdout = full;
+                                known_len = Some(len);
+                            }
+                            Err(why) => {
+                                notes.push(format!(
+                                    "Claude Code cut this output and saved it whole to {path}, which was not read ({why}); stored the part it gave, marked truncated"
+                                ));
+                                truncated = Some(Truncated {
+                                    by: "claude-code".to_string(),
+                                    original_bytes: size,
+                                });
+                            }
+                        }
+                    }
                     let stderr = str_at(Some(response), "stderr").unwrap_or_default();
                     let mut text = stdout;
                     if !stderr.is_empty() {
@@ -199,8 +236,15 @@ pub fn claude_code_capture(input: &serde_json::Value) -> Option<HookCapture> {
     if content.trim().is_empty() {
         return None;
     }
+    let full_len = known_len.unwrap_or(content.len() as u64);
     let (content, cut) = cap(content);
     let label = if cut {
+        if truncated.is_none() {
+            truncated = Some(Truncated {
+                by: "dreamd".to_string(),
+                original_bytes: Some(full_len),
+            });
+        }
         format!("{label} (truncated)")
     } else {
         label
@@ -209,7 +253,69 @@ pub fn claude_code_capture(input: &serde_json::Value) -> Option<HookCapture> {
         kind,
         label,
         content,
+        truncated,
+        notes,
     })
+}
+
+/// Read the whole output Claude Code saved for a cut Bash result
+/// (DMD-262). The file must be a regular file inside the `tool-results`
+/// directory of this session (the transcript path without `.jsonl`), so a
+/// hook input cannot make dreamd store an arbitrary file, and it must have
+/// the size Claude Code reported, when it reported one.
+fn read_persisted(
+    input: &serde_json::Value,
+    path: &str,
+    size: Option<u64>,
+) -> Result<(String, u64), String> {
+    let transcript = input
+        .get("transcript_path")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("the hook input names no transcript_path")?;
+    let session_dir = Path::new(transcript).with_extension("");
+    let allowed = std::fs::canonicalize(session_dir.join("tool-results"))
+        .map_err(|e| format!("no tool-results directory for this session: {e}"))?;
+    let file = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if !file.starts_with(&allowed) {
+        return Err("it is outside this session's tool-results directory".to_string());
+    }
+    let meta = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("it is not a regular file".to_string());
+    }
+    if let Some(size) = size {
+        if meta.len() != size {
+            return Err(format!(
+                "it holds {} bytes, not the {size} Claude Code reported",
+                meta.len()
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&file)
+        .and_then(|f| {
+            f.take(captures::MAX_CAPTURE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > captures::MAX_CAPTURE_BYTES {
+        // Keep the line-aligned cap below: hand back the text up to it.
+        bytes.truncate(captures::MAX_CAPTURE_BYTES + 1);
+    }
+    let len = meta.len();
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok((s, len)),
+        Err(e) => {
+            let valid = e.utf8_error().valid_up_to();
+            if valid >= captures::MAX_CAPTURE_BYTES {
+                let mut b = e.into_bytes();
+                b.truncate(valid);
+                Ok((String::from_utf8(b).expect("cut at a valid boundary"), len))
+            } else {
+                Err("it is not UTF-8".to_string())
+            }
+        }
+    }
 }
 
 fn first_line(s: &str) -> &str {
@@ -293,7 +399,8 @@ pub fn run_hook(cwd: &Path, project_dir: Option<&Path>, input: impl Read) {
         )),
         (Ok(_), None) => log.push("hook input is not JSON; nothing stored".to_string()),
         (Ok(_), Some(value)) => {
-            if let Some(capture) = claude_code_capture(&value) {
+            if let Some(mut capture) = claude_code_capture(&value) {
+                log.append(&mut capture.notes);
                 if let Err(e) = store(&root, capture, &mut log) {
                     log.push(format!("capture failed: {e}"));
                 }
@@ -315,6 +422,7 @@ fn store(
         kind: capture.kind.to_string(),
         label: Some(capture.label),
         source_harness: "claude-code".to_string(),
+        truncated: capture.truncated,
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -438,5 +546,152 @@ mod tests {
         assert!(c.content.len() <= captures::MAX_CAPTURE_BYTES);
         assert!(c.content.ends_with('\n'));
         assert_eq!(c.label, "$ yes (truncated)");
+        assert_eq!(
+            c.truncated,
+            Some(Truncated {
+                by: "dreamd".into(),
+                original_bytes: Some(big_len(&line)),
+            })
+        );
+    }
+
+    fn big_len(line: &str) -> u64 {
+        (line.len() * (captures::MAX_CAPTURE_BYTES / 1024 + 2)) as u64
+    }
+
+    // DMD-262: Claude Code cuts a Bash output over its limit (30,000
+    // characters by default) and saves the whole output to a file in the
+    // session's tool-results directory. The shape below is what Claude Code
+    // 2.1.352 hands a PostToolUse hook for such a call.
+
+    struct Session {
+        _dir: tempfile::TempDir,
+        transcript: String,
+        results: std::path::PathBuf,
+    }
+
+    fn session() -> Session {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects").join("-repo");
+        let results = project.join("sid").join("tool-results");
+        std::fs::create_dir_all(&results).unwrap();
+        let transcript = project.join("sid.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        Session {
+            transcript: transcript.to_string_lossy().into_owned(),
+            results,
+            _dir: dir,
+        }
+    }
+
+    fn full_output() -> String {
+        (0..900)
+            .map(|i| format!("line {i:04} {}\n", "abcdefghij".repeat(3)))
+            .collect()
+    }
+
+    fn cut_input(s: &Session, path: &str, size: u64) -> serde_json::Value {
+        let full = full_output();
+        json!({
+            "transcript_path": s.transcript,
+            "tool_name": "Bash",
+            "tool_input": {"command": "python3 gen.py"},
+            "tool_response": {
+                "stdout": format!("{}\n[… output cut here; the full output was saved to a file …]\n{}", &full[..20_000], &full[full.len() - 9_000..]),
+                "stderr": "",
+                "interrupted": false,
+                "isImage": false,
+                "noOutputExpected": false,
+                "persistedOutputPath": path,
+                "persistedOutputSize": size,
+                "stdoutHoldsOutputEnd": true
+            }
+        })
+    }
+
+    #[test]
+    fn a_cut_bash_output_is_stored_whole_from_the_saved_file() {
+        let s = session();
+        let file = s.results.join("b1.txt");
+        std::fs::write(&file, full_output()).unwrap();
+        let c = claude_code_capture(&cut_input(&s, &file.to_string_lossy(), 36_900)).unwrap();
+        assert_eq!(c.content, full_output());
+        assert_eq!(c.truncated, None);
+        assert!(c.notes.is_empty(), "{:?}", c.notes);
+        assert_eq!(c.label, "$ python3 gen.py");
+    }
+
+    #[test]
+    fn a_cut_output_whose_file_cannot_be_used_is_marked_truncated() {
+        let s = session();
+        let want = Some(Truncated {
+            by: "claude-code".into(),
+            original_bytes: Some(36_900),
+        });
+        // Gone (Claude Code cleaned it up).
+        let gone = s.results.join("gone.txt");
+        // The wrong size.
+        let short = s.results.join("short.txt");
+        std::fs::write(&short, "line 0000\n").unwrap();
+        // Outside the session's tool-results directory.
+        let outside = s._dir.path().join("secret.txt");
+        std::fs::write(&outside, full_output()).unwrap();
+        for path in [&gone, &short, &outside] {
+            let input = cut_input(&s, &path.to_string_lossy(), 36_900);
+            let c = claude_code_capture(&input).unwrap();
+            let given = input["tool_response"]["stdout"].as_str().unwrap();
+            assert_eq!(c.content, given, "{}", path.display());
+            assert_eq!(c.truncated, want, "{}", path.display());
+            assert_eq!(c.notes.len(), 1);
+            assert!(c.notes[0].contains("marked truncated"), "{:?}", c.notes);
+        }
+        // No transcript_path to check the file against.
+        let file = s.results.join("b2.txt");
+        std::fs::write(&file, full_output()).unwrap();
+        let mut input = cut_input(&s, &file.to_string_lossy(), 36_900);
+        input.as_object_mut().unwrap().remove("transcript_path");
+        assert_eq!(claude_code_capture(&input).unwrap().truncated, want);
+    }
+
+    #[test]
+    fn an_output_that_was_not_cut_carries_no_mark() {
+        let c = claude_code_capture(&json!({
+            "tool_name": "Bash", "tool_input": {"command": "ls"},
+            "tool_response": {"stdout": "a\nb", "stderr": "", "interrupted": false,
+                "isImage": false, "noOutputExpected": false}
+        }))
+        .unwrap();
+        assert_eq!(c.content, "a\nb");
+        assert_eq!(c.truncated, None);
+        assert!(c.notes.is_empty());
+    }
+
+    #[test]
+    fn the_hook_records_the_mark_and_logs_why() {
+        let s = session();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".agent")).unwrap();
+        let mut input = cut_input(&s, &s.results.join("gone.txt").to_string_lossy(), 36_900);
+        input["cwd"] = json!(project.path().to_string_lossy());
+        run_hook(
+            project.path(),
+            None,
+            serde_json::to_vec(&input).unwrap().as_slice(),
+        );
+        let root = AgentRoot::discover(project.path()).unwrap();
+        let obs = captures::read_observations(&root).unwrap();
+        assert_eq!(obs.len(), 1);
+        assert_eq!(
+            obs[0].truncated,
+            Some(Truncated {
+                by: "claude-code".into(),
+                original_bytes: Some(36_900),
+            })
+        );
+        let log = std::fs::read_to_string(project.path().join(".agent/captures/hook.log")).unwrap();
+        assert!(
+            log.contains("tool=Bash") && log.contains("marked truncated"),
+            "{log}"
+        );
     }
 }
