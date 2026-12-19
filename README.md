@@ -25,6 +25,10 @@ npx -y dreamd-mcp setup   # scaffold .agent/ and wire your harness once per user
 
 Recorded live on dreamd 1.2.0, sped up 1.5x: `blame` finds the event behind a bad answer, `forget` removes it with a receipt, and the same query comes back without it. Tape: [docs/assets/blame-forget.tape](docs/assets/blame-forget.tape).
 
+![dreamd recall --exact finds a 90-day-old captured detail with tier VERBATIM, and the span it names is re-read from its blob, which still hashes to its name](docs/assets/receipt.gif)
+
+Recorded live, sped up 1.5x: exact recall finds a `docker compose ps` output captured 90 days ago, and its receipt names the blob and lines to re-read. The capture's date is moved back by the script; the bytes are untouched. Details: [docs/receipt-demo.md](docs/receipt-demo.md).
+
 **The problem.** Coding agents now write their own memories. When one picks up a bad lesson, most teams can't tell where it came from or whether it's really gone.
 
 **What dreamd does today.** dreamd records the source of every memory your agents write and logs every removal in a signed record, all on your own machines. The core is open source under Apache-2.0. Claude Code, Cursor, Cline and other MCP-aware agents share one `.agent/` folder in your repo:
@@ -115,6 +119,7 @@ Released in **v1.6.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, m
 | See whether lessons help | `dreamd report` counts repeat failures per cluster before and after its lesson ([docs/report.md](./docs/report.md)) |
 | Let someone else check the record | `dreamd proof <id>` writes a membership proof under a signed stored root, and `dreamd verify` checks proofs, forget receipts and a copy of the provenance files offline, with `--key` to require your key. `dreamd audit export --out <dir>` writes one folder to hand an auditor: the ledger, stored roots and removal records, with a signed manifest, checked with `dreamd verify --bundle <dir>` ([docs/provenance.md](./docs/provenance.md#audit-bundle)) |
 | Know which channel a memory came through | Every event gets a trust label when it is written, and every recall hit and `blame` row carries a `trust` object: the label, the sources it rests on, who observed them and whether another agent relayed it. `dreamd client register` gives a harness its own key so its appends read `registered_client`. Recall takes `min_trust` to leave out hits below a label, and an opt-in review holds lessons below a threshold until `dreamd review release` or `reject`. `dreamd doctor --trust` checks the label records ([docs/provenance.md](./docs/provenance.md#trust-labels-at-recall)) |
+| Find an old detail and the bytes it came from | `dreamd recall --exact` ranks by BM25 alone, so a 90-day-old detail is not buried by its age, and also searches the decay archive and captured tool output. `dreamd setup` installs a Claude Code hook that keeps redacted Bash output and file edits in `.agent/captures/`, which stays on your machine and is never committed. Every hit carries a tier: `VERBATIM` for captured bytes whose blob still hashes to its name, `CITED` when the note's `x_source` pointer to code lines or a blob resolves, `INFERRED` for a lesson, `REPORTED` otherwise, and the pointer names the span to re-read ([docs/receipt-demo.md](./docs/receipt-demo.md)) |
 | Read everything yourself | Plain JSONL and Markdown. `cat`, `grep` and `git log` work on every byte |
 
 To undo a whole dream cycle, stop the daemon and run `dreamd undo-cycle <commit>` with its `dreamd: cycle` commit. It puts back the `LESSONS.md`, pins and archived events the cycle changed, keeps every event appended before or after it, and refreshes the recall index. An event `forget` removed is never brought back. `--dry-run` prints the plan. A clone or a worktree of the project has the committed memory; with a daemon running, run `dreamd init` once in it ([GUIDE §9](./GUIDE.md#9-clones-and-worktrees)).
@@ -125,6 +130,7 @@ To undo a whole dream cycle, stop the daemon and run `dreamd undo-cycle <commit>
 - `source_harness` is asserted by the caller, not verified.
 - Stored ledger roots and the forget receipt are signed with a per-user key in `~/.agent/provenance_key.json`. A signature shows who wrote a record, not that it is true, and the key holder can rewrite and sign again.
 - A trust label says which channel a memory came through (a registered client's key, the local socket, a migration), not that it is true. Any process that can read a client's key file can sign as that client. No write is refused for a label ([docs/provenance.md](./docs/provenance.md#trust-labels-at-recall)).
+- A tier says how directly a hit is backed by its source, not that it is true. `CITED` proves the cited lines exist unchanged, not that the note says what they say; `VERBATIM` proves the bytes are the ones captured, not that the tool's output was right ([docs/http-api.md](./docs/http-api.md#source-tiers)).
 - `forget` does not remove every copy of a memory: git history, dream cycle commit messages, clones and remotes, agent transcripts, model providers that received the text, logs and backups can keep it. The receipt records the removal, not that every copy is gone ([docs/provenance.md](./docs/provenance.md#dreamd-forget-event_id)).
 
 dreamd makes bad memory traceable and removable; it does not make it impossible.
@@ -137,11 +143,11 @@ dreamd makes bad memory traceable and removable; it does not make it impossible.
 
 Direction, not dated commitments. Full view: [ROADMAP.md](./ROADMAP.md).
 
-- **Recall with its source (target: 1.7).** Recall a 90-day-old detail together with the event it came from.
+- **Capture on Windows (1.7.x).** Capture Claude Code's PowerShell tool, and fix the Windows MCP connection.
 - **Outcome trace (target: 1.8).** Name the lessons behind a failed task.
 - **Public benchmark.** Public recall scores for several memory systems, with predictions registered before any run, and the WasTrue results (does memory update a fact that later changed?). Then measure whether learned lessons improve task success over time.
 - **Proofs an auditor can check (target: 2.0).** `dreamd proof` and `dreamd verify` shipped in 1.4.5 ([What works today](#what-works-today)). `dreamd audit export` shipped in 1.4.6 and writes one bundle to hand over. Still to come: a standalone verifier and a WASM build.
-- **Trust tiers (target: 2.0).** Trust labels, registered clients, the opt-in review and `min_trust` shipped in 1.6.0 ([What works today](#what-works-today)). Still to come: recall tiers that cap what a relayed memory can claim, and one gate that every promotion passes.
+- **Trust tiers (target: 2.0).** Trust labels, registered clients, the opt-in review and `min_trust` shipped in 1.6.0 ([What works today](#what-works-today)). Recall tiers shipped in 1.7.0. Still to come: a cap on the tier a relayed memory can claim, and one gate that every promotion passes.
 - **Verified removal (after 2.0).** A removal that also reaches earlier git commits and snapshots. Today `forget` reaches the live record and search, and git history keeps a copy until you rewrite it.
 - **Managed self-hosting.** A plan where we keep your dreamd servers healthy while they run on your own hardware, so your memory never leaves the building. Not offered yet.
 - **Vector recall.** Hybrid lexical and vector scoring, as derived state over the natural-language record.
