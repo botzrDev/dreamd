@@ -107,7 +107,7 @@ That matters more now that memory is an attack surface. The OWASP Top 10 for Age
 
 ## What works today
 
-Released in **v1.6.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test on Linux, macOS and Windows, build, a binary-size gate, an upgrade-and-forget and trust end-to-end test and DCO.
+Released in **v1.7.0**, on npm (`dreamd-mcp`) and crates.io (`dreamd`). Linux, macOS and Windows. CI runs lint, test on Linux, macOS and Windows, build, a binary-size gate, an upgrade-and-forget and trust end-to-end test and DCO.
 
 | You need to | dreamd gives you |
 |---|---|
@@ -172,10 +172,10 @@ Upgrading from an earlier release: [docs/upgrading.md](./docs/upgrading.md).
 ### Cargo
 
 ```bash
-cargo install dreamd --version ^1.6
+cargo install dreamd --version ^1.7
 ```
 
-That requirement installs the newest 1.6 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
+That requirement installs the newest 1.7 release and skips the `0.0.0` name reservation on crates.io. Rust 1.95.0 or newer. From a git checkout, `cargo install --path crates/dreamd-cli` builds this tree; see [CONTRIBUTING.md](./CONTRIBUTING.md). If you upgrade a cargo-installed binary in place and run the daemon under the per-user service, restart it with `dreamd service restart` ([docs/install.md](./docs/install.md)).
 
 ### No outbound network
 

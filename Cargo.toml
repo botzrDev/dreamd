@@ -7,8 +7,8 @@ members = [
 ]
 
 [workspace.package]
-# 1.6.0. Trust labels: every event records the channel it came through and recall carries a `trust` object; `dreamd client register` signs a harness's appends; an opt-in review holds low-trust lessons until a person releases or rejects them; recall takes `min_trust`; doctor --trust, verify and audit export cover the label and review records; the daemon requires each project's token. A label is the channel, not the truth.
-version = "1.6.0"
+# 1.7.0. Source receipts: `recall --exact` ranks by text match alone and also searches the decay archive and captured tool output; `dreamd capture` and a Claude Code hook keep redacted tool output in the local, gitignored `.agent/captures/`; every hit carries a tier (VERBATIM, CITED, REPORTED, INFERRED) computed at recall; notes can carry an `x_source` pointer. A tier says how a hit is backed, not that it is true.
+version = "1.7.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/botzrDev/dreamd"
