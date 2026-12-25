@@ -294,6 +294,10 @@ Sponsors are listed here as they join: companies by logo and backers by name. Ti
 
 Bugs, questions and ideas are welcome in [Discussions](https://github.com/botzrDev/dreamd/discussions), and the core team turns them into changes, so outside pull requests are not merged; see [CONTRIBUTING.md](./CONTRIBUTING.md) for where each belongs and for building from source. By participating you agree to the [Code of Conduct](./CODE_OF_CONDUCT.md). Security reports: [SECURITY.md](./SECURITY.md), never a public thread.
 
+## Acknowledgments
+
+dreamd's `.agent/` folder layout, memory layers, dream cycle and the starting point for its salience score come from the pattern in [agentic-stack](https://github.com/codejunkie99/agentic-stack) (Apache-2.0). dreamd is a separate implementation in Rust and adds source tracing, signed removal receipts and exact recall.
+
 ## License
 
 Apache-2.0. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).
