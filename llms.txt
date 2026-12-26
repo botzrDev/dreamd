@@ -18,9 +18,12 @@
 >
 > Memory is plain files a person owns, with provenance. Since 1.6.0 every
 > memory carries a trust label: the channel it came through, not whether it is
-> true. See ROADMAP.md, "Direction: provenance and trust".
+> true. Since 1.7.0 every recall hit also carries a tier (VERBATIM, CITED,
+> REPORTED, INFERRED) saying how directly its source backs it, and exact
+> recall can return captured tool output. See ROADMAP.md, "Direction:
+> provenance and trust".
 >
-> Version: 1.6.0 (GitHub release `v1.6.0` and npm `dreamd-mcp` 1.6.0). Recall is
+> Version: 1.7.0 (GitHub release `v1.7.0` and npm `dreamd-mcp` 1.7.0). Recall is
 > lexical BM25 × salience, with no vector or hybrid recall.
 
 ## Documentation

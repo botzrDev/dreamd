@@ -6,6 +6,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-26
+
 **Upgrading from 1.6.x.** Replace a running 1.6.x daemon as before: `npx -y dreamd-mcp update`, then `npx -y dreamd-mcp watch`, and reload your MCP harness (or run the `service install` and `service restart` commands `update` prints). There is no store migration and no index rebuild: `schema_version` stays `"1.0.0"`, tiers are computed at recall and never stored, and exact recall indexes the decay archive and captures in memory per query. Default recall returns the same hits in the same order; each hit gains a `tier` and, when it has one, an `x_source`. **To keep tool output, run `npx -y dreamd-mcp setup` once more in each project** with a Claude Code harness: it adds the capture hook (one async PostToolUse entry) to the project's `.claude/settings.local.json`, keeping every other hook, and adds `/.agent/captures/` and `/.claude/settings.local.json` to `.gitignore`. `--no-capture-hook` skips the hook. **Captures stay on the machine that made them**: the observation store (`.agent/captures/OBSERVATIONS.jsonl`) and its blobs (`.agent/captures/blobs/`) are gitignored, and the directory holds its own `.gitignore` of `*` for a store whose `.gitignore` was written earlier, so a clone or a teammate never gets them. They are redacted with the 14 learn patterns before they are written. `dreamd forget <obs id>` removes one. If you go back to 1.6.x, remove the hook first (the setup card prints its Undo line): 1.6.x has no `capture` command.
 
 **Known limits in 1.7.0**, found on a real Windows session (DMD-15) and planned for a patch: Claude Code's PowerShell tool on Windows is not captured, because the hook's matcher names only `Bash|Edit|MultiEdit|Write` (DMD-263); and on Windows the `npx -y dreamd-mcp` server entry that `dreamd setup --scope project` writes failed to connect in that session, while capture still worked because the hook calls the binary (DMD-264, not yet reproduced on a released build).
@@ -31,6 +33,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`dreamd forget` of an event the decay pruner archived now reports `removed=true`** (DMD-10). Forget already removed the event's lines from the decay archive; since exact recall reads the archive, that is a removal of a memory recall can return, so `removed` (on the command line, in `--dry-run`'s `would_remove`, and in the forget receipt) is now `true` for it, and exact recall stops returning it. `removed` stays `false` for an id found only in other copies (the migrate backup, a branch object). `--dry-run` lists the live log files as touched only when the live log holds the id.
 
 - **The release binary is about 1.9 MB smaller** (DMD-17 prep, room under the 24 MB size gate before the 1.7.0 work). The HTTPS client the dream cycle uses to compose lessons now runs rustls with the `ring` crypto provider instead of aws-lc-rs: genai's default `rustls-tls` feature is off, reqwest is built with `rustls-no-provider`, and dreamd installs `ring` as the process default before it builds a client. The stripped x86_64 musl build went from 24,487,744 to 22,513,216 bytes in the same environment. The TLS library, the certificate checks (rustls-platform-verifier) and TLS 1.2 and 1.3 stay the same. One difference: `ring` has no post-quantum key exchange, so the hybrid X25519MLKEM768 group that aws-lc-rs offered first is gone and the handshake uses X25519 (or a NIST curve) as before it. aws-lc-rs, aws-lc-sys, cmake and quinn leave the dependency graph.
+
+- **The git library is updated** (RUSTSEC-2026-0706). `git2`, which makes the dream cycle's git calls, moves from 0.21.0 to 0.22.0, and the libgit2 it bundles from 1.9.3 to 2.0.0. The advisory is undefined behavior when reading a binary file's diff, which dreamd never does. Commits in an ordinary repository are made as before. The dream cycle's commit now also works in repositories that use SHA-256 object ids or the reftable ref format. On Windows, git settings in `C:\ProgramData\Git\config` are no longer read, as in git itself.
 
 ## [1.6.0] - 2026-12-13
 
@@ -699,7 +703,8 @@ There is no 1.1.0 tag. This release ships the deprecations prepared for that ver
 - `~/.agent/` is created atomically at mode `0700` and `registry.toml` is stamped `0600`, closing the brief world-readable window during directory creation.
 - `schema_version` is now server-stamped on the raw `POST /api/v1/learn` path (previously client-trusted).
 
-[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/botzrDev/dreamd/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/botzrDev/dreamd/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/botzrDev/dreamd/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/botzrDev/dreamd/compare/v1.4.6...v1.5.0
 [1.4.6]: https://github.com/botzrDev/dreamd/compare/v1.4.5...v1.4.6

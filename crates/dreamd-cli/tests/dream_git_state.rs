@@ -166,7 +166,7 @@ fn committed_store() -> (Project, git2::Oid) {
         _sock_dir: sock_dir,
     };
     let mut opts = git2::RepositoryInitOptions::new();
-    opts.initial_head("main");
+    opts.initial_head("main").unwrap();
     let repo = git2::Repository::init_opts(project.root(), &opts).unwrap();
     std::fs::write(project.root().join("README"), b"readme\n").unwrap();
     user_commit(&repo, &["README"], "readme");

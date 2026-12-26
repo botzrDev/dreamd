@@ -921,6 +921,56 @@ mod tests {
         }
     }
 
+    // ── Repository formats libgit2 2.0 opens ────────────────────────────────
+
+    /// Two cycles in a repo made with `opts`: one on the unborn branch, then one
+    /// on top of a user commit that holds a file outside the store.
+    fn cycles_commit_in(opts: &git2::RepositoryInitOptions) {
+        let dir = TempDir::new().unwrap();
+        let repo = Repository::init_opts(dir.path(), opts).unwrap();
+        let root = AgentRoot::new(dir.path());
+        put(dir.path(), LESSONS_PATH, b"one\n");
+        put(dir.path(), LOG_PATH, TWO_LINES);
+        let first = committed(commit_cycle(&root, "2026-12-26", &StartCheck::default()).unwrap());
+        assert_eq!(blob_at(&repo, first, LOG_PATH).as_deref(), Some(TWO_LINES));
+
+        put(dir.path(), "notes.txt", b"mine\n");
+        let user = user_commit(&repo, &["notes.txt"], "notes");
+        put(dir.path(), LESSONS_PATH, b"two\n");
+        let second = committed(commit_cycle(&root, "2026-12-27", &StartCheck::default()).unwrap());
+        assert_eq!(repo.head().unwrap().target(), Some(second));
+        assert_eq!(
+            repo.find_commit(second).unwrap().parent_id(0).unwrap(),
+            user
+        );
+        assert_eq!(
+            blob_at(&repo, second, LESSONS_PATH).as_deref(),
+            Some(&b"two\n"[..])
+        );
+        assert_eq!(
+            blob_at(&repo, second, "notes.txt").as_deref(),
+            Some(&b"mine\n"[..])
+        );
+        assert_eq!(
+            repo.status_file(Path::new("notes.txt")).unwrap(),
+            Status::CURRENT
+        );
+    }
+
+    #[test]
+    fn a_cycle_commits_in_a_sha256_repo() {
+        let mut opts = git2::RepositoryInitOptions::new();
+        opts.object_format(git2::ObjectFormat::Sha256);
+        cycles_commit_in(&opts);
+    }
+
+    #[test]
+    fn a_cycle_commits_in_a_reftable_repo() {
+        let mut opts = git2::RepositoryInitOptions::new();
+        opts.ref_format(git2::RefFormat::Reftable);
+        cycles_commit_in(&opts);
+    }
+
     // ── Existing tests, on the new signatures (test 18) ─────────────────────
 
     #[test]
@@ -2057,7 +2107,9 @@ mod tests {
                 let path = repo.path().join(p.trim_end_matches('/'));
                 if p.ends_with('/') {
                     std::fs::create_dir_all(&path).unwrap();
-                } else if *p == "MERGE_HEAD" {
+                } else if p.ends_with("_HEAD") {
+                    // A commit id, as git writes: libgit2 2.0 reads REVERT_HEAD
+                    // and CHERRY_PICK_HEAD as refs, and an empty file is none.
                     std::fs::write(&path, format!("{head}\n")).unwrap();
                 } else {
                     std::fs::write(&path, b"").unwrap();
