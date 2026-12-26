@@ -115,7 +115,7 @@ regex = "1"
 # WEG-63: the `autobiography` commit on dream-cycle completion. git2 wraps
 # libgit2 (C) and adds about 1–2 MB to the stripped binary, which counts
 # against the NFR-2 size gate (`MAX_BYTES` in ci.yml).
-git2 = "0.21"
+git2 = "0.22"
 # WEG-72: SO_PEERCRED middleware. `serve_uds` drives hyper-util's
 # auto-HTTP connection builder so each accepted UDS stream is served via
 # HTTP/1.1 or HTTP/2. Pin to "0.1" to match the 0.1.20 already resolved

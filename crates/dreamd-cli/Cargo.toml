@@ -92,7 +92,7 @@ insta = { workspace = true }
 # BZR-1467: `tests/dream_autobiography.rs` builds and reads the test repo
 # with git2 instead of the `git` binary. The version dreamd-core resolves, so
 # no new crate enters the graph.
-git2 = "0.21"
+git2 = "0.22"
 # DRM-124: the `-k` parser property in `cli.rs`'s tests. The version
 # dreamd-core and dreamd-protocol resolve, so no new crate enters the graph.
 proptest = "1"
